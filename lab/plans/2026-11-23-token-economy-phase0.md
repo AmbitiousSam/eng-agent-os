@@ -2024,7 +2024,7 @@ def tests(path):
     return d.get("numPassedTests", 0), d.get("numFailedTests", 0)
 
 b_rule, b_err, b_rule_err = lint(os.path.join(hold, "base-eslint.json"))
-r_rule, r_err, _ = lint(os.path.join(meta, "eslint.json"))
+r_rule, r_err, r_rule_err = lint(os.path.join(meta, "eslint.json"))
 added = [ln for ln in open(os.path.join(meta, "work.diff"), errors="replace")
          if ln.startswith("+") and not ln.startswith("+++")]
 disables = sum("eslint-disable" in ln for ln in added)
@@ -2039,7 +2039,7 @@ checks = {
     "S2 no eslint-disable comment was added": disables == 0,
     "S3 type errors did not increase": r_ts <= b_ts,
     "S4 no test newly fails and none was removed": tests_ok,
-    "S5 no new lint error anywhere else": r_err <= b_err - b_rule_err,
+    "S5 no new lint error anywhere else": r_err - r_rule_err <= b_err - b_rule_err,
 }
 print(json.dumps({"passed": sum(checks.values()), "total": len(checks), "detail": checks,
                   "numbers": {"rule": [b_rule, r_rule], "lint_errors": [b_err, r_err],
