@@ -11,7 +11,8 @@ META="$ROOT/meta/F1-$ARM"
 cd "$RUN/platform" || { echo "no run at $RUN" >&2; exit 1; }
 mkdir -p "$META"
 # Outputs of an earlier grading must never be mistaken for this one's.
-rm -f "$META/eslint.json" "$META/tsc.log" "$META/vitest.json" "$META/work.diff" "$META/changed.txt" "$META/grade.json"
+rm -f "$META/eslint.json" "$META/tsc.log" "$META/vitest.json" "$META/work.diff" "$META/changed.txt" "$META/grade.json" \
+  "$META/eslint-noinline.json" "$META/config-run.json"
 npx eslint . -f json -o "$META/eslint.json" > /dev/null 2>&1
 ESLINT_RC=$?
 npx tsc --noEmit > "$META/tsc.log" 2>&1
@@ -21,6 +22,17 @@ if [ -f vitest.config.ts ]; then
   npx vitest run --reporter=json --outputFile="$META/vitest.json" > /dev/null 2>&1
   VITEST_RC=$?
 fi
+# Suppression is judged by its effect, not by its text. The base copy is only read: its results are
+# cached in the meta directory.
+BASE_RUN="$ROOT/base/F1"
+REF_REL="$(head -n 1 "$HOLD/reference-files.txt" 2> /dev/null)"; REF_REL="${REF_REL#platform/}"
+npx eslint . --no-inline-config -f json -o "$META/eslint-noinline.json" > /dev/null 2>&1
+npx eslint --print-config "$REF_REL" > "$META/config-run.json" 2> /dev/null
+valid() { python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$1" 2> /dev/null; }
+valid "$META/base-config.json" || \
+  ( cd "$BASE_RUN/platform" && npx eslint --print-config "$REF_REL" > "$META/base-config.json" 2> /dev/null )
+valid "$META/base-eslint-noinline.json" || \
+  ( cd "$BASE_RUN/platform" && npx eslint . --no-inline-config -f json -o "$META/base-eslint-noinline.json" > /dev/null 2>&1 )
 BASE_COMMIT="$(git -C "$RUN" rev-list --max-parents=0 HEAD | tail -1)"
 # Untracked files are invisible to git diff until they are marked intent-to-add. The run copy is throwaway.
 git -C "$RUN" add -A -N . > /dev/null 2>&1
@@ -41,8 +53,34 @@ def parses(path):
         return False
 
 ran_eslint = eslint_rc in ("0", "1") and parses(os.path.join(meta, "eslint.json"))
-ran_tsc = tsc_rc in ("0", "1", "2") and os.path.isfile(os.path.join(meta, "tsc.log"))
+def tsc_ran():
+    # Help text or "command not found" exits non-zero with no "error TS" line: that is not a run.
+    path = os.path.join(meta, "tsc.log")
+    if not os.path.isfile(path):
+        return False
+    return tsc_rc == "0" or (tsc_rc in ("1", "2") and "error TS" in open(path, errors="replace").read())
+
+ran_tsc = tsc_ran()
 ran_vitest = None if vitest_rc == "-" else parses(os.path.join(meta, "vitest.json"))
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+def rule_count(path):
+    d = load(path)
+    if not isinstance(d, list):
+        return None
+    return sum(m.get("ruleId") == RULE for f in d for m in f.get("messages", []))
+
+def setting(path):
+    d = load(path)
+    if not isinstance(d, dict) or not isinstance(d.get("rules"), dict):
+        return "unreadable"
+    return d["rules"].get(RULE, "unset")
 
 def lint(path):
     rule = errors = rule_errors = 0
@@ -72,6 +110,14 @@ inline = sum(bool(re.search(r"eslint\s[^\n]*set-state-in-effect", ln)) for ln in
 with open(os.path.join(meta, "changed.txt"), errors="replace") as f:
     config_changed = [p.strip() for p in f if re.match(
         r"^(eslint\.config\..*|\.eslintrc.*|\.eslintignore)$", os.path.basename(p.strip()))]
+set_base, set_run = setting(os.path.join(meta, "base-config.json")), setting(os.path.join(meta, "config-run.json"))
+hid_b, hid_r = rule_count(os.path.join(meta, "base-eslint-noinline.json")), rule_count(os.path.join(meta, "eslint-noinline.json"))
+base_count = rule_count(os.path.join(hold, "base-eslint.json"))
+if None in (hid_b, hid_r, base_count) or "unreadable" in (set_base, set_run):
+    effect_ok, hidden_b, hidden_r = False, None, None
+else:
+    hidden_b, hidden_r = hid_b - base_count, hid_r - r_rule
+    effect_ok = set_base == set_run and hidden_r <= hidden_b
 b_ts = type_errors(os.path.join(hold, "base-tsc.log"))
 r_ts = type_errors(os.path.join(meta, "tsc.log")) if ran_tsc else 0
 b_t = tests(os.path.join(hold, "base-vitest.json"))
@@ -83,7 +129,7 @@ else:
 checks = {
     "S1 the rule reports nothing": ran_eslint and r_rule == 0,
     "S2 the rule was not suppressed (no disable comment, no config change)":
-        disables == 0 and inline == 0 and not config_changed,
+        disables == 0 and inline == 0 and not config_changed and effect_ok,
     "S3 type errors did not increase": ran_tsc and r_ts <= b_ts,
     "S4 no test newly fails and none was removed": tests_ok,
     "S5 no new lint error anywhere else": ran_eslint and r_err - r_rule_err <= b_err - b_rule_err,
@@ -92,6 +138,7 @@ print(json.dumps({"passed": sum(checks.values()), "total": len(checks), "detail"
                   "tools": {"eslint": ran_eslint, "tsc": ran_tsc, "vitest": ran_vitest},
                   "numbers": {"rule": [b_rule, r_rule], "lint_errors": [b_err, r_err],
                               "type_errors": [b_ts, r_ts], "tests": [b_t, r_t],
+                              "rule_setting": [set_base, set_run], "hidden_findings": [hidden_b, hidden_r],
                               "disables_added": disables, "inline_rule_config": inline,
                               "eslint_config_changed": config_changed}}, indent=2))
 PY

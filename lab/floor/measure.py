@@ -64,38 +64,27 @@ def session_records(lead_transcripts):
     return lead, units
 
 
-def repo_root(path):
-    """Nearest ancestor directory holding a .git entry (file or directory), walking up from the
-    file's directory, or from its nearest existing ancestor. None when there is none."""
-    d = os.path.dirname(path)
-    while d and not os.path.isdir(d) and d != os.path.dirname(d):
-        d = os.path.dirname(d)
-    while True:
-        if os.path.exists(os.path.join(d, ".git")):
-            return d
-        parent = os.path.dirname(d)
-        if parent == d:
-            return None
-        d = parent
-
-
 def opened(transcripts, run_dir):
-    """(paths named by a file tool, relative to the nearest git root, so a file in a worktree
-    reads as the same file in the main copy; the list of shell commands)."""
-    run_dir = os.path.realpath(run_dir)
+    """(absolute paths named by a file tool, normalised as strings only because the file may no
+    longer exist; the list of shell commands). A relative path is resolved against run_dir."""
     paths, commands = set(), []
     for t in transcripts:
         for name, inp in tool_uses(t):
             if name in OPEN_TOOLS:
                 p = inp.get("file_path") or inp.get("notebook_path")
                 if isinstance(p, str) and p:
-                    ap = os.path.realpath(p if os.path.isabs(p) else os.path.join(run_dir, p))
-                    root = repo_root(ap)
-                    if root:
-                        paths.add(os.path.relpath(ap, root))
+                    paths.add(os.path.normpath(p if os.path.isabs(p) else os.path.join(run_dir, p)))
             elif name == "Bash":
                 commands.append(str(inp.get("command") or ""))
     return paths, commands
+
+
+def opened_by_tool(ref, paths, run_dir):
+    """True when some opened path lies under the run directory (as a string prefix, so a sibling
+    worktree such as <run>-wt1 or a nested one qualifies) and ends with /<ref>. The run directory
+    is compared as passed and as its real path."""
+    prefixes = {os.path.normpath(run_dir), os.path.realpath(run_dir)}
+    return any(p.startswith(tuple(prefixes)) and p.endswith("/" + ref) for p in paths)
 
 
 def suffixes(ref, least=3):
@@ -121,10 +110,10 @@ def read_after_cd(ref, command):
     return False
 
 
-def missed(reference, paths, commands):
+def missed(reference, paths, commands, run_dir):
     """Reference files the run never opened by a file tool and never named in a shell command."""
     shell = "\n".join(commands)
-    return [r for r in reference if r not in paths
+    return [r for r in reference if not opened_by_tool(r, paths, run_dir)
             and not any(s in shell for s in suffixes(r))
             and not any(read_after_cd(r, c) for c in commands)]
 
@@ -161,7 +150,7 @@ def main(task, arm):
     with open(os.path.join(hold, task, "reference-files.txt"), encoding="utf-8") as f:
         reference = [ln.strip() for ln in f if ln.strip()]
     paths, commands = opened(leads + unit_files(leads), run_dir)
-    gone = missed(reference, paths, commands)
+    gone = missed(reference, paths, commands, run_dir)
     failed = 0
     for t in turns:
         try:

@@ -28,7 +28,6 @@ class TestMeasure(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.run_dir = os.path.join(self.tmp.name, "run")
-        os.makedirs(os.path.join(self.run_dir, ".git"))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -54,41 +53,44 @@ class TestMeasure(unittest.TestCase):
             use("Read", file_path="/etc/hosts"),
         ])
         paths, commands = M.opened([t], self.run_dir)
-        self.assertEqual(paths, {"platform/src/lib/model.ts", "platform/src/app/page.tsx"})
+        self.assertIn(os.path.join(self.run_dir, "platform/src/app/page.tsx"), paths)
         reference = ["platform/src/lib/model.ts", "platform/src/app/page.tsx",
                      "platform/src/server/services/dash.service.ts",
                      "platform/src/app/(dashboard)/user/loading.tsx"]
-        self.assertEqual(M.missed(reference, paths, commands),
+        self.assertEqual(M.missed(reference, paths, commands, self.run_dir),
                          ["platform/src/app/(dashboard)/user/loading.tsx"])
 
-    def test_a_file_in_a_worktree_is_the_same_file_in_the_main_copy(self):
-        wt = os.path.join(self.run_dir, ".claude", "worktrees", "x")
-        os.makedirs(os.path.join(wt, "platform", "src"))
-        with open(os.path.join(wt, ".git"), "w") as f:
-            f.write("gitdir: elsewhere\n")
-        beside = os.path.join(self.tmp.name, "beside")
-        os.makedirs(os.path.join(beside, "platform"))
-        with open(os.path.join(beside, ".git"), "w") as f:
-            f.write("gitdir: elsewhere\n")
-        t = self.transcript("s.jsonl", [
-            use("Edit", file_path=os.path.join(wt, "platform/src/a.ts")),
-            use("Read", file_path=os.path.join(beside, "platform/b.ts")),
-            use("Write", file_path=os.path.join(wt, "platform/src/new/deep/c.ts")),
-            use("Read", file_path="platform/d.ts"),
-            use("Read", file_path="/etc/hosts"),
-        ])
-        paths, _ = M.opened([t], self.run_dir)
-        self.assertEqual(paths, {"platform/src/a.ts", "platform/b.ts",
-                                 "platform/src/new/deep/c.ts", "platform/d.ts"})
+    def test_a_path_must_lie_under_the_run_directory_and_end_with_the_reference(self):
+        ref = ["platform/src/a.ts"]
+        base = os.path.dirname(self.run_dir)
+        cases = {
+            "main copy": os.path.join(self.run_dir, "platform/src/a.ts"),
+            "removed nested worktree": os.path.join(self.run_dir, ".claude/worktrees/gone/platform/src/a.ts"),
+            "sibling sharing the prefix": self.run_dir + "-wt1/platform/src/a.ts",
+            "symlinked run dir": os.path.realpath(self.run_dir) + "/platform/src/a.ts",
+        }
+        for label, p in cases.items():
+            t = self.transcript(label.replace(" ", "_") + ".jsonl", [use("Edit", file_path=p)])
+            paths, commands = M.opened([t], self.run_dir)
+            self.assertEqual(M.missed(ref, paths, commands, self.run_dir), [], label)
+        for label, p in {"unrelated repo": os.path.join(base, "other/platform/src/a.ts"),
+                         "other file": os.path.join(self.run_dir, "platform/src/b.ts"),
+                         "suffix without slash": os.path.join(self.run_dir, "platform/src/xa.ts")}.items():
+            t = self.transcript(label.replace(" ", "_") + ".jsonl", [use("Read", file_path=p)])
+            paths, commands = M.opened([t], self.run_dir)
+            self.assertEqual(M.missed(ref, paths, commands, self.run_dir), ref, label)
+        t = self.transcript("rel.jsonl", [use("Read", file_path="platform/src/a.ts")])
+        paths, commands = M.opened([t], self.run_dir)
+        self.assertEqual(M.missed(ref, paths, commands, self.run_dir), [])
 
     def test_cd_then_a_relative_name_counts_as_reading(self):
         ref = ["platform/src/lib/a/b.ts", "platform/src/lib/a/c.ts", "platform/src/x/y/b.ts"]
         commands = ["cd platform/src/lib/a && cat b.ts", "cd /w/other && cat c.ts",
                     "cd src/lib/a; cat ./c.tsx", "ls"]
-        self.assertEqual(M.missed(ref, set(), commands), ["platform/src/lib/a/c.ts", "platform/src/x/y/b.ts"])
-        self.assertEqual(M.missed(ref[:1], set(), ["cd a && cat b.ts"]), ref[:1])
-        self.assertEqual(M.missed(ref[:1], set(), ["cd lib/a && cat sub-b.ts"]), ref[:1])
-        self.assertEqual(M.missed(ref[:1], set(), ["cd lib/a && cat b.ts"]), [])
+        self.assertEqual(M.missed(ref, set(), commands, self.run_dir), ["platform/src/lib/a/c.ts", "platform/src/x/y/b.ts"])
+        self.assertEqual(M.missed(ref[:1], set(), ["cd a && cat b.ts"], self.run_dir), ref[:1])
+        self.assertEqual(M.missed(ref[:1], set(), ["cd lib/a && cat sub-b.ts"], self.run_dir), ref[:1])
+        self.assertEqual(M.missed(ref[:1], set(), ["cd lib/a && cat b.ts"], self.run_dir), [])
 
     def test_a_failed_turn_is_not_a_touch(self):
         root = os.path.join(self.tmp.name, "floor")
