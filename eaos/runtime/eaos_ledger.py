@@ -26,6 +26,14 @@ session file.
 When the ledger cannot know how a chat's use divides between tasks, the line says
 split = "unknown" and the task reports unmeasured; a task's usage is never negative.
 
+One undercount is not flagged, and is accepted: a resumed or forked session file that does not
+carry the old file's last responses, and has already grown past the old count when it is first
+recorded, loses those missing responses without notice. In the real resumes checked (2026-11-23)
+that was one response per resume: four files of one chat, 338 distinct responses, 337 counted.
+A fork with a long tail of its own loses that whole tail. Flagging it would need the last
+response id on every line; that is left until a number in use is seen to be wrong by more than
+this.
+
 Nothing here raises on odd input: a counter that is not a number counts as 0, an entry whose
 message id is not a string is skipped, and a ledger row with a wrong-typed key is dropped.
 """
