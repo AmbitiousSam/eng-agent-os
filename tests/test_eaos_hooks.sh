@@ -517,6 +517,81 @@ assert_eq "(r) a missing transcript is recorded as unmeasured, not as zero" "Tru
 assert_eq "(r) the earlier measurement is kept" "130" "$(ledger_field total)"
 rm -rf "$PROJ"
 
+# ---- ledger at task close (final review) ----
+resp_line() {  # resp_line <id> <in> <out> <cache_read> <cache_create>
+  printf '{"type":"assistant","message":{"id":"%s","model":"claude-sonnet-5","usage":{"input_tokens":%s,"output_tokens":%s,"cache_read_input_tokens":%s,"cache_creation_input_tokens":%s}}}\n' "$@"
+}
+cj() {  # cj <cwd> <session> <command> <exit_code> <transcript>   -> a posttool payload
+  python3 -c '
+import json, sys
+cwd, sid, cmd, rc, tp = sys.argv[1:6]
+print(json.dumps({"tool_name": "Bash", "session_id": sid, "cwd": cwd, "tool_use_id": "tu-c-" + sid,
+  "transcript_path": tp, "tool_input": {"command": cmd},
+  "tool_response": {"exit_code": int(rc), "stdout": "", "stderr": ""}}))
+' "$@"
+}
+ledger_of() {  # ledger_of <task> <key>
+  ( cd "$PROJ" && python3 "$EAOS" ledger show "$1" --json ) | python3 -c "import json,sys; print(json.load(sys.stdin)['$2'])"
+}
+close_task() {  # close_task <task>: verify the one criterion, then really close it
+  ( cd "$PROJ" && python3 "$EAOS" verify "$1" --criterion AC-1 --verdict verified --evidence "ran" >/dev/null \
+    && python3 "$EAOS" episode close "$1" >/dev/null )
+}
+
+echo "=== (s) closing a task records it; the stop after the close attributes the tail to it ==="
+new_project 5
+TID="$(cd "$PROJ" && python3 "$EAOS" task new "close me" --session ss)"
+ST="$PROJ/s.jsonl"
+resp_line m1 10 5 100 5 > "$ST"
+close_task "$TID"
+assert_eq "(s) the close removed the session binding" "" "$(cat "$PROJ/.eaos/sessions/ss" 2>/dev/null)"
+run_hook posttool "$(cj "$PROJ" ss "$EAOS episode close $TID" 0 "$ST")"
+assert_eq "(s) posttool exits 0" "0" "$HOOK_RC"
+assert_eq "(s) the close recorded the transcript so far" "120" "$(ledger_of "$TID" total)"
+resp_line m2 20 7 200 0 >> "$ST"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"ss","transcript_path":"%s"}' "$PROJ" "$ST")"
+assert_eq "(s) stop exits 0" "0" "$HOOK_RC"
+assert_eq "(s) the tail after the close is attributed to the closed task" "347" "$(ledger_of "$TID" total)"
+assert_eq "(s) and it is still exact" "False" "$(ledger_of "$TID" unmeasured)"
+rm -rf "$PROJ"
+
+echo "=== (t) a close naming two tasks, or one that failed, records nothing ==="
+new_project 5
+T1="$(cd "$PROJ" && python3 "$EAOS" task new "one" --session st)"
+T2="$(cd "$PROJ" && python3 "$EAOS" task new "two")"
+TT="$PROJ/t.jsonl"; resp_line m1 10 5 100 5 > "$TT"
+run_hook posttool "$(cj "$PROJ" st "$EAOS finish $T1 $T2" 0 "$TT")"
+assert_eq "(t) two ids: exits 0" "0" "$HOOK_RC"
+run_hook posttool "$(cj "$PROJ" st "$EAOS episode close $T1" 1 "$TT")"
+assert_eq "(t) failed close: exits 0" "0" "$HOOK_RC"
+run_hook posttool "$(cj "$PROJ" st "echo \"$EAOS finish $T1\"" 0 "$TT")"
+if [ -e "$PROJ/.eaos/ledger.jsonl" ]; then bad "(t) a ledger was written"; else ok "(t) no ledger line for two ids, a failed close or an echoed command"; fi
+rm -rf "$PROJ"
+
+echo "=== (u) a stop with stop_hook_active still records, and exits 0 ==="
+new_project 5
+TID="$(cd "$PROJ" && python3 "$EAOS" task new "reconcile" --session su)"
+UT="$PROJ/u.jsonl"; resp_line m1 10 5 100 5 > "$UT"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"su","transcript_path":"%s","stop_hook_active":true}' "$PROJ" "$UT")"
+assert_eq "(u) exits 0" "0" "$HOOK_RC"
+assert_empty "(u) says nothing" "$HOOK_ERR$HOOK_OUT"
+assert_eq "(u) the reconcile turn is recorded" "120" "$(ledger_of "$TID" total)"
+rm -rf "$PROJ"
+
+echo "=== (v) a missing ledger module never stops the hook or the audit ==="
+new_project 5
+TID="$(cd "$PROJ" && python3 "$EAOS" task new "no ledger module" --session sv)"
+( cd "$PROJ" && python3 "$EAOS" phase "$TID" DESIGN >/dev/null )
+mkdir -p "$CLAUDE_HOME/eaos/bin" && cp "$EAOS" "$CLAUDE_HOME/eaos/bin/eaos"
+VT="$PROJ/v.jsonl"
+printf '%s\n' '{"type":"assistant","message":{"usage":{"input_tokens":20,"cache_read_input_tokens":170000,"cache_creation_input_tokens":80}}}' > "$VT"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"sv","transcript_path":"%s"}' "$PROJ" "$VT")"
+assert_eq "(v) stop exits 0" "0" "$HOOK_RC"
+recorded="$(python3 -c "import json; print(json.load(open('$PROJ/.eaos/$TID/state.json')).get('context',{}).get('last'))")"
+assert_eq "(v) the hook went on past the failed ledger call" "170100" "$recorded"
+if [ -e "$PROJ/.eaos/ledger.jsonl" ]; then bad "(v) a ledger was written without the module"; else ok "(v) nothing was written"; fi
+rm -rf "$PROJ"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"

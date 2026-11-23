@@ -86,16 +86,21 @@ for line in open(".eaos/ledger.jsonl", encoding="utf-8"):
         d = json.loads(line)
     except ValueError:
         continue
-    if isinstance(d, dict) and d.get("agent") == "lead" and d.get("measured") and d.get("ctx_start"):
-        first = first or d["ctx_start"]
-        last = d["ctx_start"]
+    v = d.get("ctx_start") if isinstance(d, dict) else None
+    if isinstance(d, dict) and d.get("agent") == "lead" and d.get("measured") \
+            and isinstance(v, int) and not isinstance(v, bool) and v > 0:
+        first = first or v
+        last = v
 if last:
     print(first, last)
 PY
 )"
   if [ -n "$hb" ]; then
     read -r hb_first hb_last <<<"$hb"
-    if [ "$hb_last" -gt $(( hb_first + hb_first / 10 )) ]; then
+    case "$hb_first$hb_last" in *[!0-9]*|'') hb_first=""; hb_last="" ;; esac
+    if [ -z "$hb_first" ] || [ -z "$hb_last" ]; then
+      :   # not two plain numbers: say nothing rather than feed shell arithmetic
+    elif [ "$hb_last" -gt $(( hb_first + hb_first / 10 )) ]; then
       note "host baseline grew: a chat now starts at ~$hb_last tokens (first measured ~$hb_first). That is host configuration (plugins, connectors), not EAOS."
     else
       pass "host baseline: a chat starts at ~$hb_last tokens before any work"

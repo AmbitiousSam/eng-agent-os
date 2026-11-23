@@ -3058,6 +3058,33 @@ def _ledger():
 
 def cmd_ledger(args):
     L = _ledger()
+    if args.ledger_cmd == "record" and not args.id:
+        if not args.to_last:
+            die("ledger record needs a task id or --to-last", 2)
+        # The task this chat last worked: the session's own last line, else (a resumed chat has
+        # a new session id) the last line of the same chat, found through the transcript.
+        rows = L.read_lines(ledger_path())
+        found = None
+        for r in rows:
+            if r.get("session") == args.session and r.get("task"):
+                found = r["task"]
+        if not found and args.transcript and os.path.isfile(args.transcript):
+            try:
+                recs = L.collect(args.transcript)
+            except Exception:
+                recs = []
+            chat = recs[0].get("chat") if recs else None
+            if chat:
+                for r in rows:
+                    if r.get("chat") == chat and r.get("task"):
+                        found = r["task"]
+        if not found or os.path.basename(found) != found or found in (".", "..") \
+                or not os.path.isdir(os.path.join(eaos_dir(), found)):
+            print("OK: nothing recorded (this chat has no earlier ledger line)")
+            sys.exit(0)
+        args.id = found
+    if not args.id:
+        die("ledger show needs a task id", 2)
     task_dir(args.id)   # an unknown task is a usage error, as for every other verb
     if args.ledger_cmd == "record":
         with project_lock():
@@ -3850,7 +3877,9 @@ def build_parser():
     p_led = sub.add_parser("ledger")
     led_sub = p_led.add_subparsers(dest="ledger_cmd", required=True)
     p_lr = led_sub.add_parser("record")
-    p_lr.add_argument("id")
+    p_lr.add_argument("id", nargs="?", default=None)
+    p_lr.add_argument("--to-last", action="store_true", dest="to_last",
+                      help="no id: attribute to the task this chat last recorded under")
     p_lr.add_argument("--session", required=True)
     p_lr.add_argument("--transcript", default=None)
     p_lr.add_argument("--unmeasured", action="store_true",
@@ -3858,7 +3887,7 @@ def build_parser():
     p_lr.add_argument("--host", default="claude-code")
     p_lr.set_defaults(func=cmd_ledger)
     p_ls = led_sub.add_parser("show")
-    p_ls.add_argument("id")
+    p_ls.add_argument("id", nargs="?", default=None)
     p_ls.add_argument("--json", action="store_true")
     p_ls.set_defaults(func=cmd_ledger)
 

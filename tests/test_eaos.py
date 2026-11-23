@@ -3231,6 +3231,80 @@ class TestLedger(EaosTestCase):
             self.assertEqual(f.read(), before)
         self.assertEqual(run(self.cwd, "audit", self.tid)[0], audit_before)
 
+    def to_last(self, session, transcript=None):
+        args = ["ledger", "record", "--to-last", "--session", session]
+        if transcript:
+            args += ["--transcript", transcript]
+        return run(self.cwd, *args)
+
+    def ledger_file(self):
+        return os.path.join(self.cwd, ".eaos", "ledger.jsonl")
+
+    def test_to_last_attributes_the_tail_to_the_sessions_last_task(self):
+        self.record("--transcript", self.transcript)
+        self._write(self.transcript, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0),
+                                      ("m3", 1, 1, 1, 1)], side=False)
+        rc, out, err = self.to_last("s1", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(self.tid, out)
+        t = self.totals()
+        self.assertEqual(t["lead"]["responses"], 3)
+        self.assertEqual(t["total"], 120 + 227 + 10 + 4)
+
+    def test_to_last_with_no_earlier_line_writes_nothing(self):
+        rc, out, err = self.to_last("s-new", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nothing recorded", out)
+        self.assertFalse(os.path.exists(self.ledger_file()))
+        self.record("--transcript", self.transcript)
+        with open(self.ledger_file()) as f:
+            before = f.read()
+        rc, out, err = self.to_last("s-other", self.transcript)
+        self.assertEqual(rc, 0, err)
+        with open(self.ledger_file()) as f:
+            self.assertEqual(f.read(), before)
+
+    def test_to_last_finds_a_resumed_chat_under_a_new_session_id(self):
+        self.record("--transcript", self.transcript)
+        second = os.path.join(self.cwd, "sess2.jsonl")
+        self._write(second, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0),
+                             ("m3", 2, 2, 2, 2)], side=False)
+        rc, out, err = self.to_last("s2", second)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("nothing recorded", out)
+        self.assertEqual(self.totals()["lead"]["responses"], 3)
+
+    def test_to_last_with_a_task_that_no_longer_exists_writes_nothing(self):
+        import shutil
+        self.record("--transcript", self.transcript)
+        shutil.rmtree(os.path.join(self.cwd, ".eaos", self.tid))
+        with open(self.ledger_file()) as f:
+            before = f.read()
+        rc, out, err = self.to_last("s1", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nothing recorded", out)
+        with open(self.ledger_file()) as f:
+            self.assertEqual(f.read(), before)
+
+    def test_to_last_without_a_readable_transcript_is_unmeasured(self):
+        self.record("--transcript", self.transcript)
+        rc, out, err = run(self.cwd, "ledger", "record", "--to-last", "--session", "s1",
+                           "--unmeasured")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("unmeasured", out)
+        self.assertTrue(self.totals()["unmeasured"])
+
+    def test_record_needs_an_id_or_to_last_and_show_needs_an_id(self):
+        self.assertEqual(run(self.cwd, "ledger", "record", "--session", "s1")[0], 2)
+        self.assertEqual(run(self.cwd, "ledger", "show")[0], 2)
+
+    def test_recording_leaves_status_packet_and_audit_output_identical(self):
+        views = (("status", self.tid), ("status", "--packet", self.tid), ("audit", self.tid))
+        before = [run(self.cwd, *v) for v in views]
+        self.record("--transcript", self.transcript)
+        self.to_last("s1", self.transcript)
+        self.assertEqual([run(self.cwd, *v) for v in views], before)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -175,6 +175,15 @@ On every Stop, after the context size is recorded, the hook runs
 transcript and every unit transcript below `<session-id>/` and appends to `.eaos/ledger.jsonl`:
 one line per agent whose numbers changed. Nothing blocks on it and no task state changes.
 
+- It also records when a task is closed: PostToolUse on a successful `eaos finish <task>` or
+  `eaos episode close <task>` (exactly one task id named) runs the same record at once, because the
+  close removes the session binding and the lead usually closes inside its last turn.
+- A Stop with no bound task runs `eaos ledger record --to-last`, which attributes the tail to the
+  task this chat last recorded under (a resumed chat is found through its transcript), or records
+  nothing when the chat has none.
+- The ledger is written before the `stop_hook_active` exit, so the reconcile turn after an audit
+  block is recorded too.
+
 - A transcript the host did not hand over is recorded as `measured: false`. It is never a zero.
 - A chat that moves to a second task has its use split between the tasks.
 - A chat is identified by its first response id, so a resumed chat is counted once. Use that could

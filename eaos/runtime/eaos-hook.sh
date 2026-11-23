@@ -211,6 +211,20 @@ if not new_task_id:
     if exit_code in (0, "0", None) and len(rids) == 1:
         resume_task_id = rids.pop()
 
+# Close path: `eaos finish <task>` / `eaos episode close <task>` ends the session binding, and the
+# lead usually runs it inside its last turn, so the Stop hook finds no task. Same command-position
+# rule; the ids come from the COMMAND arguments and exactly ONE distinct T-nnn must be named. Only
+# the matched id ever leaves this block, never the command text.
+closed_task_id = ""
+cl_pos = r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + eaos_word + r"\s+(?:finish|episode\s+close)\b([^;&|\n]*)"
+cids = set()
+for m in re.finditer(cl_pos, command):
+    cids.update(re.findall(r"(?<![\w-])T-\d+(?![\w-])", m.group(1)))
+resp = d.get("tool_response")
+exit_code = resp.get("exit_code", 0) if isinstance(resp, dict) else 0
+if exit_code in (0, "0", None) and len(cids) == 1:
+    closed_task_id = cids.pop()
+
 # Worktree runs (run 12): the session sits in the main checkout while every eaos command
 # is `cd <worktree>; $E ...`, so the payload cwd names the WRONG .eaos and the checker
 # spawn went uncounted. Collect the command-position `cd` targets; the shell side binds in
@@ -241,6 +255,7 @@ fields = {
     "IDEM_KEY": idem_key,
     "NEW_TASK_ID": new_task_id,
     "RESUME_TASK_ID": resume_task_id,
+    "CLOSED_TASK_ID": closed_task_id,
     "CMD_DIRS": ":".join(cmd_dirs[:8]),
     "TRANSCRIPT_PATH": transcript_path,
 }
@@ -308,6 +323,23 @@ posttool)
   # block, and a failed bind only means the fallback rules apply later.
   [ "$lname" = "bash" ] || exit 0
   [ -n "${SESSION_ID:-}" ] || exit 0
+  # A task was just closed: its binding is gone, so the Stop hook can no longer name it. Record
+  # the chat's use now, in the workspace that holds the task (the id matched T-nnn; nothing else
+  # from the command is used). Then carry on: one command may close a task and open the next.
+  if [ -n "${CLOSED_TASK_ID:-}" ] && [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+    cl_ws=""
+    [ -n "$ws_file" ] && [ -f "$ws_file" ] && cl_ws="$(head -n 1 "$ws_file" 2>/dev/null)"
+    cl_dirs="${CMD_DIRS:-}:$cl_ws:$cwd"
+    (
+      IFS=:
+      for d in $cl_dirs; do
+        [ -n "$d" ] && [ -f "$d/.eaos/$CLOSED_TASK_ID/state.json" ] || continue
+        cd "$d" 2>/dev/null && python3 "$EAOS_BIN" ledger record "$CLOSED_TASK_ID" \
+          --session "$SESSION_ID" --transcript "$TRANSCRIPT_PATH" >/dev/null 2>&1
+        break
+      done
+    ) >/dev/null 2>&1
+  fi
   if [ -z "${NEW_TASK_ID:-}" ] && [ -n "${RESUME_TASK_ID:-}" ]; then
     bind_in "$RESUME_TASK_ID" --resume
     exit 0
@@ -342,8 +374,30 @@ pretool)
   exit 0
   ;;
 stop)
+  current_task="$(resolve_task)" || current_task=""
+
+  # Token ledger (measure only; spec 2026-11-23 Part 2). Sums the lead's transcript and every
+  # unit transcript below it into .eaos/ledger.jsonl. Never blocks: a failure writes nothing,
+  # and a transcript the host did not hand over is recorded as "unmeasured", never as zero.
+  # It runs BEFORE the stop_hook_active exit (the reconcile turn after an audit block is real
+  # use) and also when no task is bound (the lead closed it inside its last turn): then
+  # `--to-last` attributes the tail to the task this chat last recorded under, or records
+  # nothing when the chat has none.
+  if [ -n "${SESSION_ID:-}" ]; then
+    if [ -n "$current_task" ]; then
+      led_args=(record "$current_task" --session "$SESSION_ID")
+    else
+      led_args=(record --to-last --session "$SESSION_ID")
+    fi
+    if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+      led_args+=(--transcript "$TRANSCRIPT_PATH")
+    else
+      led_args+=(--unmeasured)
+    fi
+    (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ledger "${led_args[@]}" >/dev/null 2>&1) || true
+  fi
+
   [ "${STOP_HOOK_ACTIVE:-false}" = "true" ] && exit 0  # prevent a block/retry loop
-  current_task="$(resolve_task)" || exit 0
   [ -n "$current_task" ] || exit 0
 
   # v4 C-4 (advisory): record the lead's latest context size from the transcript the
@@ -373,19 +427,6 @@ PYCTX
       0) ;;
       *) (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ctx "$current_task" --tokens "$ctx_tokens" >/dev/null 2>&1) ;;
     esac
-  fi
-
-  # Token ledger (measure only; spec 2026-11-23 Part 2). Sums the lead's transcript and every
-  # unit transcript below it into .eaos/ledger.jsonl. Never blocks: a failure writes nothing,
-  # and a transcript the host did not hand over is recorded as "unmeasured", never as zero.
-  if [ -n "${SESSION_ID:-}" ]; then
-    if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
-      (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ledger record "$current_task" \
-         --session "$SESSION_ID" --transcript "$TRANSCRIPT_PATH" >/dev/null 2>&1)
-    else
-      (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ledger record "$current_task" \
-         --session "$SESSION_ID" --unmeasured >/dev/null 2>&1)
-    fi
   fi
 
   out="$(cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" audit "$current_task" 2>&1)"
