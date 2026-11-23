@@ -61,6 +61,24 @@ repository is the reference, not the code in Tasks 3 to 5 below.
 - Tests: 54 for the module, where Task 5 expected 19.
 - Limits left in place are listed in the module's docstring.
 
+**Changes from the final review of the whole branch** (commits `3bdfb5f`, `701239b`, `d0d472d`,
+`bdf3c5a`, `ffa5a13`):
+
+- The Stop hook alone lost the last turn of every task, because closing a task drops the
+  session's binding before the Stop. The runtime now leaves a marker when a close drops a
+  binding; the next Stop with no bound task, or the start of the session's next task, attributes
+  the chat's use to the marked task once. Attribution never comes from command text. The marker
+  is best effort and expires after an hour.
+- Inside a goal, use is recorded on the goal; an item shows no measurements of its own.
+- The doctor accepts only plain numbers from the ledger.
+- `grade_f1.sh` cannot pass on stale or missing tool output, and detects a suppressed rule by
+  its effect (effective setting and hidden findings compared with the base copy).
+- `measure.py` ties an opened path to the run directory by a string rule, so removed worktrees
+  count and unrelated repositories do not; a failed turn is not a touch.
+- `prepare.sh` builds in a temporary directory; `run.sh` picks the last turn by number.
+- Tests at the end of Part C: runtime 216, hooks 120, validator 136, installer 33, ledger 54,
+  measure 6. Gate passes. Replay on real state: views unchanged.
+
 **Before Part D.** Two things changed since Part D was written:
 
 1. The CLI was 2.1.112 with older models. It has since been updated to 2.1.323 and the probe
