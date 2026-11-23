@@ -3040,6 +3040,56 @@ def cmd_ctx(args):
     print(f"OK: context {int(args.tokens):,} recorded")
     sys.exit(0)
 
+# ---- token ledger (measure only; lab/specs/2026-11-23-token-economy-design.md, Part 2)
+# Bookkeeping for the runtime, the agents and the lab. It never blocks, never reads or writes
+# task state, and no view a human reads prints it. The code lives beside this script in
+# eaos_ledger.py and is imported only here, so an install without it loses this verb and nothing
+# else.
+
+def ledger_path():
+    return os.path.join(eaos_dir(), "ledger.jsonl")
+
+def _ledger():
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import eaos_ledger
+    return eaos_ledger
+
+def cmd_ledger(args):
+    L = _ledger()
+    task_dir(args.id)   # an unknown task is a usage error, as for every other verb
+    if args.ledger_cmd == "record":
+        with project_lock():
+            if args.unmeasured or not args.transcript or not os.path.isfile(args.transcript):
+                L.append_unmeasured(ledger_path(), args.id, args.session, args.host, now_iso())
+                print(f"OK: {args.id} recorded as unmeasured (no readable transcript)")
+            else:
+                n = L.append(ledger_path(), L.collect(args.transcript), args.id, args.session,
+                             args.host, now_iso())
+                print(f"OK: {n} ledger line(s) written for {args.id}")
+        sys.exit(0)
+    t = L.task_totals(L.read_lines(ledger_path()), args.id)
+    if args.json:
+        print(json.dumps(t, sort_keys=True))
+        sys.exit(0)
+    if not t["records"] and not t["unmeasured"]:
+        print(f"LEDGER {args.id}: no measurements")
+        sys.exit(0)
+
+    def tok(d):
+        return sum(d[k] for k in L.FIELDS)
+
+    print(f"LEDGER {args.id}: {t['total']:,} tokens  (lead {tok(t['lead']):,} in "
+          f"{t['lead']['responses']} responses; units {tok(t['units']):,} in "
+          f"{t['units']['responses']} responses)")
+    for role in sorted(t["by_role"]):
+        if role != "lead":
+            print(f"  {role}: {tok(t['by_role'][role]):,}")
+    if t["unmeasured"]:
+        print("  UNMEASURED: at least one chat could not be read; the total is a lower bound")
+    sys.exit(0)
+
 # ---- continuation packet (C-2)
 
 def print_packet(task_id, state, cfg):
@@ -3790,6 +3840,21 @@ def build_parser():
     p_ctx.add_argument("id")
     p_ctx.add_argument("--tokens", type=int, required=True)
     p_ctx.set_defaults(func=cmd_ctx)
+
+    p_led = sub.add_parser("ledger")
+    led_sub = p_led.add_subparsers(dest="ledger_cmd", required=True)
+    p_lr = led_sub.add_parser("record")
+    p_lr.add_argument("id")
+    p_lr.add_argument("--session", required=True)
+    p_lr.add_argument("--transcript", default=None)
+    p_lr.add_argument("--unmeasured", action="store_true",
+                      help="the host gave no readable transcript; record that, never a zero")
+    p_lr.add_argument("--host", default="claude-code")
+    p_lr.set_defaults(func=cmd_ledger)
+    p_ls = led_sub.add_parser("show")
+    p_ls.add_argument("id")
+    p_ls.add_argument("--json", action="store_true")
+    p_ls.set_defaults(func=cmd_ledger)
 
     p_scn = sub.add_parser("scenario")
     scn_sub = p_scn.add_subparsers(dest="scenario_cmd", required=True)

@@ -3141,5 +3141,87 @@ class TestWhatTheLeadSeesAgrees(GoalBase):
         self.views_agree(a)
 
 
+class TestLedger(EaosTestCase):
+    """`eaos ledger record|show`: measure only. Never blocks, never touches task state."""
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.tid = self.new_task("ledger task")
+        self.transcript = os.path.join(self.cwd, "sess.jsonl")
+        self._write(self.transcript, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0)], side=False)
+        udir = os.path.join(self.cwd, "sess", "subagents")
+        os.makedirs(udir)
+        self._write(os.path.join(udir, "agent-a1.jsonl"), [("u1", 1, 2, 3, 4)], side=True)
+        with open(os.path.join(udir, "agent-a1.meta.json"), "w") as f:
+            json.dump({"agentType": "eaos-checker", "spawnDepth": 1}, f)
+
+    def _write(self, path, rows, side):
+        with open(path, "w") as f:
+            for mid, i, o, cr, cc in rows:
+                f.write(json.dumps({"type": "assistant", "isSidechain": side, "message": {
+                    "id": mid, "model": "claude-sonnet-5", "usage": {
+                        "input_tokens": i, "output_tokens": o, "cache_read_input_tokens": cr,
+                        "cache_creation_input_tokens": cc}}}) + "\n")
+
+    def record(self, *extra):
+        return run(self.cwd, "ledger", "record", self.tid, "--session", "s1", *extra)
+
+    def totals(self):
+        rc, out, err = run(self.cwd, "ledger", "show", self.tid, "--json")
+        self.assertEqual(rc, 0, err)
+        return json.loads(out)
+
+    def test_record_then_show(self):
+        rc, out, err = self.record("--transcript", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("2 ledger line(s)", out)
+        t = self.totals()
+        self.assertEqual((t["lead"]["responses"], t["lead"]["out"]), (2, 12))
+        self.assertEqual(t["by_role"]["checker"]["out"], 2)
+        self.assertEqual(t["total"], 120 + 227 + 10)
+        self.assertFalse(t["unmeasured"])
+
+    def test_recording_the_same_numbers_twice_adds_nothing(self):
+        self.record("--transcript", self.transcript)
+        rc, out, err = self.record("--transcript", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("0 ledger line(s)", out)
+        with open(os.path.join(self.cwd, ".eaos", "ledger.jsonl")) as f:
+            self.assertEqual(len(f.readlines()), 2)
+
+    def test_a_missing_transcript_is_unmeasured_not_zero(self):
+        rc, out, err = self.record("--transcript", os.path.join(self.cwd, "gone.jsonl"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("unmeasured", out)
+        self.assertTrue(self.totals()["unmeasured"])
+        self.assertIn("lower bound", run(self.cwd, "ledger", "show", self.tid)[1])
+
+    def test_show_before_any_measurement(self):
+        rc, out, err = run(self.cwd, "ledger", "show", self.tid)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no measurements", out)
+
+    def test_show_text(self):
+        self.record("--transcript", self.transcript)
+        out = run(self.cwd, "ledger", "show", self.tid)[1]
+        self.assertIn(f"LEDGER {self.tid}: 357 tokens", out)
+        self.assertIn("checker: 10", out)
+
+    def test_unknown_task_is_a_usage_error(self):
+        self.assertEqual(run(self.cwd, "ledger", "show", "T-999")[0], 2)
+        self.assertEqual(run(self.cwd, "ledger", "record", "T-999", "--session", "s1")[0], 2)
+
+    def test_the_ledger_never_touches_task_state_or_the_audit(self):
+        audit_before = run(self.cwd, "audit", self.tid)[0]
+        state = os.path.join(self.cwd, ".eaos", self.tid, "state.json")
+        with open(state) as f:
+            before = f.read()
+        self.record("--transcript", self.transcript)
+        with open(state) as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(run(self.cwd, "audit", self.tid)[0], audit_before)
+
+
 if __name__ == "__main__":
     unittest.main()
