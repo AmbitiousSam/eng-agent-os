@@ -375,6 +375,19 @@ PYCTX
     esac
   fi
 
+  # Token ledger (measure only; spec 2026-11-23 Part 2). Sums the lead's transcript and every
+  # unit transcript below it into .eaos/ledger.jsonl. Never blocks: a failure writes nothing,
+  # and a transcript the host did not hand over is recorded as "unmeasured", never as zero.
+  if [ -n "${SESSION_ID:-}" ]; then
+    if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+      (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ledger record "$current_task" \
+         --session "$SESSION_ID" --transcript "$TRANSCRIPT_PATH" >/dev/null 2>&1)
+    else
+      (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ledger record "$current_task" \
+         --session "$SESSION_ID" --unmeasured >/dev/null 2>&1)
+    fi
+  fi
+
   out="$(cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" audit "$current_task" 2>&1)"
   rc=$?
   # rc 1 = the audit COMPLETED and found discrepancies. rc 4 = it could not take its

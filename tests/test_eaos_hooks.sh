@@ -493,6 +493,30 @@ run_hook guard "$(gj Write file_path "$PROJ/.eaos/$TB/artifacts/note.md" sB "$PR
 assert_eq "(q) writes under .eaos/ are never gated" "0" "$HOOK_RC"
 unset EAOS_SCENARIO_HOME; rm -rf "$PROJ"
 
+echo "=== (r) stop writes the token ledger from the lead's transcript and its unit transcripts ==="
+new_project 5
+TID="$(cd "$PROJ" && python3 "$EAOS" task new "ledger test" --session sr)"
+( cd "$PROJ" && python3 "$EAOS" phase "$TID" DESIGN >/dev/null )
+LT="$PROJ/sess.jsonl"
+mkdir -p "$PROJ/sess/subagents"
+printf '%s\n' '{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}' > "$LT"
+printf '%s\n' '{"type":"assistant","isSidechain":true,"message":{"id":"u1","model":"claude-haiku-4-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}}' > "$PROJ/sess/subagents/agent-a1.jsonl"
+printf '%s' '{"agentType":"eaos-builder","spawnDepth":1}' > "$PROJ/sess/subagents/agent-a1.meta.json"
+ledger_field() {  # ledger_field <key>
+  ( cd "$PROJ" && python3 "$EAOS" ledger show "$TID" --json ) | python3 -c "import json,sys; print(json.load(sys.stdin)['$1'])"
+}
+run_hook stop "$(printf '{"cwd":"%s","session_id":"sr","transcript_path":"%s"}' "$PROJ" "$LT")"
+assert_eq "(r) stop exits 0" "0" "$HOOK_RC"
+assert_eq "(r) lead and unit tokens are both recorded" "130" "$(ledger_field total)"
+n1="$(wc -l < "$PROJ/.eaos/ledger.jsonl" | tr -d ' ')"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"sr","transcript_path":"%s"}' "$PROJ" "$LT")"
+assert_eq "(r) an unchanged transcript adds no ledger lines" "$n1" "$(wc -l < "$PROJ/.eaos/ledger.jsonl" | tr -d ' ')"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"sr","transcript_path":"%s/gone.jsonl"}' "$PROJ" "$PROJ")"
+assert_eq "(r) a missing transcript never blocks" "0" "$HOOK_RC"
+assert_eq "(r) a missing transcript is recorded as unmeasured, not as zero" "True" "$(ledger_field unmeasured)"
+assert_eq "(r) the earlier measurement is kept" "130" "$(ledger_field total)"
+rm -rf "$PROJ"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"
