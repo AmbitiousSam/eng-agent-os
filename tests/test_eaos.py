@@ -3330,6 +3330,43 @@ class TestLedger(EaosTestCase):
         self.assertFalse(os.path.exists(self.marker()))
         self.assertEqual(run(self.cwd, "session", "resolve", "--session", "s1")[1].strip(), self.tid)
 
+    def test_a_close_still_succeeds_when_the_marker_cannot_be_written(self):
+        # something is in the way of the marker directory: a close must not care
+        with open(os.path.join(self.cwd, ".eaos", "sessions-closed"), "w") as f:
+            f.write("in the way\n")
+        self.bind_and_close()   # asserts `episode close` exits 0
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "sessions", "s1")))
+        rc, out, err = run(self.cwd, "session", "resolve", "--session", "s1")
+        self.assertEqual(rc, 1, out + err)   # "no task": the ordinary fail-open answer
+
+    def test_a_stale_mapping_is_still_dropped_when_the_marker_cannot_be_written(self):
+        self.bind_and_close()
+        os.remove(self.marker())
+        os.rmdir(os.path.dirname(self.marker()))
+        with open(os.path.dirname(self.marker()), "w") as f:
+            f.write("in the way\n")
+        mapping = os.path.join(self.cwd, ".eaos", "sessions", "s1")
+        os.makedirs(os.path.dirname(mapping), exist_ok=True)
+        with open(mapping, "w") as f:
+            f.write(self.tid + "\n")
+        rc, out, err = run(self.cwd, "session", "resolve", "--session", "s1")
+        self.assertEqual(rc, 1, out + err)
+        self.assertFalse(os.path.exists(mapping))
+
+    def test_a_marker_older_than_an_hour_is_dropped_unread(self):
+        self.record("--transcript", self.transcript)
+        before = self.totals()["total"]
+        self.bind_and_close()
+        old = os.stat(self.marker()).st_mtime - 2 * 3600
+        os.utime(self.marker(), (old, old))
+        self._write(self.transcript, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0),
+                                      ("m3", 9, 9, 9, 9)], side=False)
+        rc, out, err = self.to_last("s1", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nothing recorded", out)
+        self.assertFalse(os.path.exists(self.marker()))
+        self.assertEqual(self.totals()["total"], before)
+
     def test_record_needs_an_id_or_to_last_and_show_needs_an_id(self):
         self.assertEqual(run(self.cwd, "ledger", "record", "--session", "s1")[0], 2)
         self.assertEqual(run(self.cwd, "ledger", "show")[0], 2)

@@ -181,6 +181,11 @@ one line per agent whose numbers changed. Nothing blocks on it and no task state
   attributes the chat's use so far to the marked task, once, and removes the marker.
 - Attribution never comes from command text. With no marker, `--to-last` records nothing, so later
   chat that belongs to no task is not billed to a closed one.
+- The marker is best effort and short-lived: failing to write it never fails a close, and one
+  older than an hour is dropped unread.
+- Inside a goal, use is recorded on the goal. An item that closes while its goal is still open
+  leaves no marker, the session carries on under the goal, and `ledger show <item>` reports no
+  measurements. The goal's number is the whole.
 - The ledger is written before the `stop_hook_active` exit, so the reconcile turn after an audit
   block is recorded too.
 - A transcript the host did not hand over is recorded as `measured: false`. It is never a zero.

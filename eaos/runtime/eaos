@@ -408,17 +408,31 @@ def closed_marker_dir():
 def closed_marker_path(sid):
     return os.path.join(closed_marker_dir(), check_session_id(sid))
 
+# A marker is only good for the Stop that ends the turn the task was closed in. One left behind
+# (the chat was killed after the close) must not collect a later, unrelated chat that reuses the
+# session id, so an old marker is dropped unread.
+CLOSED_MARKER_MAX_AGE_SECONDS = 3600
+
 def write_closed_marker(sid, task_id):
-    os.makedirs(closed_marker_dir(), exist_ok=True)
-    p = closed_marker_path(sid)
-    tmp = os.path.join(closed_marker_dir(), f".{sid}.tmp.{os.getpid()}")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(task_id + "\n")
-    os.replace(tmp, p)
+    """Best effort. The marker is bookkeeping for the token ledger: failing to write it must
+    never fail a close or a resolve, which run on every task and every hook call."""
+    try:
+        os.makedirs(closed_marker_dir(), exist_ok=True)
+        p = closed_marker_path(sid)
+        tmp = os.path.join(closed_marker_dir(), f".{sid}.tmp.{os.getpid()}")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(task_id + "\n")
+        os.replace(tmp, p)
+    except (OSError, SystemExit):
+        pass
 
 def read_closed_marker(sid):
     try:
-        with open(closed_marker_path(sid), encoding="utf-8") as f:
+        p = closed_marker_path(sid)
+        if time.time() - os.path.getmtime(p) > CLOSED_MARKER_MAX_AGE_SECONDS:
+            os.remove(p)
+            return None
+        with open(p, encoding="utf-8") as f:
             val = f.read().strip()
     except OSError:
         return None
