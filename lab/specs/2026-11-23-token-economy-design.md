@@ -39,10 +39,11 @@ From `lab/evals/results/2026-09-18-v4-first-runs.md` and the transcript of the f
   reads, searches or edits.
 - What entered the lead's context from the work was small: unit reports about 20k tokens, tool
   results about 16k, spawn prompts about 11k.
-- The cost driver is response count. Each response re-reads the whole context. The run read about
-  8.6M tokens of context in total; about 5M of that (58%) is the 76k baseline paid 66 times.
-- A whole subagent run cost 23k fresh tokens in run 2 and 45k in run 12, so a unit's starting
-  context is far smaller than the main chat's.
+- The lead's cost driver is response count. Each response re-reads the whole context. The lead
+  processed about 8.7M tokens; about 5M of that (58%) is the 76k baseline paid 66 times.
+- The 13 units processed another 6.9M tokens in 189 responses: builders 5.1M, checkers 0.9M,
+  readers 0.9M. The run's total was 15.6M: 56% lead, 33% builders, 11% checkers and readers.
+- A unit's first response in the goal run had 9.3k tokens of context, against 76k for the lead.
 
 Limits of this evidence: one goal run; only four EAOS transcripts remain on disk; the baseline was
 measured in September and the host now loads more plugins and connectors.
@@ -72,7 +73,9 @@ tasks. A change that lowers quality is removed, not tuned.
 
 **The set.** Three tasks from the run record, each pinned to the commit before the work began:
 one small fix (run 14), one feature (run 15), one goal (run 17). Runs happen in a throwaway copy
-of the repository and never touch a synergina branch.
+of the repository and never touch a synergina branch. The copy holds the files of the base commit
+and no git history, so no arm can read the reference commit. Run 14's fix was never committed;
+its reference files are the files that carry the lint findings at the base commit.
 
 **Hidden scenarios.** Written once per task by a clean unit from the task's spec and its reference
 outcome, before any arm runs. Stored outside every workspace, next to the E0 holdouts. Never
@@ -80,7 +83,8 @@ pasted into a session.
 
 **Arms.**
 
-1. Bare host: Claude Code with no EAOS. A Cursor run of the same arm is optional and manual.
+1. Bare host: the same Claude Code configuration, with the prompt given as written and EAOS not
+   invoked. A Cursor run of the same arm is optional and manual.
 2. EAOS as released (v4.5.8).
 3. EAOS with the change under test.
 
@@ -89,7 +93,7 @@ pasted into a session.
 | Measure | Definition | Role |
 |---|---|---|
 | Quality | Hidden scenarios passed, graded by a clean checker with executed evidence | Floor |
-| Files missed | Files changed in the task's reference commit that the run never opened | Should fall |
+| Files missed | Files that exist at the base commit and were changed by the reference commit, and that the run never opened | Should fall |
 | Touches | Human messages after the first prompt | Should fall |
 | Tokens | From the ledger: lead and units, input, output, cache read | Should fall |
 
@@ -101,7 +105,7 @@ pasted into a session.
 - Target: the foreman and earned tiers must lower the token total against arm 2. The code map has
   its own target, stated in Part 5.
 
-**Cost.** Nine runs for the baseline, three per change after that. The set is kept at three tasks
+**Cost.** Six runs for the baseline (arms 1 and 2 on three tasks), three per change after that. The set is kept at three tasks
 because this spends Siva's session limits. Single runs are noisy; the rerun rule is the only
 allowance for that.
 
@@ -188,8 +192,10 @@ only in an earlier one's context.
 - A fixed short shape for a unit's report to whoever started it.
 
 **Expected effect (an estimate to be tested, not a result).** Main lead responses fall from 66 to
-about 6; the foreman makes the other 40-50 at a much smaller context; context read falls from
-about 8.6M tokens to 2-3M.
+about 6; the foreman makes the other 40-50 at a much smaller context. The lead's 8.7M tokens fall
+to about 2M for the lead and foreman together. The units' 6.9M are untouched by this part, so the
+run's total falls from 15.6M to about 9M. Cutting the units' share is the job of earned tiers and
+the code map.
 
 ## Part 4: earned tiers
 
