@@ -18,7 +18,7 @@ if [ -z "$REPLY" ]; then
   [ -d "$ROOT/base/$TASK" ] || { echo "run lab/floor/prepare.sh $TASK first" >&2; exit 1; }
   [ -e "$RUN" ] && { echo "run exists: $RUN (delete it and $META to redo)" >&2; exit 1; }
   mkdir -p "$ROOT/runs" "$META"
-  cp -cR "$ROOT/base/$TASK" "$RUN" 2> /dev/null || cp -R "$ROOT/base/$TASK" "$RUN"
+  cp -cR "$ROOT/base/$TASK" "$RUN" 2> /dev/null || { rm -rf "$RUN"; cp -R "$ROOT/base/$TASK" "$RUN"; }
   SID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
   echo "$SID" > "$META/session"
   PROMPT="$(cat "$HERE/prompts/$TASK.md")"
@@ -28,8 +28,8 @@ if [ -z "$REPLY" ]; then
       --permission-mode bypassPermissions --output-format json > "$OUT" )
 else
   [ -d "$RUN" ] || { echo "no run to reply to: $RUN" >&2; exit 1; }
-  LAST="$(ls "$META"/turn-*.json | sort -t- -k2 -n | tail -1)"
   N=$(( $(ls "$META"/turn-*.json | wc -l) + 1 ))
+  LAST="$META/turn-$((N-1)).json"
   SID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("session_id") or "")' "$LAST")"
   [ -n "$SID" ] || SID="$(cat "$META/session")"
   OUT="$META/turn-$N.json"

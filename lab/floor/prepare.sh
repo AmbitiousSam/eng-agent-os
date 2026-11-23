@@ -14,18 +14,21 @@ HOLD_ROOT="${FLOOR_HOLDOUT:-$HOME/.eaos-holdouts/floor}"
 HOLD="$HOLD_ROOT/$TASK"
 DST="$ROOT/base/$TASK"
 if [ -e "$DST" ]; then echo "already prepared: $DST (delete it to rebuild)"; exit 0; fi
-mkdir -p "$ROOT/base" "$HOLD" "$DST"
+# Built in "$DST.tmp" and moved to $DST only after everything succeeded, so a failed build is never
+# mistaken for a prepared copy.
+rm -rf "$DST.tmp"
+mkdir -p "$ROOT/base" "$HOLD" "$DST.tmp"
 chmod 700 "$HOLD_ROOT" "$HOLD"
 
 # The copy gets the files of the base commit and nothing else: no history, no other branch, no
 # remote, no untracked file. The reference commit is not reachable from it.
-git -C "$REPO" archive "$BASE" | tar -x -C "$DST"
-cd "$DST"
+git -C "$REPO" archive "$BASE" | tar -x -C "$DST.tmp"
+cd "$DST.tmp"
 git init -q
 git add -A
 git -c user.name=floor -c user.email=floor@local commit -qm "floor base $TASK ($BASE)"
 
-cd "$DST/platform"
+cd "$DST.tmp/platform"
 npm ci --no-audit --no-fund > "$HOLD/npm-ci.log" 2>&1 || { echo "npm ci failed; see $HOLD/npm-ci.log" >&2; exit 1; }
 npx eslint . -f json -o "$HOLD/base-eslint.json" > /dev/null 2>&1 || true
 npx tsc --noEmit > "$HOLD/base-tsc.log" 2>&1 || true
@@ -39,7 +42,7 @@ if [ "$REF" != "-" ]; then
   # left out: another correct implementation would name them differently.
   git -C "$REPO" diff --name-only --diff-filter=M "$BASE" "$REF" > "$HOLD/reference-files.txt"
 else
-  python3 - "$HOLD/base-eslint.json" "$DST" > "$HOLD/reference-files.txt" <<'PY'
+  python3 - "$HOLD/base-eslint.json" "$DST.tmp" > "$HOLD/reference-files.txt" <<'PY'
 import json, os, sys
 root = os.path.realpath(sys.argv[2])
 for f in json.load(open(sys.argv[1])):
@@ -65,4 +68,5 @@ if os.path.isfile(vt):
 refs = sum(1 for ln in open(os.path.join(hold, "reference-files.txt")) if ln.strip())
 print(f"{task} base: lint errors {errors} (set-state-in-effect findings {rule}); type errors {ts}; tests {tests}; reference files {refs}")
 PY
+mv "$DST.tmp" "$DST"
 echo "prepared: $DST"

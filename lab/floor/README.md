@@ -36,6 +36,8 @@ it stands.
 - F2 and F3 are graded by a clean unit applying hidden scenarios. That is judgment and it is
   noisy; the spec's rerun rule is the only allowance.
 - One run per cell.
+- Files missed treats a path in a git worktree as the same file in the main copy.
+- A failed turn (`is_error` true, for example a rate limit) is not counted as a touch.
 
 ## Base numbers (recorded 2026-11-23)
 

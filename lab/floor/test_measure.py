@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for lab/floor/measure.py. Run: python3 lab/floor/test_measure.py"""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -26,7 +28,7 @@ class TestMeasure(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.run_dir = os.path.join(self.tmp.name, "run")
-        os.makedirs(self.run_dir)
+        os.makedirs(os.path.join(self.run_dir, ".git"))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -51,13 +53,77 @@ class TestMeasure(unittest.TestCase):
             use("Bash", command="cd platform && sed -n '1,40p' src/server/services/dash.service.ts"),
             use("Read", file_path="/etc/hosts"),
         ])
-        paths, shell = M.opened([t], self.run_dir)
+        paths, commands = M.opened([t], self.run_dir)
         self.assertEqual(paths, {"platform/src/lib/model.ts", "platform/src/app/page.tsx"})
         reference = ["platform/src/lib/model.ts", "platform/src/app/page.tsx",
                      "platform/src/server/services/dash.service.ts",
                      "platform/src/app/(dashboard)/user/loading.tsx"]
-        self.assertEqual(M.missed(reference, paths, shell),
+        self.assertEqual(M.missed(reference, paths, commands),
                          ["platform/src/app/(dashboard)/user/loading.tsx"])
+
+    def test_a_file_in_a_worktree_is_the_same_file_in_the_main_copy(self):
+        wt = os.path.join(self.run_dir, ".claude", "worktrees", "x")
+        os.makedirs(os.path.join(wt, "platform", "src"))
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: elsewhere\n")
+        beside = os.path.join(self.tmp.name, "beside")
+        os.makedirs(os.path.join(beside, "platform"))
+        with open(os.path.join(beside, ".git"), "w") as f:
+            f.write("gitdir: elsewhere\n")
+        t = self.transcript("s.jsonl", [
+            use("Edit", file_path=os.path.join(wt, "platform/src/a.ts")),
+            use("Read", file_path=os.path.join(beside, "platform/b.ts")),
+            use("Write", file_path=os.path.join(wt, "platform/src/new/deep/c.ts")),
+            use("Read", file_path="platform/d.ts"),
+            use("Read", file_path="/etc/hosts"),
+        ])
+        paths, _ = M.opened([t], self.run_dir)
+        self.assertEqual(paths, {"platform/src/a.ts", "platform/b.ts",
+                                 "platform/src/new/deep/c.ts", "platform/d.ts"})
+
+    def test_cd_then_a_relative_name_counts_as_reading(self):
+        ref = ["platform/src/lib/a/b.ts", "platform/src/lib/a/c.ts", "platform/src/x/y/b.ts"]
+        commands = ["cd platform/src/lib/a && cat b.ts", "cd /w/other && cat c.ts",
+                    "cd src/lib/a; cat ./c.tsx", "ls"]
+        self.assertEqual(M.missed(ref, set(), commands), ["platform/src/lib/a/c.ts", "platform/src/x/y/b.ts"])
+        self.assertEqual(M.missed(ref[:1], set(), ["cd a && cat b.ts"]), ref[:1])
+        self.assertEqual(M.missed(ref[:1], set(), ["cd lib/a && cat sub-b.ts"]), ref[:1])
+        self.assertEqual(M.missed(ref[:1], set(), ["cd lib/a && cat b.ts"]), [])
+
+    def test_a_failed_turn_is_not_a_touch(self):
+        root = os.path.join(self.tmp.name, "floor")
+        meta = os.path.join(root, "meta", "F1-bare")
+        os.makedirs(meta)
+        os.makedirs(os.path.join(root, "runs", "F1-bare"))
+        hold = os.path.join(self.tmp.name, "hold", "F1")
+        os.makedirs(hold)
+        with open(os.path.join(hold, "reference-files.txt"), "w") as f:
+            f.write("platform/src/a.ts\n")
+        cfg = os.path.join(self.tmp.name, "cfg")
+        t = os.path.join(cfg, "projects", "p", "s1.jsonl")
+        os.makedirs(os.path.dirname(t))
+        with open(t, "w") as f:
+            f.write(json.dumps(reply("m1", 10)) + "\n")
+        with open(os.path.join(meta, "session"), "w") as f:
+            f.write("s1")
+        for i, err in enumerate([False, True, False, False], 1):
+            with open(os.path.join(meta, f"turn-{i}.json"), "w") as f:
+                json.dump({"session_id": "s1", "is_error": err}, f)
+        env = {k: os.environ.get(k) for k in ("FLOOR_ROOT", "FLOOR_HOLDOUT", "CLAUDE_CONFIG_DIR")}
+        os.environ.update(FLOOR_ROOT=root, FLOOR_HOLDOUT=os.path.join(self.tmp.name, "hold"),
+                          CLAUDE_CONFIG_DIR=cfg)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                M.main("F1", "bare")
+        finally:
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        with open(os.path.join(meta, "measure.json")) as f:
+            out = json.load(f)
+        self.assertEqual((out["touches"], out["failed_turns"]), (2, 1))
 
     def test_a_resumed_run_is_counted_once(self):
         a = self.transcript("p/s1.jsonl", [reply("m1", 10), reply("m2", 20)])

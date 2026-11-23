@@ -11,6 +11,7 @@ paths only, never conversation content.
 import glob
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -63,21 +64,38 @@ def session_records(lead_transcripts):
     return lead, units
 
 
+def repo_root(path):
+    """Nearest ancestor directory holding a .git entry (file or directory), walking up from the
+    file's directory, or from its nearest existing ancestor. None when there is none."""
+    d = os.path.dirname(path)
+    while d and not os.path.isdir(d) and d != os.path.dirname(d):
+        d = os.path.dirname(d)
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
 def opened(transcripts, run_dir):
-    """(repo-relative paths named by a file tool, all shell command text)."""
+    """(paths named by a file tool, relative to the nearest git root, so a file in a worktree
+    reads as the same file in the main copy; the list of shell commands)."""
     run_dir = os.path.realpath(run_dir)
-    paths, shell = set(), []
+    paths, commands = set(), []
     for t in transcripts:
         for name, inp in tool_uses(t):
             if name in OPEN_TOOLS:
                 p = inp.get("file_path") or inp.get("notebook_path")
                 if isinstance(p, str) and p:
                     ap = os.path.realpath(p if os.path.isabs(p) else os.path.join(run_dir, p))
-                    if ap.startswith(run_dir + os.sep):
-                        paths.add(os.path.relpath(ap, run_dir))
+                    root = repo_root(ap)
+                    if root:
+                        paths.add(os.path.relpath(ap, root))
             elif name == "Bash":
-                shell.append(str(inp.get("command") or ""))
-    return paths, "\n".join(shell)
+                commands.append(str(inp.get("command") or ""))
+    return paths, commands
 
 
 def suffixes(ref, least=3):
@@ -85,9 +103,30 @@ def suffixes(ref, least=3):
     return ["/".join(parts[i:]) for i in range(0, max(1, len(parts) - least + 1))]
 
 
-def missed(reference, paths, shell):
+def read_after_cd(ref, command):
+    """One command that changes into the reference's directory (or a trailing part of it of at
+    least two components) and names the file's own name as a whole token."""
+    directory, _, base = ref.rpartition("/")
+    parts = directory.split("/") if directory else []
+    tails = ["/".join(parts[i:]) for i in range(0, len(parts) - 1)]
+    if not base or not tails:
+        return False
+    named = re.search(r"(?:^|[\s'\"=(]|\./)" + re.escape(base) + r"(?![\w.\-])", command)
+    if not named:
+        return False
+    for m in re.finditer(r"\bcd\s+(\S+)", command):
+        target = m.group(1).strip("'\";&|").rstrip("/")
+        if any(target == t or target.endswith("/" + t) for t in tails):
+            return True
+    return False
+
+
+def missed(reference, paths, commands):
     """Reference files the run never opened by a file tool and never named in a shell command."""
-    return [r for r in reference if r not in paths and not any(s in shell for s in suffixes(r))]
+    shell = "\n".join(commands)
+    return [r for r in reference if r not in paths
+            and not any(s in shell for s in suffixes(r))
+            and not any(read_after_cd(r, c) for c in commands)]
 
 
 def find_transcript(session):
@@ -121,10 +160,17 @@ def main(task, arm):
     unit_sum = {k: sum(u[k] for u in units) for k in SUMMED}
     with open(os.path.join(hold, task, "reference-files.txt"), encoding="utf-8") as f:
         reference = [ln.strip() for ln in f if ln.strip()]
-    paths, shell = opened(leads + unit_files(leads), run_dir)
-    gone = missed(reference, paths, shell)
+    paths, commands = opened(leads + unit_files(leads), run_dir)
+    gone = missed(reference, paths, commands)
+    failed = 0
+    for t in turns:
+        try:
+            with open(t, encoding="utf-8") as f:
+                failed += json.load(f).get("is_error") is True
+        except (OSError, ValueError, AttributeError):
+            pass
     out = {"task": task, "arm": arm, "sessions": sessions, "model": lead["model"],
-           "touches": max(0, len(turns) - 1),
+           "touches": max(0, len(turns) - failed - 1), "failed_turns": failed,
            "lead": {k: lead[k] for k in SUMMED}, "units": unit_sum, "unit_count": len(units),
            "total_tokens": lead["total"] + unit_sum["total"],
            "ctx_start": lead["ctx_start"], "ctx_peak": lead["ctx_peak"],

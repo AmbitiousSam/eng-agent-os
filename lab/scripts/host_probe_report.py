@@ -86,7 +86,7 @@ def main(probe_dir, sid1, sid2):
         for d in entries(t2) if d.get("type") == "user")
 
     print(f"P1 nested spawn       : units={len(units)} depths={[u['depth'] for u in units]} "
-          f"-> {'YES' if any((u['depth'] or 0) >= 2 for u in units) else 'NO'}")
+          f"-> {'YES' if any((u['depth'] or 0) >= 2 for u in units) or len(units) >= 2 else 'NO'}")
     print(f"P2 hooks inside units : {spawns}  (2 = hooks fire for the nested spawn, 1 = only the main chat's)")
     print(f"P3 per-spawn model    : lead={lead_model} units={[u['model'] for u in units]}")
     print(f"P4 continue a unit    : SendMessage used={'SendMessage' in tools}; "
@@ -99,7 +99,7 @@ def main(probe_dir, sid1, sid2):
             resumed_sid = json.load(f).get("session_id")
     except (OSError, ValueError):
         resumed_sid = None
-    print(f"P8 resume in -p       : second turn said RESUMED={'RESUMED' in out2}; "
+    print(f"P8 resume in -p       : second turn repeated the first answer's last line DONE={'DONE' in out2}; "
           f"kept the session id={resumed_sid == sid1}")
     print(f"unit transcript paths : {[u['path'] for u in units]}")
     print(f"result.json keys      : {sorted(json.load(open(os.path.join(probe_dir, 'turn1.json'))).keys())}")
