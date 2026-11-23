@@ -143,5 +143,81 @@ class TestRealRun(unittest.TestCase):
         self.assertEqual(sum(u["total"] for u in units), 6933228)
 
 
+class TestLedgerFile(LedgerCase):
+    def unit(self, name, entries, agent_type):
+        p = os.path.join(self.d, "s1", "subagents", name + ".jsonl")
+        write(p, entries)
+        with open(p[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as f:
+            json.dump({"agentType": agent_type, "spawnDepth": 1}, f)
+
+    def put(self, task):
+        return L.append(self.ledger, L.collect(self.main), task, "s1", now="2026-01-01T00:00:00")
+
+    def totals(self, task):
+        return L.task_totals(L.read_lines(self.ledger), task)
+
+    def test_one_line_per_record_then_nothing_until_the_numbers_change(self):
+        write(self.main, [entry("m1", inp=5, out=1)])
+        self.unit("agent-a1", [entry("u1", inp=7, side=True)], "eaos-builder")
+        self.assertEqual(self.put("T-001"), 2)
+        self.assertEqual(self.put("T-001"), 0)
+        write(self.main, [entry("m1", inp=5, out=1), entry("m2", inp=6, out=2)])
+        self.assertEqual(self.put("T-001"), 1)
+        t = self.totals("T-001")
+        self.assertEqual((t["lead"]["responses"], t["lead"]["in"], t["units"]["in"], t["records"]),
+                         (2, 11, 7, 2))
+
+    def test_a_chat_that_moves_to_a_second_task_is_split_between_them(self):
+        write(self.main, [entry("m1", inp=100, out=10)])
+        self.put("T-001")
+        write(self.main, [entry("m1", inp=100, out=10), entry("m2", inp=30, out=3)])
+        self.put("T-002")
+        write(self.main, [entry("m1", inp=100, out=10), entry("m2", inp=30, out=3),
+                          entry("m3", inp=4, out=1)])
+        self.put("T-002")
+        self.assertEqual(self.totals("T-001")["lead"]["in"], 100)
+        self.assertEqual((self.totals("T-002")["lead"]["in"], self.totals("T-002")["lead"]["responses"]),
+                         (34, 2))
+
+    def test_a_finished_unit_stays_with_the_task_it_ran_under(self):
+        write(self.main, [entry("m1", inp=1)])
+        self.unit("agent-a1", [entry("u1", inp=7, side=True)], "eaos-builder")
+        self.put("T-001")
+        write(self.main, [entry("m1", inp=1), entry("m2", inp=1)])
+        self.put("T-002")
+        self.assertEqual((self.totals("T-001")["units"]["in"], self.totals("T-002")["units"]["in"]),
+                         (7, 0))
+
+    def test_totals_by_role_and_overall(self):
+        write(self.main, [entry("m1", inp=1, out=2, cr=3, cc=4)])
+        self.unit("agent-a1", [entry("u1", inp=10, side=True)], "eaos-builder")
+        self.unit("agent-b2", [entry("u2", out=20, side=True)], "eaos-checker")
+        self.put("T-001")
+        t = self.totals("T-001")
+        self.assertEqual((t["by_role"]["lead"]["cache_read"], t["by_role"]["builder"]["in"],
+                          t["by_role"]["checker"]["out"]), (3, 10, 20))
+        self.assertEqual((t["total"], t["units"]["responses"], t["unmeasured"]), (40, 2, False))
+
+    def test_unmeasured_is_written_once_and_marks_the_total_as_a_lower_bound(self):
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-001", "s1"), 1)
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-001", "s1"), 0)
+        t = self.totals("T-001")
+        self.assertEqual((t["unmeasured"], t["records"], t["total"]), (True, 0, 0))
+
+    def test_a_later_good_read_of_the_same_chat_clears_unmeasured(self):
+        L.append_unmeasured(self.ledger, "T-001", "s1")
+        write(self.main, [entry("m1", inp=5)])
+        self.put("T-001")
+        t = self.totals("T-001")
+        self.assertEqual((t["unmeasured"], t["lead"]["in"]), (False, 5))
+
+    def test_a_missing_or_damaged_ledger_reads_as_empty(self):
+        self.assertEqual(L.read_lines(self.ledger), [])
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("not json\n[1, 2]\n")
+        self.assertEqual(L.read_lines(self.ledger), [])
+        self.assertEqual(self.totals("T-001")["total"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

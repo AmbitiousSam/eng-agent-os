@@ -107,3 +107,95 @@ def collect(main_transcript):
                          description=meta.get("description"),
                          tool_use_id=meta.get("toolUseId"), depth=meta.get("spawnDepth")))
     return recs
+
+
+def read_lines(ledger_path):
+    """Every well-formed line of the ledger, in order. A missing file is an empty ledger."""
+    rows = []
+    try:
+        with open(ledger_path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict):
+                    rows.append(d)
+    except OSError:
+        pass
+    return rows
+
+
+def _write(ledger_path, lines):
+    if not lines:
+        return 0
+    with open(ledger_path, "a", encoding="utf-8") as f:
+        for line in lines:
+            f.write(json.dumps(line, sort_keys=True) + "\n")
+    return len(lines)
+
+
+def append(ledger_path, records, task, session, host="claude-code", now=""):
+    """Append one line per record whose numbers changed since this chat's last line for that
+    agent. Returns the number of lines written."""
+    last = {}
+    for row in read_lines(ledger_path):
+        if row.get("session") == session and row.get("measured"):
+            last[row.get("agent")] = row
+    lines = []
+    for rec in records:
+        prev = last.get(rec["agent"])
+        if prev and all(prev.get(k) == rec.get(k) for k in COUNTED):
+            continue
+        line = dict(rec, task=task, session=session, host=host, measured=True, at=now)
+        if prev:
+            base = prev.get("base") if prev.get("task") == task \
+                else {k: int(prev.get(k) or 0) for k in COUNTED}
+            if base:
+                line["base"] = base
+        lines.append(line)
+    return _write(ledger_path, lines)
+
+
+def append_unmeasured(ledger_path, task, session, host="claude-code", now=""):
+    """Record that this chat's transcript could not be read. Written once per stretch."""
+    mine = [r for r in read_lines(ledger_path)
+            if r.get("session") == session and r.get("agent") == "lead"]
+    if mine and not mine[-1].get("measured") and mine[-1].get("task") == task:
+        return 0
+    return _write(ledger_path, [{"task": task, "session": session, "agent": "lead",
+                                 "role": "lead", "host": host, "measured": False, "at": now}])
+
+
+def usage(row):
+    """What one line adds to its task: its count minus what the chat had used before the task."""
+    base = row.get("base") or {}
+    return {k: int(row.get(k) or 0) - int(base.get(k) or 0) for k in COUNTED}
+
+
+def task_totals(rows, task):
+    """Token use of one task, from ledger lines: lead, units, by role, and whether any chat that
+    worked it is still unread (then the total is a lower bound)."""
+    last, lead_read = {}, {}
+    for r in rows:
+        if r.get("task") != task:
+            continue
+        if r.get("agent") == "lead":
+            lead_read[r.get("session")] = bool(r.get("measured"))
+        if r.get("measured"):
+            last[(r.get("session"), r.get("agent"))] = r
+
+    def zero():
+        return {k: 0 for k in COUNTED}
+
+    lead, units, by_role = zero(), zero(), {}
+    for r in last.values():
+        u = usage(r)
+        side = lead if r.get("agent") == "lead" else units
+        role = by_role.setdefault(r.get("role") or "unit", zero())
+        for k in COUNTED:
+            side[k] += u[k]
+            role[k] += u[k]
+    total = sum(lead[k] + units[k] for k in FIELDS)
+    return {"task": task, "lead": lead, "units": units, "by_role": by_role, "total": total,
+            "records": len(last), "unmeasured": not all(lead_read.values())}
