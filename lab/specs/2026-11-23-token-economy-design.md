@@ -63,6 +63,14 @@ with a probe that confirms each one on the installed version.
 | A tool-restricted subagent starts with a smaller context | Not documented; the run record supports it |
 | Hooks fire for spawns made inside a subagent | Not documented |
 
+**Probe result, 2026-11-23** (`lab/evals/results/2026-11-23-host-probe.md`). The command-line
+install on Siva's machine is 2.1.112, from April 2026, and is not the runtime of the desktop app
+he works in. On that CLI: a unit cannot start a unit (it has no Agent tool); the main chat cannot
+continue a unit in print mode; the model can be chosen per spawn; the Agent result carries a token
+total; a print-mode session can be resumed. So Part 3's foreman is not available on that version,
+and is neither confirmed nor ruled out for the desktop runtime. The probe is rerun on whichever
+host a phase targets before that phase is planned.
+
 Cursor and Codex: none of the above is verified. On those hosts this design gives: `inherit`
 models, no foreman, the code map working (it is files and a script).
 
@@ -121,6 +129,13 @@ reads it.
 checker), model, responses, context at start and at peak, tokens in, out and cache read, verdict
 where there is one, host, and whether the numbers were measured or are unmeasured.
 
+**What a chat is.** A chat is identified by the id of its first model response, not by its
+session file. Resuming a chat makes the host write a new session file that begins with a copy of
+the old history; keyed by session file, one of Siva's chats (four files) would have been counted
+as 1,158 responses where 338 exist. A chat that moves from one task to another has its use
+divided between them. Where the ledger cannot know the division, it marks the task's number as
+not exact; it never reports a guess as exact, and a task's use is never negative.
+
 **Sources.** The Stop hook already reads the lead's transcript for context size
 (`eaos-hook.sh`); it is extended to sum usage. The spawn hook records the model of every spawn.
 Unit totals come from the unit's transcript path at `SubagentStop`, or from the Agent tool's
@@ -149,7 +164,9 @@ If he asks what something cost, the lead answers from the ledger.
 by guess: the fixed spawn cap stalled run 17 for that reason.
 
 **Host baseline.** Recorded as its own figure and reported by the doctor when it grows. EAOS does
-not change the host's configuration.
+not change the host's configuration. Measured 2026-11-23: a headless lead in an empty project
+starts at 22k tokens; a lead in the desktop app started at 76k. Most of the desktop baseline is
+therefore desktop configuration (plugins, connectors, skill lists).
 
 ## Part 3: the foreman
 

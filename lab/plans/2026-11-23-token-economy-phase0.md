@@ -28,6 +28,46 @@
 7. Part D spends real session limits and runs agents with permission prompts off inside throwaway
    copies. Do not start Part D until Siva has said yes to both in chat.
 
+## Execution record: Parts A to C (2026-11-23)
+
+Executed on branch `feat/token-economy-phase0`. Where the result differs from the task text
+below, this record is right and the task text is history.
+
+| Task | Result |
+|---|---|
+| 1 Probe | Ran after a CLI login. On CLI 2.1.112: no nested spawn, no SendMessage in print mode; per-spawn model, token total in the Agent result, `/agentic-os` in print mode and resume all work. Record: `lab/evals/results/2026-11-23-host-probe.md`. |
+| 2 Fixture | As written. |
+| 3-5 Ledger module | As written, then changed by three review passes (below). |
+| 6-8 Verb, hook, installer | As written. `ledger show` now says "not exact" where the task text says "lower bound". |
+| 9 Replay | As written; rerun after every ledger change. Views unchanged, totals as expected. |
+| 10 Manifest and prompts | As written, except F1's prompt keeps run 14's "16": the base commit has exactly 16 findings. |
+| 11 Base copies | All three prepared first time. Lint errors 86, type errors 0, tests 302 (F1, F2) and 309 (F3) passing. Reference files 12, 3, 23. 4.2 GB. |
+| 12 Measure | As written. |
+| 13 F1 grading | Fifth check corrected after a self-test: it counts lint errors outside the rule only. Unchanged base scores 4 of 5; a fix that adds `eslint-disable` is caught. |
+| 14 Hidden scenarios | 8 for F2, 15 for F3, hashes in `lab/floor/holdout-hashes.txt`. |
+| 15 Launcher | As written. Not yet run. |
+
+**Ledger changes from review** (commits `fe34013`, `070cae4`, `6649709`). The module in the
+repository is the reference, not the code in Tasks 3 to 5 below.
+
+- A chat is identified by the id of its first model response. Resuming a chat writes a new
+  session file that copies the old history; keyed by session, one real four-file chat would have
+  counted 1,158 responses for 338. It now counts 337.
+- A task's use is never negative. Where the ledger cannot know how a chat divides between tasks
+  (a fork, a shrunken copy, an unreadable stretch on another task) the number is flagged, shown
+  as "not exact".
+- Malformed transcript or ledger lines never raise. A crash while reading is recorded as
+  unmeasured.
+- Tests: 54 for the module, where Task 5 expected 19.
+- Limits left in place are listed in the module's docstring.
+
+**Before Part D.** Two things changed since Part D was written:
+
+1. The CLI is 2.1.112 with older models (`sonnet` is Sonnet 4.6 there). Runs through it measure
+   an old host. Update the CLI and rerun the probe first.
+2. The CLI account is on Claude Pro. Six runs at about 40M tokens processed will not fit its
+   limits. Part D needs to be cut down before it starts.
+
 ## What was verified while writing this plan (2026-11-23)
 
 - Lead transcript: `~/.claude/projects/<slug>/<session-id>.jsonl`. Unit transcripts:
