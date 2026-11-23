@@ -177,6 +177,8 @@ one line per agent whose numbers changed. Nothing blocks on it and no task state
 
 - A transcript the host did not hand over is recorded as `measured: false`. It is never a zero.
 - A chat that moves to a second task has its use split between the tasks.
+- A chat is identified by its first response id, so a resumed chat is counted once. Use that could
+  not be read or split is flagged, and `ledger show` then says the total is not exact.
 - Nobody is expected to read the file. `eaos ledger show <task> [--json]` is for a lead that is
   asked what something cost, and for the lab.
 - Cursor and Codex have no hooks, so they write no ledger.

@@ -12,6 +12,16 @@ Transcript layout this relies on (Claude Code, checked on a real session 2026-11
 An assistant entry carries message.id, message.model and message.usage. One response is written
 as several entries that share message.id, so entries are grouped by it and the largest value of
 each counter is taken.
+
+A chat is identified by the message.id of its first model response, not by the session file:
+resuming a chat writes a new session file that starts with a copy of the old history, with the
+same message ids. Every line is keyed by (chat, agent), so a resumed chat is counted once. Limits,
+accepted: if a chat is forked and both branches keep going, the task counts the branch that was
+recorded last; if a chat returns to an earlier task, that task counts only its latest stretch
+(the lines before it were written under another task and are replaced).
+
+Nothing here raises on odd input: a counter that is not a number counts as 0, an entry whose
+message id is not a string is skipped, and a ledger row with a wrong-typed key is dropped.
 """
 import glob
 import json
@@ -26,8 +36,20 @@ _USAGE = (("in", "input_tokens"), ("out", "output_tokens"),
           ("cache_create", "cache_creation_input_tokens"))
 
 
+def _num(v):
+    """A counter as an int; anything that is not a finite number is 0."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 0
+    try:
+        return int(v)
+    except (ValueError, OverflowError):
+        return 0
+
+
 def role_of(agent_type):
-    return ROLES.get(agent_type or "", agent_type or "unit")
+    if not isinstance(agent_type, str) or not agent_type:
+        return "unit"
+    return ROLES.get(agent_type, agent_type)
 
 
 def summarize(path, unit=False):
@@ -40,7 +62,7 @@ def summarize(path, unit=False):
         for line in f:
             try:
                 d = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(d, dict) or d.get("type") != "assistant":
                 continue
@@ -52,12 +74,14 @@ def summarize(path, unit=False):
             if m.get("model") == "<synthetic>":
                 continue
             rid = m.get("id") or d.get("uuid")
-            if rid is None:
+            if not isinstance(rid, str):
                 continue
-            cur = {k: int(m["usage"].get(src) or 0) for k, src in _USAGE}
+            cur = {k: _num(m["usage"].get(src)) for k, src in _USAGE}
             row = by_id.get(rid)
             if row is None:
-                by_id[rid] = dict(cur, model=m.get("model") or "?", at=d.get("timestamp") or "")
+                model, at = m.get("model"), d.get("timestamp")
+                by_id[rid] = dict(cur, model=model if isinstance(model, str) and model else "?",
+                                  at=at if isinstance(at, str) else "")
                 order.append(rid)
             else:
                 for k in FIELDS:
@@ -71,7 +95,7 @@ def summarize(path, unit=False):
         models[r["model"]] = models.get(r["model"], 0) + 1
     out = {k: sum(r[k] for r in rows) for k in FIELDS}
     out["total"] = sum(out[k] for k in FIELDS)
-    out.update(responses=len(rows), ctx_start=ctx[0], ctx_peak=max(ctx),
+    out.update(first_id=order[0], responses=len(rows), ctx_start=ctx[0], ctx_peak=max(ctx),
                model=max(sorted(models), key=models.get),
                first_at=rows[0]["at"], last_at=rows[-1]["at"])
     return out
@@ -89,6 +113,7 @@ def collect(main_transcript):
         lead = summarize(main_transcript)
         if lead:
             recs.append(dict(lead, agent="lead", role="lead"))
+    chat = recs[0]["first_id"] if recs else None
     pattern = os.path.join(units_dir(main_transcript), "**", "agent-*.jsonl")
     for p in sorted(glob.glob(pattern, recursive=True)):
         s = summarize(p, unit=True)
@@ -102,10 +127,13 @@ def collect(main_transcript):
             pass
         if not isinstance(meta, dict):
             meta = {}
+        atype = meta.get("agentType") if isinstance(meta.get("agentType"), str) else None
         recs.append(dict(s, agent=os.path.basename(p)[len("agent-"):-len(".jsonl")],
-                         role=role_of(meta.get("agentType")), agent_type=meta.get("agentType"),
+                         role=role_of(atype), agent_type=atype,
                          description=meta.get("description"),
                          tool_use_id=meta.get("toolUseId"), depth=meta.get("spawnDepth")))
+    for r in recs:
+        r["chat"] = chat
     return recs
 
 
@@ -113,14 +141,26 @@ def read_lines(ledger_path):
     """Every well-formed line of the ledger, in order. A missing file is an empty ledger."""
     rows = []
     try:
-        with open(ledger_path, encoding="utf-8") as f:
+        with open(ledger_path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     d = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
-                if isinstance(d, dict):
-                    rows.append(d)
+                if not isinstance(d, dict):
+                    continue
+                if any(d.get(k) is not None and not isinstance(d[k], str)
+                       for k in ("task", "session", "chat", "agent")):
+                    continue
+                for k in COUNTED:
+                    if k in d:
+                        d[k] = _num(d[k])
+                if "base" in d:
+                    if isinstance(d["base"], dict):
+                        d["base"] = {k: _num(v) for k, v in d["base"].items()}
+                    else:
+                        del d["base"]
+                rows.append(d)
     except OSError:
         pass
     return rows
@@ -129,7 +169,16 @@ def read_lines(ledger_path):
 def _write(ledger_path, lines):
     if not lines:
         return 0
+    lead = ""
+    try:
+        with open(ledger_path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                lead = "\n"   # a write was cut short; keep the new line parseable
+    except OSError:
+        pass
     with open(ledger_path, "a", encoding="utf-8") as f:
+        f.write(lead)
         for line in lines:
             f.write(json.dumps(line, sort_keys=True) + "\n")
     return len(lines)
@@ -138,21 +187,31 @@ def _write(ledger_path, lines):
 def append(ledger_path, records, task, session, host="claude-code", now=""):
     """Append one line per record whose numbers changed since this chat's last line for that
     agent. Returns the number of lines written."""
-    last = {}
+    last, lead_rows = {}, []
     for row in read_lines(ledger_path):
-        if row.get("session") == session and row.get("measured"):
-            last[row.get("agent")] = row
+        if row.get("agent") == "lead" and row.get("session") == session:
+            lead_rows.append(row)
+        if row.get("measured"):
+            last[(row.get("chat") or row.get("session"), row.get("agent"))] = row
+    after_unreadable = bool(lead_rows) and not lead_rows[-1].get("measured")
+    other_task_unread = any(not r.get("measured") and r.get("task") != task for r in lead_rows)
     lines = []
     for rec in records:
-        prev = last.get(rec["agent"])
-        if prev and all(prev.get(k) == rec.get(k) for k in COUNTED):
+        chat = rec.get("chat") or session
+        prev = last.get((chat, rec["agent"]))
+        lead_after_gap = rec["agent"] == "lead" and after_unreadable
+        if prev and not lead_after_gap and all(prev.get(k) == rec.get(k) for k in COUNTED):
             continue
-        line = dict(rec, task=task, session=session, host=host, measured=True, at=now)
+        line = dict(rec, task=task, session=session, chat=chat, host=host, measured=True, at=now)
         if prev:
             base = prev.get("base") if prev.get("task") == task \
                 else {k: int(prev.get(k) or 0) for k in COUNTED}
             if base:
                 line["base"] = base
+            if prev.get("task") == task and prev.get("split"):
+                line["split"] = prev["split"]
+        elif rec["agent"] == "lead" and other_task_unread:
+            line["split"] = "unknown"
         lines.append(line)
     return _write(ledger_path, lines)
 
@@ -169,13 +228,13 @@ def append_unmeasured(ledger_path, task, session, host="claude-code", now=""):
 
 def usage(row):
     """What one line adds to its task: its count minus what the chat had used before the task."""
-    base = row.get("base") or {}
-    return {k: int(row.get(k) or 0) - int(base.get(k) or 0) for k in COUNTED}
+    base = row.get("base") if isinstance(row.get("base"), dict) else {}
+    return {k: _num(row.get(k)) - _num(base.get(k)) for k in COUNTED}
 
 
 def task_totals(rows, task):
     """Token use of one task, from ledger lines: lead, units, by role, and whether any chat that
-    worked it is still unread (then the total is a lower bound)."""
+    worked it is still unread or could not be split (then the total is not exact)."""
     last, lead_read = {}, {}
     for r in rows:
         if r.get("task") != task:
@@ -183,7 +242,7 @@ def task_totals(rows, task):
         if r.get("agent") == "lead":
             lead_read[r.get("session")] = bool(r.get("measured"))
         if r.get("measured"):
-            last[(r.get("session"), r.get("agent"))] = r
+            last[(r.get("chat") or r.get("session"), r.get("agent"))] = r
 
     def zero():
         return {k: 0 for k in COUNTED}
@@ -198,4 +257,5 @@ def task_totals(rows, task):
             role[k] += u[k]
     total = sum(lead[k] + units[k] for k in FIELDS)
     return {"task": task, "lead": lead, "units": units, "by_role": by_role, "total": total,
-            "records": len(last), "unmeasured": not all(lead_read.values())}
+            "records": len(last), "unmeasured": not all(lead_read.values())
+            or any(r.get("split") == "unknown" for r in last.values())}

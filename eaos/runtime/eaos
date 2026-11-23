@@ -3065,9 +3065,15 @@ def cmd_ledger(args):
                 L.append_unmeasured(ledger_path(), args.id, args.session, args.host, now_iso())
                 print(f"OK: {args.id} recorded as unmeasured (no readable transcript)")
             else:
-                n = L.append(ledger_path(), L.collect(args.transcript), args.id, args.session,
-                             args.host, now_iso())
-                print(f"OK: {n} ledger line(s) written for {args.id}")
+                try:
+                    n = L.append(ledger_path(), L.collect(args.transcript), args.id,
+                                 args.session, args.host, now_iso())
+                    print(f"OK: {n} ledger line(s) written for {args.id}")
+                except Exception as e:   # a backstop: a crash is recorded, never lost
+                    L.append_unmeasured(ledger_path(), args.id, args.session, args.host,
+                                        now_iso())
+                    print(f"OK: {args.id} recorded as unmeasured "
+                          f"(transcript could not be read: {type(e).__name__})")
         sys.exit(0)
     t = L.task_totals(L.read_lines(ledger_path()), args.id)
     if args.json:
@@ -3087,7 +3093,7 @@ def cmd_ledger(args):
         if role != "lead":
             print(f"  {role}: {tok(t['by_role'][role]):,}")
     if t["unmeasured"]:
-        print("  UNMEASURED: at least one chat could not be read; the total is a lower bound")
+        print("  UNMEASURED: at least one chat could not be read in full; the total is not exact")
     sys.exit(0)
 
 # ---- continuation packet (C-2)

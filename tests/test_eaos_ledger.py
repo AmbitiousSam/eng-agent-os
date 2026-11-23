@@ -77,6 +77,43 @@ class TestSummarize(LedgerCase):
         write(self.main, [{"type": "user", "message": {"content": "hi"}}])
         self.assertIsNone(L.summarize(self.main))
 
+    def test_first_id_is_the_id_of_the_first_counted_response(self):
+        write(self.main, [entry("m0", inp=9, model="<synthetic>"), entry("m1", inp=1),
+                          entry("m2", inp=2)])
+        self.assertEqual(L.summarize(self.main)["first_id"], "m1")
+
+    def test_a_later_entry_with_smaller_counters_does_not_lower_the_response(self):
+        write(self.main, [entry("m1", inp=10, out=50), entry("m1", inp=3, out=9)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["responses"], s["in"], s["out"]), (1, 10, 50))
+
+    def test_malformed_shapes_never_raise_and_the_good_entries_still_count(self):
+        bad_usage = entry("b1")
+        bad_usage["message"]["usage"] = {"input_tokens": "12", "output_tokens": [1],
+                                         "cache_read_input_tokens": {"a": 1},
+                                         "cache_creation_input_tokens": float("nan")}
+        null_usage = entry("b2")
+        null_usage["message"]["usage"]["input_tokens"] = None
+        list_id = entry("x")
+        list_id["message"]["id"] = ["m"]
+        num_uuid = entry("x")
+        del num_uuid["message"]["id"]
+        num_uuid["uuid"] = 5
+        odd_model = entry("b3", inp=4)
+        odd_model["message"]["model"] = ["claude"]
+        write(self.main, [bad_usage, null_usage, list_id, num_uuid, odd_model, entry("m1", inp=7)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["responses"], s["in"], s["out"], s["cache_read"], s["cache_create"]),
+                         (4, 11, 0, 0, 0))
+        self.assertEqual(s["model"], "claude-sonnet-5")
+        self.assertEqual(L.summarize(self.main, unit=True)["responses"], 4)
+
+    def test_a_model_that_is_not_a_string_is_unknown(self):
+        e = entry("m1", inp=1)
+        e["message"]["model"] = 7
+        write(self.main, [e])
+        self.assertEqual(L.summarize(self.main)["model"], "?")
+
     def test_role_names(self):
         self.assertEqual([L.role_of(a) for a in ("eaos-builder", "eaos-reader", "eaos-checker",
                                                   "eaos-foreman", "Explore", None)],
@@ -114,6 +151,21 @@ class TestCollect(LedgerCase):
         write(self.main, [entry("m1", inp=5)])
         self.unit("agent-a1", [{"type": "user", "isSidechain": True}])
         self.assertEqual(len(L.collect(self.main)), 1)
+
+    def test_every_record_carries_the_chat_which_is_the_leads_first_id(self):
+        write(self.main, [entry("m1", inp=5), entry("m2", inp=5)])
+        self.unit("agent-a1", [entry("u1", inp=7, side=True)], {"agentType": "eaos-checker"})
+        self.assertEqual([r["chat"] for r in L.collect(self.main)], ["m1", "m1"])
+
+    def test_without_a_lead_the_chat_is_none(self):
+        self.unit("agent-a1", [entry("u1", inp=7, side=True)], {"agentType": "eaos-checker"})
+        recs = L.collect(self.main)
+        self.assertEqual([r["chat"] for r in recs], [None])
+
+    def test_an_agent_type_that_is_not_a_string_is_a_plain_unit(self):
+        write(self.main, [entry("m1", inp=5)])
+        self.unit("agent-a1", [entry("u1", inp=7, side=True)], {"agentType": ["x"]})
+        self.assertEqual(L.collect(self.main)[1]["role"], "unit")
 
     def test_a_missing_lead_transcript_gives_no_records(self):
         self.assertEqual(L.collect(os.path.join(self.d, "gone.jsonl")), [])
@@ -217,6 +269,139 @@ class TestLedgerFile(LedgerCase):
             f.write("not json\n[1, 2]\n")
         self.assertEqual(L.read_lines(self.ledger), [])
         self.assertEqual(self.totals("T-001")["total"], 0)
+
+    # ---- a resumed chat counts once
+
+    def chat_put(self, name, entries, task, session, units=None):
+        main = os.path.join(self.d, name + ".jsonl")
+        write(main, entries)
+        for uname, uents in (units or {}).items():
+            p = os.path.join(self.d, name, "subagents", uname + ".jsonl")
+            write(p, uents)
+            with open(p[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump({"agentType": "eaos-builder"}, f)
+        return L.append(self.ledger, L.collect(main), task, session, now="t")
+
+    def test_a_resumed_chat_counts_once_on_the_same_task(self):
+        m1, m2, m3 = entry("m1", inp=10), entry("m2", inp=20), entry("m3", inp=30)
+        self.chat_put("s1", [m1, m2], "T-001", "s1")
+        self.chat_put("s2", [m1, m2, m3], "T-001", "s2")
+        t = self.totals("T-001")
+        self.assertEqual((t["lead"]["responses"], t["lead"]["in"], t["records"]), (3, 60, 1))
+
+    def test_a_resumed_chat_on_another_task_is_split_between_them(self):
+        m1, m2, m3 = entry("m1", inp=10), entry("m2", inp=20), entry("m3", inp=30)
+        self.chat_put("s1", [m1, m2], "T-001", "s1")
+        self.chat_put("s2", [m1, m2, m3], "T-002", "s2")
+        self.assertEqual((self.totals("T-001")["lead"]["responses"], self.totals("T-001")["lead"]["in"]),
+                         (2, 30))
+        self.assertEqual((self.totals("T-002")["lead"]["responses"], self.totals("T-002")["lead"]["in"]),
+                         (1, 30))
+
+    def test_two_unrelated_chats_on_one_task_both_count_in_full(self):
+        self.chat_put("s1", [entry("a1", inp=10), entry("a2", inp=20)], "T-001", "s1")
+        self.chat_put("s2", [entry("b1", inp=5)], "T-001", "s2")
+        t = self.totals("T-001")
+        self.assertEqual((t["lead"]["responses"], t["lead"]["in"], t["records"]), (3, 35, 2))
+
+    def test_a_unit_is_counted_once_after_its_chat_is_resumed(self):
+        m1, m2 = entry("m1", inp=1), entry("m2", inp=1)
+        u1 = entry("u1", inp=7, side=True)
+        self.chat_put("s1", [m1], "T-001", "s1", units={"agent-a1": [u1]})
+        self.chat_put("s2", [m1, m2], "T-001", "s2", units={"agent-a1": [u1]})
+        t = self.totals("T-001")
+        self.assertEqual((t["units"]["in"], t["units"]["responses"]), (7, 1))
+
+    def test_a_line_stores_session_and_chat_and_falls_back_to_the_session(self):
+        self.chat_put("s1", [entry("m1", inp=1)], "T-001", "s1")
+        L.append(self.ledger, [{"agent": "lead", "role": "lead", "chat": None, "in": 4, "out": 0,
+                                "cache_read": 0, "cache_create": 0, "responses": 1}],
+                 "T-003", "sx")
+        rows = L.read_lines(self.ledger)
+        self.assertEqual((rows[0]["session"], rows[0]["chat"]), ("s1", "m1"))
+        self.assertEqual((rows[1]["session"], rows[1]["chat"]), ("sx", "sx"))
+
+    def test_lines_carry_the_host_and_time_they_were_given(self):
+        write(self.main, [entry("m1", inp=1)])
+        L.append(self.ledger, L.collect(self.main), "T-001", "s1", host="codex", now="2026-02-03T04:05:06")
+        row = L.read_lines(self.ledger)[0]
+        self.assertEqual((row["host"], row["at"], row["measured"]), ("codex", "2026-02-03T04:05:06", True))
+
+    def test_accepted_limit_returning_to_an_earlier_task_counts_only_the_latest_stretch(self):
+        m = [entry("m1", inp=100), entry("m2", inp=30), entry("m3", inp=20)]
+        self.chat_put("s1", m[:1], "T-001", "s1")
+        self.chat_put("s1", m[:2], "T-002", "s1")
+        self.chat_put("s1", m, "T-001", "s1")
+        self.assertEqual(self.totals("T-001")["lead"]["in"], 20)
+        self.assertEqual(self.totals("T-002")["lead"]["in"], 30)
+
+    # ---- unreadable use is flagged
+
+    def test_a_good_read_with_unchanged_numbers_after_an_unreadable_one_clears_the_flag(self):
+        write(self.main, [entry("m1", inp=100)])
+        self.assertEqual(self.put("T-001"), 1)
+        L.append_unmeasured(self.ledger, "T-001", "s1")
+        self.assertTrue(self.totals("T-001")["unmeasured"])
+        self.assertEqual(self.put("T-001"), 1)
+        t = self.totals("T-001")
+        self.assertEqual((t["unmeasured"], t["lead"]["in"]), (False, 100))
+
+    def test_use_that_cannot_be_split_is_flagged(self):
+        L.append_unmeasured(self.ledger, "T-001", "s1")
+        write(self.main, [entry("m1", inp=130)])
+        self.put("T-002")
+        self.assertEqual(L.read_lines(self.ledger)[-1].get("split"), "unknown")
+        self.assertTrue(self.totals("T-002")["unmeasured"])
+        self.assertEqual(self.totals("T-002")["lead"]["in"], 130)
+
+    def test_the_unknown_split_flag_stays_while_the_task_keeps_growing(self):
+        L.append_unmeasured(self.ledger, "T-001", "s1")
+        write(self.main, [entry("m1", inp=130)])
+        self.put("T-002")
+        write(self.main, [entry("m1", inp=130), entry("m2", inp=5)])
+        self.put("T-002")
+        self.assertTrue(self.totals("T-002")["unmeasured"])
+
+    def test_a_split_that_is_known_is_not_flagged(self):
+        write(self.main, [entry("m1", inp=100)])
+        self.put("T-001")
+        write(self.main, [entry("m1", inp=100), entry("m2", inp=30)])
+        self.put("T-002")
+        self.assertNotIn("split", L.read_lines(self.ledger)[-1])
+        self.assertFalse(self.totals("T-002")["unmeasured"])
+
+    def test_unmeasured_for_the_same_session_under_another_task_writes_a_new_line(self):
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-001", "s1"), 1)
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-002", "s1"), 1)
+        self.assertTrue(self.totals("T-002")["unmeasured"])
+
+    # ---- the file
+
+    def test_a_torn_last_line_does_not_swallow_the_next_line(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write('{"half": ')
+        write(self.main, [entry("m1", inp=5)])
+        self.assertEqual(self.put("T-001"), 1)
+        rows = L.read_lines(self.ledger)
+        self.assertEqual([(r.get("task"), r.get("in")) for r in rows], [("T-001", 5)])
+
+    def test_bad_rows_are_dropped_or_coerced_and_never_raise(self):
+        good = {"task": "T-001", "session": "s1", "chat": "c", "agent": "lead", "role": "lead",
+                "measured": True, "in": 5, "out": 0, "cache_read": 0, "cache_create": 0,
+                "responses": 1}
+        rows = [good,
+                dict(good, task=["T-001"]), dict(good, session=3), dict(good, chat={"a": 1}),
+                dict(good, agent=7),
+                dict(good, session="s2", chat="d", **{"in": "9", "out": [1]}, base="oops"),
+                dict(good, session="s3", chat="e", **{"in": float("nan")}, base={"in": "x"})]
+        with open(self.ledger, "wb") as f:
+            for r in rows:
+                f.write(json.dumps(r).encode() + b"\n")
+            f.write(b'{"task": "\xff\xfe"}\n')
+        got = L.read_lines(self.ledger)
+        self.assertEqual(len(got), 4)
+        t = L.task_totals(got, "T-001")
+        self.assertEqual((t["lead"]["in"], t["lead"]["responses"], t["records"]), (5, 3, 3))
 
 
 if __name__ == "__main__":

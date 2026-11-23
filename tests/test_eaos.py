@@ -3195,7 +3195,16 @@ class TestLedger(EaosTestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("unmeasured", out)
         self.assertTrue(self.totals()["unmeasured"])
-        self.assertIn("lower bound", run(self.cwd, "ledger", "show", self.tid)[1])
+        self.assertIn("not exact", run(self.cwd, "ledger", "show", self.tid)[1])
+
+    def test_a_transcript_that_once_crashed_the_reader_still_exits_zero(self):
+        bad = os.path.join(self.cwd, "bad.jsonl")
+        with open(bad, "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {
+                "id": ["m1"], "model": "x", "usage": {"input_tokens": 1}}}) + "\n")
+        rc, out, err = self.record("--transcript", bad)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("total", self.totals())
 
     def test_show_before_any_measurement(self):
         rc, out, err = run(self.cwd, "ledger", "show", self.tid)
