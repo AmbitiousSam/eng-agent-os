@@ -397,6 +397,39 @@ def remove_session_map(sid):
     except OSError:
         pass
 
+# A session whose binding was dropped at close leaves a marker naming that task, so the ledger
+# can attribute the chat's last stretch to it once (`ledger record --to-last`). Written only by
+# the runtime from its own state, never from command text.
+TASK_ID_RE = re.compile(r"^T-\d+$")
+
+def closed_marker_dir():
+    return os.path.join(eaos_dir(), "sessions-closed")
+
+def closed_marker_path(sid):
+    return os.path.join(closed_marker_dir(), check_session_id(sid))
+
+def write_closed_marker(sid, task_id):
+    os.makedirs(closed_marker_dir(), exist_ok=True)
+    p = closed_marker_path(sid)
+    tmp = os.path.join(closed_marker_dir(), f".{sid}.tmp.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(task_id + "\n")
+    os.replace(tmp, p)
+
+def read_closed_marker(sid):
+    try:
+        with open(closed_marker_path(sid), encoding="utf-8") as f:
+            val = f.read().strip()
+    except OSError:
+        return None
+    return val if TASK_ID_RE.fullmatch(val) else None
+
+def remove_closed_marker(sid):
+    try:
+        os.remove(closed_marker_path(sid))
+    except OSError:
+        pass
+
 def all_session_maps():
     d = sessions_dir()
     if not os.path.isdir(d):
@@ -437,6 +470,7 @@ def retarget_session_maps_on_close(task_id, parent):
         if parent_active:
             write_session_map(sid, parent)
         else:
+            write_closed_marker(sid, task_id)
             remove_session_map(sid)
 
 def resolve_hook_task(sid):
@@ -459,6 +493,8 @@ def resolve_hook_task(sid):
         if mapped:
             if mapped in active:
                 return mapped, "mapped"
+            if TASK_ID_RE.fullmatch(mapped) and os.path.isdir(os.path.join(eaos_dir(), mapped)):
+                write_closed_marker(sid, mapped)
             remove_session_map(sid)
         return None, ("no active task" if not active else
                       f"no mapping for session {sid} ({len(active)} active task(s)); bind "
@@ -3061,26 +3097,11 @@ def cmd_ledger(args):
     if args.ledger_cmd == "record" and not args.id:
         if not args.to_last:
             die("ledger record needs a task id or --to-last", 2)
-        # The task this chat last worked: the session's own last line, else (a resumed chat has
-        # a new session id) the last line of the same chat, found through the transcript.
-        rows = L.read_lines(ledger_path())
-        found = None
-        for r in rows:
-            if r.get("session") == args.session and r.get("task"):
-                found = r["task"]
-        if not found and args.transcript and os.path.isfile(args.transcript):
-            try:
-                recs = L.collect(args.transcript)
-            except Exception:
-                recs = []
-            chat = recs[0].get("chat") if recs else None
-            if chat:
-                for r in rows:
-                    if r.get("chat") == chat and r.get("task"):
-                        found = r["task"]
-        if not found or os.path.basename(found) != found or found in (".", "..") \
-                or not os.path.isdir(os.path.join(eaos_dir(), found)):
-            print("OK: nothing recorded (this chat has no earlier ledger line)")
+        # The task this session was bound to when the runtime dropped the binding at close
+        # (a marker the runtime wrote from its own state). Used once, then removed.
+        found = read_closed_marker(check_session_id(args.session))
+        if not found or not os.path.isfile(os.path.join(eaos_dir(), found, "state.json")):
+            print("OK: nothing recorded (this session has no task to attribute to)")
             sys.exit(0)
         args.id = found
     if not args.id:
@@ -3101,6 +3122,8 @@ def cmd_ledger(args):
                                         now_iso())
                     print(f"OK: {args.id} recorded as unmeasured "
                           f"(transcript could not be read: {type(e).__name__})")
+            if SESSION_ID_RE.match(args.session or ""):
+                remove_closed_marker(args.session)   # attributed once, or bound again
         sys.exit(0)
     t = L.task_totals(L.read_lines(ledger_path()), args.id)
     if args.json:

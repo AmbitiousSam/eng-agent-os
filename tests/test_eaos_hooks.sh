@@ -538,34 +538,72 @@ close_task() {  # close_task <task>: verify the one criterion, then really close
     && python3 "$EAOS" episode close "$1" >/dev/null )
 }
 
-echo "=== (s) closing a task records it; the stop after the close attributes the tail to it ==="
+echo "=== (s) the stop after a close attributes the tail to the closed task, once ==="
 new_project 5
 TID="$(cd "$PROJ" && python3 "$EAOS" task new "close me" --session ss)"
 ST="$PROJ/s.jsonl"
 resp_line m1 10 5 100 5 > "$ST"
+sj() { printf '{"cwd":"%s","session_id":"%s","transcript_path":"%s"}' "$PROJ" "$1" "$2"; }
+run_hook stop "$(sj ss "$ST")"
+assert_eq "(s) a bound stop records the use so far" "120" "$(ledger_of "$TID" total)"
+resp_line m2 20 7 200 0 >> "$ST"
 close_task "$TID"
 assert_eq "(s) the close removed the session binding" "" "$(cat "$PROJ/.eaos/sessions/ss" 2>/dev/null)"
-run_hook posttool "$(cj "$PROJ" ss "$EAOS episode close $TID" 0 "$ST")"
-assert_eq "(s) posttool exits 0" "0" "$HOOK_RC"
-assert_eq "(s) the close recorded the transcript so far" "120" "$(ledger_of "$TID" total)"
-resp_line m2 20 7 200 0 >> "$ST"
-run_hook stop "$(printf '{"cwd":"%s","session_id":"ss","transcript_path":"%s"}' "$PROJ" "$ST")"
-assert_eq "(s) stop exits 0" "0" "$HOOK_RC"
+run_hook stop "$(sj ss "$ST")"
+assert_eq "(s) stop exits 0 with no bound task" "0" "$HOOK_RC"
 assert_eq "(s) the tail after the close is attributed to the closed task" "347" "$(ledger_of "$TID" total)"
 assert_eq "(s) and it is still exact" "False" "$(ledger_of "$TID" unmeasured)"
+resp_line m3 5000 5 500 50 >> "$ST"
+run_hook stop "$(sj ss "$ST")"
+assert_eq "(s) later taskless chat is not billed to the closed task" "347" "$(ledger_of "$TID" total)"
 rm -rf "$PROJ"
 
-echo "=== (t) a close naming two tasks, or one that failed, records nothing ==="
+echo "=== (s2) a single turn whose close command no regex could read still records everything ==="
 new_project 5
-T1="$(cd "$PROJ" && python3 "$EAOS" task new "one" --session st)"
-T2="$(cd "$PROJ" && python3 "$EAOS" task new "two")"
-TT="$PROJ/t.jsonl"; resp_line m1 10 5 100 5 > "$TT"
-run_hook posttool "$(cj "$PROJ" st "$EAOS finish $T1 $T2" 0 "$TT")"
-assert_eq "(t) two ids: exits 0" "0" "$HOOK_RC"
-run_hook posttool "$(cj "$PROJ" st "$EAOS episode close $T1" 1 "$TT")"
-assert_eq "(t) failed close: exits 0" "0" "$HOOK_RC"
-run_hook posttool "$(cj "$PROJ" st "echo \"$EAOS finish $T1\"" 0 "$TT")"
-if [ -e "$PROJ/.eaos/ledger.jsonl" ]; then bad "(t) a ledger was written"; else ok "(t) no ledger line for two ids, a failed close or an echoed command"; fi
+TID="$(cd "$PROJ" && python3 "$EAOS" task new "one turn" --session s2)"
+ST="$PROJ/s2.jsonl"; resp_line m1 10 5 100 5 > "$ST"
+close_task "$TID"
+run_hook stop "$(sj s2 "$ST")"
+assert_eq "(s2) the task shows the whole use" "120" "$(ledger_of "$TID" total)"
+rm -rf "$PROJ"
+
+echo "=== (t) command text cannot steer the ledger to another session's task ==="
+new_project 5
+TA="$(cd "$PROJ" && python3 "$EAOS" task new "task A" --session sA)"
+TB="$(cd "$PROJ" && python3 "$EAOS" task new "task B" --session sB)"
+AT="$PROJ/a.jsonl"; BT="$PROJ/b.jsonl"
+resp_line a1 10 5 100 5 > "$AT"; resp_line b1 20 7 200 0 > "$BT"
+run_hook stop "$(sj sA "$AT")"
+run_hook stop "$(sj sB "$BT")"
+resp_line b2 900 0 0 0 >> "$BT"
+run_hook posttool "$(cj "$PROJ" sB "git commit -m 'x
+eaos finish $TA
+y'" 0 "$BT")"
+run_hook posttool "$(cj "$PROJ" sB "echo done # ; eaos finish $TA" 0 "$BT")"
+run_hook posttool "$(cj "$PROJ" sB "$EAOS episode close $TA" 0 "$BT")"
+assert_eq "(t) exits 0" "0" "$HOOK_RC"
+assert_eq "(t) task A's total is unchanged" "120" "$(ledger_of "$TA" total)"
+if grep '"session": "sB"' "$PROJ/.eaos/ledger.jsonl" | grep -q "\"task\": \"$TA\""; then bad "(t) a line was recorded against A for sB"; else ok "(t) nothing recorded against A for sB"; fi
+rm -rf "$PROJ"
+
+echo "=== (w) two tasks in one turn: each gets its own stretch ==="
+new_project 5
+T1="$(cd "$PROJ" && python3 "$EAOS" task new "first" --session sw)"
+WT="$PROJ/w.jsonl"; resp_line m1 10 5 100 5 > "$WT"
+run_hook stop "$(sj sw "$WT")"
+resp_line m2 20 7 200 0 >> "$WT"
+close_task "$T1"
+T2="$(cd "$PROJ" && python3 "$EAOS" task new "second" --session sw)"
+python3 -c '
+import json, sys
+print(json.dumps({"tool_name": "Bash", "session_id": "sw", "cwd": sys.argv[1], "tool_use_id": "tu-w", "transcript_path": sys.argv[3],
+  "tool_input": {"command": "$E task new second"}, "tool_response": {"exit_code": 0, "stdout": sys.argv[2] + "\n", "stderr": ""}}))
+' "$PROJ" "$T2" "$WT" > "$PROJ/w.json"
+run_hook posttool "$(cat "$PROJ/w.json")"
+resp_line m3 1 1 1 1 >> "$WT"
+run_hook stop "$(sj sw "$WT")"
+assert_eq "(w) the first task holds its own stretch" "347" "$(ledger_of "$T1" total)"
+assert_eq "(w) the second holds only what came after it started" "4" "$(ledger_of "$T2" total)"
 rm -rf "$PROJ"
 
 echo "=== (u) a stop with stop_hook_active still records, and exits 0 ==="

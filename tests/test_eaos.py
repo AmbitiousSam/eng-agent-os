@@ -3240,59 +3240,95 @@ class TestLedger(EaosTestCase):
     def ledger_file(self):
         return os.path.join(self.cwd, ".eaos", "ledger.jsonl")
 
-    def test_to_last_attributes_the_tail_to_the_sessions_last_task(self):
+    def marker(self, sid="s1"):
+        return os.path.join(self.cwd, ".eaos", "sessions-closed", sid)
+
+    def bind_and_close(self, tid=None, sid="s1"):
+        tid = tid or self.tid
+        rc, out, err = run(self.cwd, "session", "bind", tid, "--session", sid)
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = run(self.cwd, "verify", tid, "--criterion", "AC-1", "--verdict",
+                           "verified", "--evidence", "ran it")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = run(self.cwd, "episode", "close", tid)
+        self.assertEqual(rc, 0, out + err)
+
+    def test_a_close_leaves_a_marker_that_is_used_once(self):
         self.record("--transcript", self.transcript)
+        self.bind_and_close()
+        self.assertTrue(os.path.isfile(self.marker()))
         self._write(self.transcript, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0),
                                       ("m3", 1, 1, 1, 1)], side=False)
         rc, out, err = self.to_last("s1", self.transcript)
         self.assertEqual(rc, 0, err)
-        self.assertIn(self.tid, out)
+        self.assertNotIn("nothing recorded", out)
+        self.assertFalse(os.path.exists(self.marker()))
         t = self.totals()
         self.assertEqual(t["lead"]["responses"], 3)
         self.assertEqual(t["total"], 120 + 227 + 10 + 4)
+        self._write(self.transcript, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0),
+                                      ("m3", 1, 1, 1, 1), ("m4", 7000, 7, 700, 70)], side=False)
+        rc, out, err = self.to_last("s1", self.transcript)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nothing recorded", out)
+        self.assertEqual(self.totals()["total"], 120 + 227 + 10 + 4)
 
-    def test_to_last_with_no_earlier_line_writes_nothing(self):
+    def test_to_last_with_no_marker_writes_nothing(self):
         rc, out, err = self.to_last("s-new", self.transcript)
         self.assertEqual(rc, 0, err)
         self.assertIn("nothing recorded", out)
         self.assertFalse(os.path.exists(self.ledger_file()))
-        self.record("--transcript", self.transcript)
-        with open(self.ledger_file()) as f:
-            before = f.read()
-        rc, out, err = self.to_last("s-other", self.transcript)
-        self.assertEqual(rc, 0, err)
-        with open(self.ledger_file()) as f:
-            self.assertEqual(f.read(), before)
 
-    def test_to_last_finds_a_resumed_chat_under_a_new_session_id(self):
+    def test_recording_for_a_bound_session_removes_its_marker(self):
+        os.makedirs(os.path.dirname(self.marker()))
+        with open(self.marker(), "w") as f:
+            f.write(self.tid + "\n")
         self.record("--transcript", self.transcript)
-        second = os.path.join(self.cwd, "sess2.jsonl")
-        self._write(second, [("m1", 10, 5, 100, 5), ("m2", 20, 7, 200, 0),
-                             ("m3", 2, 2, 2, 2)], side=False)
-        rc, out, err = self.to_last("s2", second)
-        self.assertEqual(rc, 0, err)
-        self.assertNotIn("nothing recorded", out)
-        self.assertEqual(self.totals()["lead"]["responses"], 3)
+        self.assertFalse(os.path.exists(self.marker()))
 
-    def test_to_last_with_a_task_that_no_longer_exists_writes_nothing(self):
-        import shutil
-        self.record("--transcript", self.transcript)
-        shutil.rmtree(os.path.join(self.cwd, ".eaos", self.tid))
-        with open(self.ledger_file()) as f:
-            before = f.read()
+    def test_a_marker_that_is_not_a_task_id_is_ignored(self):
+        os.makedirs(os.path.dirname(self.marker()))
+        for junk in ("sessions", "memory", "../x", ""):
+            with open(self.marker(), "w") as f:
+                f.write(junk)
+            rc, out, err = self.to_last("s1", self.transcript)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("nothing recorded", out)
+            self.assertFalse(os.path.exists(self.ledger_file()))
+
+    def test_a_marker_for_a_task_that_is_gone_is_ignored(self):
+        os.makedirs(os.path.dirname(self.marker()))
+        with open(self.marker(), "w") as f:
+            f.write("T-777\n")
         rc, out, err = self.to_last("s1", self.transcript)
         self.assertEqual(rc, 0, err)
         self.assertIn("nothing recorded", out)
-        with open(self.ledger_file()) as f:
-            self.assertEqual(f.read(), before)
+        self.assertFalse(os.path.exists(self.ledger_file()))
 
-    def test_to_last_without_a_readable_transcript_is_unmeasured(self):
-        self.record("--transcript", self.transcript)
-        rc, out, err = run(self.cwd, "ledger", "record", "--to-last", "--session", "s1",
-                           "--unmeasured")
-        self.assertEqual(rc, 0, err)
-        self.assertIn("unmeasured", out)
-        self.assertTrue(self.totals()["unmeasured"])
+    def test_unbind_leaves_no_marker(self):
+        run(self.cwd, "session", "bind", self.tid, "--session", "s1")
+        rc, out, err = run(self.cwd, "session", "unbind", "--session", "s1")
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(os.path.exists(self.marker()))
+
+    def test_a_stale_mapping_dropped_by_resolve_leaves_a_marker(self):
+        self.bind_and_close()
+        os.remove(self.marker())
+        # re-create a mapping to the closed task by hand, as a crash between steps could
+        os.makedirs(os.path.join(self.cwd, ".eaos", "sessions"), exist_ok=True)
+        with open(os.path.join(self.cwd, ".eaos", "sessions", "s1"), "w") as f:
+            f.write(self.tid + "\n")
+        run(self.cwd, "session", "resolve", "--session", "s1")
+        self.assertTrue(os.path.isfile(self.marker()))
+
+    def test_closing_a_child_under_an_active_parent_leaves_no_marker(self):
+        rc, out, err = run(self.cwd, "task", "new", "child", "--parent", self.tid)
+        if rc != 0:
+            self.skipTest("task new has no --parent here: " + err[:80])
+        child = out.strip().splitlines()[-1]
+        self.bind_and_close(child)
+        self.assertFalse(os.path.exists(self.marker()))
+        self.assertEqual(run(self.cwd, "session", "resolve", "--session", "s1")[1].strip(), self.tid)
 
     def test_record_needs_an_id_or_to_last_and_show_needs_an_id(self):
         self.assertEqual(run(self.cwd, "ledger", "record", "--session", "s1")[0], 2)
@@ -3300,8 +3336,15 @@ class TestLedger(EaosTestCase):
 
     def test_recording_leaves_status_packet_and_audit_output_identical(self):
         views = (("status", self.tid), ("status", "--packet", self.tid), ("audit", self.tid))
+        os.makedirs(os.path.dirname(self.marker()))
+        with open(self.marker(), "w") as f:
+            f.write(self.tid + "\n")
         before = [run(self.cwd, *v) for v in views]
         self.record("--transcript", self.transcript)
+        self.assertEqual([run(self.cwd, *v) for v in views], before)
+        with open(self.marker(), "w") as f:
+            f.write(self.tid + "\n")
+        before = [run(self.cwd, *v) for v in views]
         self.to_last("s1", self.transcript)
         self.assertEqual([run(self.cwd, *v) for v in views], before)
 

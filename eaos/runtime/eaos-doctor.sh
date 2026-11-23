@@ -98,6 +98,7 @@ PY
   if [ -n "$hb" ]; then
     read -r hb_first hb_last <<<"$hb"
     case "$hb_first$hb_last" in *[!0-9]*|'') hb_first=""; hb_last="" ;; esac
+    [ "${#hb_first}" -le 12 ] && [ "${#hb_last}" -le 12 ] || { hb_first=""; hb_last=""; }
     if [ -z "$hb_first" ] || [ -z "$hb_last" ]; then
       :   # not two plain numbers: say nothing rather than feed shell arithmetic
     elif [ "$hb_last" -gt $(( hb_first + hb_first / 10 )) ]; then

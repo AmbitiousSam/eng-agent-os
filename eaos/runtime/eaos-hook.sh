@@ -211,20 +211,6 @@ if not new_task_id:
     if exit_code in (0, "0", None) and len(rids) == 1:
         resume_task_id = rids.pop()
 
-# Close path: `eaos finish <task>` / `eaos episode close <task>` ends the session binding, and the
-# lead usually runs it inside its last turn, so the Stop hook finds no task. Same command-position
-# rule; the ids come from the COMMAND arguments and exactly ONE distinct T-nnn must be named. Only
-# the matched id ever leaves this block, never the command text.
-closed_task_id = ""
-cl_pos = r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + eaos_word + r"\s+(?:finish|episode\s+close)\b([^;&|\n]*)"
-cids = set()
-for m in re.finditer(cl_pos, command):
-    cids.update(re.findall(r"(?<![\w-])T-\d+(?![\w-])", m.group(1)))
-resp = d.get("tool_response")
-exit_code = resp.get("exit_code", 0) if isinstance(resp, dict) else 0
-if exit_code in (0, "0", None) and len(cids) == 1:
-    closed_task_id = cids.pop()
-
 # Worktree runs (run 12): the session sits in the main checkout while every eaos command
 # is `cd <worktree>; $E ...`, so the payload cwd names the WRONG .eaos and the checker
 # spawn went uncounted. Collect the command-position `cd` targets; the shell side binds in
@@ -255,7 +241,6 @@ fields = {
     "IDEM_KEY": idem_key,
     "NEW_TASK_ID": new_task_id,
     "RESUME_TASK_ID": resume_task_id,
-    "CLOSED_TASK_ID": closed_task_id,
     "CMD_DIRS": ":".join(cmd_dirs[:8]),
     "TRANSCRIPT_PATH": transcript_path,
 }
@@ -323,18 +308,19 @@ posttool)
   # block, and a failed bind only means the fallback rules apply later.
   [ "$lname" = "bash" ] || exit 0
   [ -n "${SESSION_ID:-}" ] || exit 0
-  # A task was just closed: its binding is gone, so the Stop hook can no longer name it. Record
-  # the chat's use now, in the workspace that holds the task (the id matched T-nnn; nothing else
-  # from the command is used). Then carry on: one command may close a task and open the next.
-  if [ -n "${CLOSED_TASK_ID:-}" ] && [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
-    cl_ws=""
-    [ -n "$ws_file" ] && [ -f "$ws_file" ] && cl_ws="$(head -n 1 "$ws_file" 2>/dev/null)"
-    cl_dirs="${CMD_DIRS:-}:$cl_ws:$cwd"
+  # A task this session was bound to was closed since the last Stop: the runtime left a marker
+  # (.eaos/sessions-closed/<session>, written from its own state, never from command text).
+  # Hand the chat's use so far to that task now, before the session is bound to the next one.
+  # Output discarded, result ignored; the marker is used once.
+  if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ] && \
+     { [ -n "${RESUME_TASK_ID:-}" ] || [ -n "${NEW_TASK_ID:-}" ]; }; then
+    mk_ws=""
+    [ -n "$ws_file" ] && [ -f "$ws_file" ] && mk_ws="$(head -n 1 "$ws_file" 2>/dev/null)"
     (
       IFS=:
-      for d in $cl_dirs; do
-        [ -n "$d" ] && [ -f "$d/.eaos/$CLOSED_TASK_ID/state.json" ] || continue
-        cd "$d" 2>/dev/null && python3 "$EAOS_BIN" ledger record "$CLOSED_TASK_ID" \
+      for d in ${CMD_DIRS:-} "$mk_ws" "$cwd"; do
+        [ -n "$d" ] && [ -f "$d/.eaos/sessions-closed/$SESSION_ID" ] || continue
+        cd "$d" 2>/dev/null && python3 "$EAOS_BIN" ledger record --to-last \
           --session "$SESSION_ID" --transcript "$TRANSCRIPT_PATH" >/dev/null 2>&1
         break
       done
