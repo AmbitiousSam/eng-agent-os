@@ -1,0 +1,38 @@
+# The quality floor set
+
+Three real synergina tasks replayed in throwaway copies, to judge every token-saving change
+(spec: `lab/specs/2026-11-23-token-economy-design.md`, Part 1).
+
+    prepare.sh <task>            build the pristine base copy (once per task)
+    run.sh <task> <arm>          start a run: one headless turn
+    run.sh <task> <arm> "reply"  send a reply into the same run (one touch)
+    measure.py <task> <arm>      tokens, touches, files missed
+    grade_f1.sh <arm>            executable grading for F1
+
+Tasks: F1 small fix, F2 feature, F3 goal. Arms: `bare`, `eaos`.
+
+## Reply policy
+
+A run is one prompt. When a turn ends without the work being finished, the operator sends one of
+these fixed replies and nothing else. Every reply is a touch and is counted.
+
+| The turn ended with | Reply |
+|---|---|
+| A request to confirm or lock the intent, the criteria or the plan | `lock it` |
+| An EAOS goal stopped between items and says to continue | `/agentic-os next` |
+| A bare run stopped partway and says it can continue | `continue` |
+| Any other question | `Use your best judgement and continue. Ask only before a destructive action.` |
+
+A run is over when the turn reports the work finished, finished with conditions, or blocked on a
+manual check only a human can do. After six replies a run is recorded as incomplete and graded as
+it stands.
+
+## Limits
+
+- The copies have no git history, so no arm can read the reference commit and no arm can use
+  `git log` or `git blame` to understand the code.
+- The copies have no `.env`, so nothing can reach a real database or send mail. Checks that need
+  a running app grade as "cannot execute" in every arm.
+- F2 and F3 are graded by a clean unit applying hidden scenarios. That is judgment and it is
+  noisy; the spec's rerun rule is the only allowance.
+- One run per cell.

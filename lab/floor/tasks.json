@@ -1,0 +1,8 @@
+{
+  "repo": "/Users/sivakumar/Documents/westyre/synergina-app",
+  "tasks": {
+    "F1": {"kind": "small fix", "origin": "run 14 (T-039)", "base": "09bfaa0", "reference": null},
+    "F2": {"kind": "feature", "origin": "run 15 (T-040)", "base": "09bfaa0", "reference": "7d625c7"},
+    "F3": {"kind": "goal", "origin": "run 17 (T-042)", "base": "7d625c7", "reference": "5aa6b38"}
+  }
+}
