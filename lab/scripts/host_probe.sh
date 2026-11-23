@@ -25,12 +25,12 @@ FOLLOWUP=<its answer to step 3, or NO-SENDMESSAGE>
 DONE'
 
 claude -p "$PROMPT1" --session-id "$SID1" --model "$MODEL" \
-  --permission-mode bypassPermissions --output-format json > "$DIR/turn1.json" || true
+  --permission-mode bypassPermissions --output-format json < /dev/null > "$DIR/turn1.json" || true
 claude -p "Reply with only the last line of your previous answer, nothing else." --resume "$SID1" --model "$MODEL" \
-  --permission-mode bypassPermissions --output-format json > "$DIR/turn2.json" || true
+  --permission-mode bypassPermissions --output-format json < /dev/null > "$DIR/turn2.json" || true
 claude -p "/agentic-os Reply with the single word READY and do nothing else. Toy stakes." \
   --session-id "$SID2" --model "$MODEL" \
-  --permission-mode bypassPermissions --output-format json > "$DIR/turn3.json" || true
+  --permission-mode bypassPermissions --output-format json < /dev/null > "$DIR/turn3.json" || true
 
 echo "probe dir: $DIR"
 echo "session 1: $SID1"

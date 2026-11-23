@@ -35,7 +35,7 @@ below, this record is right and the task text is history.
 
 | Task | Result |
 |---|---|
-| 1 Probe | Ran after a CLI login. On CLI 2.1.112: no nested spawn, no SendMessage in print mode; per-spawn model, token total in the Agent result, `/agentic-os` in print mode and resume all work. Record: `lab/evals/results/2026-11-23-host-probe.md`. |
+| 1 Probe | Ran twice. On CLI 2.1.112: no nested spawn, no SendMessage in print mode. On 2.1.323, after an update: nested spawn, hooks inside units, SendMessage, per-spawn model, `/agentic-os` in print mode and resume all work; a unit starts small only when tool-restricted (5.4k against 50k). Record: `lab/evals/results/2026-11-23-host-probe.md`. |
 | 2 Fixture | As written. |
 | 3-5 Ledger module | As written, then changed by three review passes (below). |
 | 6-8 Verb, hook, installer | As written. `ledger show` now says "not exact" where the task text says "lower bound". |
@@ -63,8 +63,9 @@ repository is the reference, not the code in Tasks 3 to 5 below.
 
 **Before Part D.** Two things changed since Part D was written:
 
-1. The CLI is 2.1.112 with older models (`sonnet` is Sonnet 4.6 there). Runs through it measure
-   an old host. Update the CLI and rerun the probe first.
+1. The CLI was 2.1.112 with older models. It has since been updated to 2.1.323 and the probe
+   rerun; Part D can run on it as written. The final review's fixes also changed what the Stop
+   hook records (it now records at task close as well).
 2. The CLI account is on Claude Pro. Six runs at about 40M tokens processed will not fit its
    limits. Part D needs to be cut down before it starts.
 

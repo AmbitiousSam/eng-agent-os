@@ -25,7 +25,7 @@ if [ -z "$REPLY" ]; then
   [ "$ARM" = "eaos" ] && PROMPT="/agentic-os $PROMPT"
   OUT="$META/turn-1.json"
   ( cd "$RUN" && claude -p "$PROMPT" --session-id "$SID" --model "$MODEL" \
-      --permission-mode bypassPermissions --output-format json > "$OUT" )
+      --permission-mode bypassPermissions --output-format json < /dev/null > "$OUT" )
 else
   [ -d "$RUN" ] || { echo "no run to reply to: $RUN" >&2; exit 1; }
   N=$(( $(ls "$META"/turn-*.json | wc -l) + 1 ))
@@ -34,7 +34,7 @@ else
   [ -n "$SID" ] || SID="$(cat "$META/session")"
   OUT="$META/turn-$N.json"
   ( cd "$RUN" && claude -p "$REPLY" --resume "$SID" --model "$MODEL" \
-      --permission-mode bypassPermissions --output-format json > "$OUT" )
+      --permission-mode bypassPermissions --output-format json < /dev/null > "$OUT" )
 fi
 echo "=== $TASK $ARM: turn $(ls "$META"/turn-*.json | wc -l | tr -d ' ') ended; final message follows ==="
 python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("result", ""))' "$OUT"

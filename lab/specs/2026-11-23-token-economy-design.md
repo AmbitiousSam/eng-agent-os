@@ -63,13 +63,20 @@ with a probe that confirms each one on the installed version.
 | A tool-restricted subagent starts with a smaller context | Not documented; the run record supports it |
 | Hooks fire for spawns made inside a subagent | Not documented |
 
-**Probe result, 2026-11-23** (`lab/evals/results/2026-11-23-host-probe.md`). The command-line
-install on Siva's machine is 2.1.112, from April 2026, and is not the runtime of the desktop app
-he works in. On that CLI: a unit cannot start a unit (it has no Agent tool); the main chat cannot
-continue a unit in print mode; the model can be chosen per spawn; the Agent result carries a token
-total; a print-mode session can be resumed. So Part 3's foreman is not available on that version,
-and is neither confirmed nor ruled out for the desktop runtime. The probe is rerun on whichever
-host a phase targets before that phase is planned.
+**Probe results, 2026-11-23** (`lab/evals/results/2026-11-23-host-probe.md`), on the updated
+command-line install, 2.1.323:
+
+- A unit can start its own unit, and hooks fire for that nested spawn.
+- The main chat can continue a unit with its context intact, in print mode too.
+- The model can be chosen per spawn, and the Agent result carries a token total.
+- **A unit starts small only when it is tool-restricted.** A lead started at 49k to 56k and a
+  `general-purpose` unit at 50k, but an `eaos-reader` unit (six tools) at 5.4k. Part 3's saving
+  therefore rests on the foreman being tool-restricted. Whether a restricted unit that also has
+  the spawn tool stays small is the first thing phase 1 must measure.
+- The baseline moves with the host version: the same headless lead started at 22k on CLI 2.1.112
+  and at 49k to 56k on 2.1.323. On 2.1.112 a unit could not start a unit at all.
+
+The probe is rerun on whichever host and version a phase targets before that phase is planned.
 
 Cursor and Codex: none of the above is verified. On those hosts this design gives: `inherit`
 models, no foreman, the code map working (it is files and a script).
@@ -165,8 +172,9 @@ by guess: the fixed spawn cap stalled run 17 for that reason.
 
 **Host baseline.** Recorded as its own figure and reported by the doctor when it grows. EAOS does
 not change the host's configuration. Measured 2026-11-23: a headless lead in an empty project
-starts at 22k tokens; a lead in the desktop app started at 76k. Most of the desktop baseline is
-therefore desktop configuration (plugins, connectors, skill lists).
+starts at 22k tokens on CLI 2.1.112 and at 49k to 56k on 2.1.323; a lead in the desktop app
+started at 76k in September. The baseline is set by the host's version and configuration
+(plugins, connectors, skill lists), and it changes when either does.
 
 ## Part 3: the foreman
 
