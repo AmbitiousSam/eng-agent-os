@@ -36,3 +36,12 @@ it stands.
 - F2 and F3 are graded by a clean unit applying hidden scenarios. That is judgment and it is
   noisy; the spec's rerun rule is the only allowance.
 - One run per cell.
+
+## Base numbers (recorded 2026-11-23)
+
+    F1 base: lint errors 86 (set-state-in-effect findings 16); type errors 0; tests 302 passed, 0 failed; reference files 12
+    F2 base: lint errors 86 (set-state-in-effect findings 16); type errors 0; tests 302 passed, 0 failed; reference files 3
+    F3 base: lint errors 86 (set-state-in-effect findings 16); type errors 0; tests 309 passed, 0 failed; reference files 23
+
+F1's prompt names 16 errors, as run 14's did; that count is true at the base commit. The three
+base copies take 4.2 GB under `~/.eaos-floor/base/`.

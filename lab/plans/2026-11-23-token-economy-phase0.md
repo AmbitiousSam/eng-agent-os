@@ -1526,10 +1526,10 @@ F1 has no reference commit because the run 14 fix was never committed. Its refer
 
 - [ ] **Step 2: Write the prompts**
 
-Create `lab/floor/prompts/F1.md` (run 14's prompt without its count, which was true only for the uncommitted tree it ran on):
+Create `lab/floor/prompts/F1.md` (run 14's prompt, verbatim; `prepare.sh` confirmed the base commit has exactly 16 findings):
 
 ```
-Fix the react-hooks/set-state-in-effect lint errors in platform/.
+Fix the 16 react-hooks/set-state-in-effect lint errors in platform/.
 ```
 
 Create `lab/floor/prompts/F2.md` (rebuilt from the run record; the original prompt text was not kept):
