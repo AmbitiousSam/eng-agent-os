@@ -403,6 +403,124 @@ class TestLedgerFile(LedgerCase):
         t = L.task_totals(got, "T-001")
         self.assertEqual((t["lead"]["in"], t["lead"]["responses"], t["records"]), (5, 3, 3))
 
+    # ---- round two: the split between tasks
+
+    def two(self, a, b):
+        return [entry(i, inp=n) for i, n in a], [entry(i, inp=n) for i, n in b]
+
+    def test_a_fork_returning_to_its_first_branch_counts_that_branch(self):
+        s1a = [entry("a1", inp=100), entry("a2", inp=30)]
+        s2 = [entry("a1", inp=100), entry("b1", inp=10)]
+        s1b = s1a + [entry("a3", inp=5)]
+        self.chat_put("s1", s1a, "T-A", "s1")
+        self.chat_put("s2", s2, "T-B", "s2")
+        self.chat_put("s1", s1b, "T-A", "s1")
+        self.assertEqual(self.totals("T-A")["lead"]["in"], 135)
+        tb = self.totals("T-B")
+        self.assertEqual(tb["lead"]["in"], 0)
+        self.assertTrue(tb["unmeasured"])
+
+    def test_going_back_to_an_old_session_file_uses_that_sessions_own_line(self):
+        self.chat_put("s1", [entry("x1", inp=100)], "T-A", "s1")
+        self.chat_put("s2", [entry("x1", inp=100), entry("x2", inp=50)], "T-A", "s2")
+        self.chat_put("s1", [entry("x1", inp=100), entry("x3", inp=5)], "T-C", "s1")
+        self.assertEqual(self.totals("T-C")["lead"]["in"], 5)
+        self.assertFalse(self.totals("T-C")["unmeasured"])
+
+    def test_a_resume_with_no_line_of_its_own_continues_the_chats_line(self):
+        self.chat_put("s1", [entry("x1", inp=214)], "T-A", "s1")
+        self.chat_put("s2", [entry("x1", inp=214), entry("x2", inp=66)], "T-A", "s2")
+        self.assertEqual(self.totals("T-A")["lead"]["in"], 280)
+        self.chat_put("s3", [entry("y1", inp=100)], "T-A", "s3")
+        self.chat_put("s3", [entry("y1", inp=100), entry("y2", inp=30)], "T-B", "s3")
+        self.chat_put("s4", [entry("y1", inp=100), entry("y2", inp=30), entry("y3", inp=20)],
+                      "T-B", "s4")
+        self.assertEqual((self.totals("T-B")["lead"]["in"], self.totals("T-B")["unmeasured"]),
+                         (50, False))
+
+    def test_a_count_that_shrinks_on_a_task_change_is_clamped_and_flagged(self):
+        self.chat_put("s1", [entry("a1", inp=300)], "T-A", "s1")
+        self.chat_put("s2", [entry("a1", inp=100), entry("b1", inp=110)], "T-B", "s2")
+        t = self.totals("T-B")
+        self.assertEqual((t["lead"]["in"], t["unmeasured"]), (0, True))
+
+    def test_the_unknown_flag_follows_a_task_change(self):
+        self.chat_put("s1", [entry("a1", inp=300)], "T-A", "s1")
+        self.chat_put("s2", [entry("a1", inp=100), entry("b1", inp=110)], "T-B", "s2")
+        self.chat_put("s2", [entry("a1", inp=100), entry("b1", inp=110), entry("b2", inp=40)],
+                      "T-C", "s2")
+        self.assertTrue(self.totals("T-C")["unmeasured"])
+
+    def test_an_unreadable_stretch_on_another_task_flags_the_next_good_read(self):
+        write(self.main, [entry("m1", inp=100)])
+        self.put("T-A")
+        L.append_unmeasured(self.ledger, "T-B", "s1")
+        write(self.main, [entry("m1", inp=100), entry("m2", inp=50)])
+        self.put("T-C")
+        self.assertTrue(self.totals("T-C")["unmeasured"])
+
+    def test_an_unreadable_stretch_on_the_same_task_flags_a_good_read_on_the_next_task(self):
+        write(self.main, [entry("m1", inp=100)])
+        self.put("T-A")
+        L.append_unmeasured(self.ledger, "T-A", "s1")
+        write(self.main, [entry("m1", inp=100), entry("m2", inp=50)])
+        self.put("T-B")
+        self.assertTrue(self.totals("T-B")["unmeasured"])
+
+    def test_a_negative_counter_counts_as_zero(self):
+        write(self.main, [entry("m1", inp=-50, out=3)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["in"], s["out"]), (0, 3))
+
+    def test_usage_is_never_negative(self):
+        row = {"in": 5, "out": 0, "cache_read": 0, "cache_create": 0, "responses": 1,
+               "base": {"in": 50, "responses": 4}}
+        self.assertEqual(L.usage(row)["in"], 0)
+        self.assertEqual(L.usage(row)["responses"], 0)
+
+    def test_a_row_whose_role_is_not_a_string_is_dropped(self):
+        good = {"task": "T-001", "session": "s1", "agent": "lead", "role": "lead",
+                "measured": True, "in": 5}
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write(json.dumps(good) + "\n" + json.dumps(dict(good, role=["x"], session="s2")) + "\n")
+        rows = L.read_lines(self.ledger)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(L.task_totals(rows, "T-001")["lead"]["in"], 5)
+
+    def test_with_two_sessions_on_a_task_one_unreadable_flags_it_until_that_one_is_read(self):
+        s2main = os.path.join(self.d, "s2.jsonl")
+        write(self.main, [entry("a1", inp=10)])
+        write(s2main, [entry("b1", inp=20)])
+        L.append(self.ledger, L.collect(self.main), "T-001", "s1")
+        L.append_unmeasured(self.ledger, "T-001", "s2")
+        self.assertTrue(self.totals("T-001")["unmeasured"])
+        L.append(self.ledger, L.collect(s2main), "T-001", "s2")
+        t = self.totals("T-001")
+        self.assertEqual((t["unmeasured"], t["lead"]["in"]), (False, 30))
+
+    def test_unmeasured_for_one_session_does_not_touch_another(self):
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-001", "s1"), 1)
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-001", "s2"), 1)
+        self.assertEqual(L.append_unmeasured(self.ledger, "T-001", "s1"), 0)
+        self.assertEqual([r["session"] for r in L.read_lines(self.ledger)], ["s1", "s2"])
+
+    def test_the_split_flag_is_never_put_on_a_unit(self):
+        self.chat_put("s1", [entry("a1", inp=300)], "T-A", "s1",
+                      units={"agent-a1": [entry("u1", inp=50, side=True)]})
+        L.append_unmeasured(self.ledger, "T-B", "s1")
+        self.chat_put("s2", [entry("a1", inp=100), entry("b1", inp=110)], "T-C", "s2",
+                      units={"agent-a1": [entry("u1", inp=10, side=True)]})
+        for r in L.read_lines(self.ledger):
+            if r.get("agent") != "lead":
+                self.assertNotIn("split", r)
+
+    def test_a_units_line_is_not_rewritten_when_the_lead_was_unreadable(self):
+        units = {"agent-a1": [entry("u1", inp=7, side=True)]}
+        self.chat_put("s1", [entry("m1", inp=1)], "T-001", "s1", units=units)
+        L.append_unmeasured(self.ledger, "T-001", "s1")
+        self.assertEqual(self.chat_put("s1", [entry("m1", inp=1)], "T-001", "s1", units=units), 1)
+        self.assertEqual(len([r for r in L.read_lines(self.ledger) if r.get("agent") == "a1"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

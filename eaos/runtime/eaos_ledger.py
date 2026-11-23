@@ -18,7 +18,13 @@ resuming a chat writes a new session file that starts with a copy of the old his
 same message ids. Every line is keyed by (chat, agent), so a resumed chat is counted once. Limits,
 accepted: if a chat is forked and both branches keep going, the task counts the branch that was
 recorded last; if a chat returns to an earlier task, that task counts only its latest stretch
-(the lines before it were written under another task and are replaced).
+(the lines before it were written under another task and are replaced). A chat resumed from a
+session that was never readable cannot be recognised as a resume (an unmeasured line carries no
+chat id), and the unmeasured flag of a session is not cleared by a later resume under a new
+session file.
+
+When the ledger cannot know how a chat's use divides between tasks, the line says
+split = "unknown" and the task reports unmeasured; a task's usage is never negative.
 
 Nothing here raises on odd input: a counter that is not a number counts as 0, an entry whose
 message id is not a string is skipped, and a ledger row with a wrong-typed key is dropped.
@@ -37,11 +43,11 @@ _USAGE = (("in", "input_tokens"), ("out", "output_tokens"),
 
 
 def _num(v):
-    """A counter as an int; anything that is not a finite number is 0."""
+    """A counter as an int; anything that is not a finite, non-negative number is 0."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return 0
     try:
-        return int(v)
+        return max(0, int(v))
     except (ValueError, OverflowError):
         return 0
 
@@ -150,7 +156,7 @@ def read_lines(ledger_path):
                 if not isinstance(d, dict):
                     continue
                 if any(d.get(k) is not None and not isinstance(d[k], str)
-                       for k in ("task", "session", "chat", "agent")):
+                       for k in ("task", "session", "chat", "agent", "role")):
                     continue
                 for k in COUNTED:
                     if k in d:
@@ -185,32 +191,49 @@ def _write(ledger_path, lines):
 
 
 def append(ledger_path, records, task, session, host="claude-code", now=""):
-    """Append one line per record whose numbers changed since this chat's last line for that
-    agent. Returns the number of lines written."""
-    last, lead_rows = {}, []
+    """Append one line per record whose numbers changed since the previous line for that agent.
+    The previous line is this session's own latest measured line, else the chat's latest.
+    Returns the number of lines written."""
+    own, chat_last, lead_rows = {}, {}, []
     for row in read_lines(ledger_path):
         if row.get("agent") == "lead" and row.get("session") == session:
             lead_rows.append(row)
         if row.get("measured"):
-            last[(row.get("chat") or row.get("session"), row.get("agent"))] = row
+            key = (row.get("chat") or row.get("session"), row.get("agent"))
+            chat_last[key] = row
+            if row.get("session") == session:
+                own[key] = row
     after_unreadable = bool(lead_rows) and not lead_rows[-1].get("measured")
-    other_task_unread = any(not r.get("measured") and r.get("task") != task for r in lead_rows)
+    other_task_unread = False   # an unreadable stretch on another task since the last good read
+    for r in lead_rows:
+        if r.get("measured"):
+            other_task_unread = False
+        elif r.get("task") != task:
+            other_task_unread = True
     lines = []
     for rec in records:
         chat = rec.get("chat") or session
-        prev = last.get((chat, rec["agent"]))
-        lead_after_gap = rec["agent"] == "lead" and after_unreadable
-        if prev and not lead_after_gap and all(prev.get(k) == rec.get(k) for k in COUNTED):
+        key = (chat, rec["agent"])
+        lead = rec["agent"] == "lead"
+        prev = own.get(key) or chat_last.get(key)
+        if prev and not (lead and after_unreadable) \
+                and all(prev.get(k) == rec.get(k) for k in COUNTED):
             continue
         line = dict(rec, task=task, session=session, chat=chat, host=host, measured=True, at=now)
+        unknown = lead and other_task_unread
         if prev:
-            base = prev.get("base") if prev.get("task") == task \
-                else {k: int(prev.get(k) or 0) for k in COUNTED}
+            if prev.get("task") == task:
+                base = prev.get("base")
+                unknown = unknown or (lead and bool(prev.get("split")))
+            else:
+                base = {k: _num(prev.get(k)) for k in COUNTED}
+                if any(_num(rec.get(k)) < base[k] for k in COUNTED):
+                    base = {k: min(base[k], _num(rec.get(k))) for k in COUNTED}
+                    unknown = unknown or lead
+                unknown = unknown or (lead and prev.get("split") == "unknown")
             if base:
                 line["base"] = base
-            if prev.get("task") == task and prev.get("split"):
-                line["split"] = prev["split"]
-        elif rec["agent"] == "lead" and other_task_unread:
+        if unknown:
             line["split"] = "unknown"
         lines.append(line)
     return _write(ledger_path, lines)
@@ -229,7 +252,7 @@ def append_unmeasured(ledger_path, task, session, host="claude-code", now=""):
 def usage(row):
     """What one line adds to its task: its count minus what the chat had used before the task."""
     base = row.get("base") if isinstance(row.get("base"), dict) else {}
-    return {k: _num(row.get(k)) - _num(base.get(k)) for k in COUNTED}
+    return {k: max(0, _num(row.get(k)) - _num(base.get(k))) for k in COUNTED}
 
 
 def task_totals(rows, task):
