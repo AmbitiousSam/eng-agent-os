@@ -14,7 +14,7 @@ echo "EAOS doctor (v4)"
 echo "========================================"
 
 echo "Installation (~/.claude):"
-for f in commands/agentic-os.md eaos/routing.yaml eaos/bin/eaos eaos/bin/eaos-hook.sh \
+for f in commands/agentic-os.md eaos/routing.yaml eaos/bin/eaos eaos/bin/eaos-hook.sh eaos/bin/eaos_ledger.py \
          agents/eaos-builder.md agents/eaos-reader.md agents/eaos-checker.md; do
   [ -e "$CLAUDE_DIR/$f" ] && pass "~/.claude/$f" || bad "~/.claude/$f missing — run ./setup.sh"
 done
@@ -74,6 +74,33 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     note ".eaos/ not gitignored — add '.eaos/' to .gitignore so runtime state isn't committed"; fi
 else
   note "not a git repo — snapshots fall back to hashing the tree; check evidence still binds"
+fi
+# Host baseline: what a chat costs before any work, from the token ledger. It is the host's
+# configuration (plugins, connectors, skill lists), not EAOS; the doctor only reports it.
+if [ -f .eaos/ledger.jsonl ]; then
+  hb="$(python3 - <<'PY' 2>/dev/null
+import json
+first = last = None
+for line in open(".eaos/ledger.jsonl", encoding="utf-8"):
+    try:
+        d = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(d, dict) and d.get("agent") == "lead" and d.get("measured") and d.get("ctx_start"):
+        first = first or d["ctx_start"]
+        last = d["ctx_start"]
+if last:
+    print(first, last)
+PY
+)"
+  if [ -n "$hb" ]; then
+    read -r hb_first hb_last <<<"$hb"
+    if [ "$hb_last" -gt $(( hb_first + hb_first / 10 )) ]; then
+      note "host baseline grew: a chat now starts at ~$hb_last tokens (first measured ~$hb_first). That is host configuration (plugins, connectors), not EAOS."
+    else
+      pass "host baseline: a chat starts at ~$hb_last tokens before any work"
+    fi
+  fi
 fi
 
 echo "Repo self-check:"

@@ -47,7 +47,7 @@ q="$(ls -d "$HOME_T"/eaos/quarantine/* 2>/dev/null | head -1)"
 [ -f "$q/agents/agency-foo.md" ] && ok "unlisted agency file quarantined" || bad "unlisted agency file not quarantined"
 grep -q "agents/architect.md" "$q/MANIFEST.txt" 2>/dev/null && ok "quarantine MANIFEST lists moved files" || bad "quarantine MANIFEST missing entries"
 [ -e "$HOME_T/agents/architect.md" ] && bad "customised persona still at legacy path" || ok "legacy path cleared"
-for f in commands/agentic-os.md agents/eaos-builder.md agents/eaos-checker.md agents/eaos-reader.md eaos/bin/eaos eaos/routing.yaml; do
+for f in commands/agentic-os.md agents/eaos-builder.md agents/eaos-checker.md agents/eaos-reader.md eaos/bin/eaos eaos/bin/eaos_ledger.py eaos/routing.yaml; do
   [ -e "$HOME_T/$f" ] && ok "installed: $f" || bad "missing after install: $f"
 done
 n_cl="$(ls "$HOME_T/eaos/checklists"/*.md 2>/dev/null | wc -l | tr -d ' ')"
@@ -69,7 +69,7 @@ assert_eq "skill carries the front door body" "$body_cmd" "$(grep -c 'Work in un
 # --uninstall leaves nothing of ours behind (quarantine from the cleanup above is the user's)
 bash "$REPO/setup.sh" --uninstall >/dev/null 2>&1
 left="$(find "$HOME_T" -type f -not -path '*/quarantine/*' -not -name '*.bak' -not -path '*/skills/*' | grep -v 'my-own\|custom' | wc -l | tr -d ' ')"
-for f in commands/agentic-os.md agents/eaos-checker.md eaos/bin/eaos eaos/routing.yaml agents-skills/agentic-os/SKILL.md; do
+for f in commands/agentic-os.md agents/eaos-checker.md eaos/bin/eaos eaos/bin/eaos_ledger.py eaos/routing.yaml agents-skills/agentic-os/SKILL.md; do
   if [ -e "$HOME_T/$f" ]; then bad "uninstall left $f"; else ok "uninstall removed $f"; fi
 done
 

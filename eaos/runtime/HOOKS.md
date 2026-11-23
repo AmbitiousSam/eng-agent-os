@@ -167,3 +167,16 @@ Limit: a shell command that hides the path behind a variable or a glob is not ca
 different, still-active task than the one this session is bound to. No lease, no binding, a closed
 holder, a path under `.eaos/`, or a file outside any EAOS workspace: allowed. Limit: `sed`, redirects
 and generators are not gated.
+
+## Token ledger (measure only)
+
+On every Stop, after the context size is recorded, the hook runs
+`eaos ledger record <task> --session <id> --transcript <path>`. The runtime sums the lead's
+transcript and every unit transcript below `<session-id>/` and appends to `.eaos/ledger.jsonl`:
+one line per agent whose numbers changed. Nothing blocks on it and no task state changes.
+
+- A transcript the host did not hand over is recorded as `measured: false`. It is never a zero.
+- A chat that moves to a second task has its use split between the tasks.
+- Nobody is expected to read the file. `eaos ledger show <task> [--json]` is for a lead that is
+  asked what something cost, and for the lab.
+- Cursor and Codex have no hooks, so they write no ledger.

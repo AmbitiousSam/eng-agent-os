@@ -73,7 +73,7 @@ def exists(rel):
 
 # ---------- 1. core files / dirs present ----------
 REQUIRED = ["commands/agentic-os.md", "runtime/routing.yaml", "setup.sh", "README.md",
-            "runtime/eaos", "runtime/eaos-hook.sh", "lab/mechanisms.yaml",
+            "runtime/eaos", "runtime/eaos-hook.sh", "runtime/eaos_ledger.py", "lab/mechanisms.yaml",
             "lab/EVAL-PROTOCOL.md", "adapters/skill-head.md"]
 for r in REQUIRED:
     (ok if exists(r) else err)(f"required file: {r}")
@@ -189,6 +189,7 @@ if exists("setup.sh"):
     for needle, label in [("eaos/agentic-os.md", "front door"), ("checklists", "checklists"),
                           ("agency-", "legacy agency-agents cleanup"), ("eaos-hook.sh", "hook script")]:
         (ok if needle in st else err)(f"setup.sh handles {label}")
+    (ok if "eaos_ledger.py" in st else err)("setup.sh installs the token ledger module")
     (ok if "AGENCY_REPO" not in st else err)("setup.sh no longer clones agency-agents")
 
 # ---------- 9. mechanisms.yaml shape (kernel law 6 / spec section 12) ----------
