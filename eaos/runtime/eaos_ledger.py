@@ -75,3 +75,35 @@ def summarize(path, unit=False):
                model=max(sorted(models), key=models.get),
                first_at=rows[0]["at"], last_at=rows[-1]["at"])
     return out
+
+
+def units_dir(main_transcript):
+    """The directory the host keeps a session's unit transcripts under."""
+    return os.path.splitext(main_transcript)[0]
+
+
+def collect(main_transcript):
+    """Records for one session: the lead first, then every unit found below it, at any depth."""
+    recs = []
+    if os.path.isfile(main_transcript):
+        lead = summarize(main_transcript)
+        if lead:
+            recs.append(dict(lead, agent="lead", role="lead"))
+    pattern = os.path.join(units_dir(main_transcript), "**", "agent-*.jsonl")
+    for p in sorted(glob.glob(pattern, recursive=True)):
+        s = summarize(p, unit=True)
+        if not s:
+            continue
+        meta = {}
+        try:
+            with open(p[:-len(".jsonl")] + ".meta.json", encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            pass
+        if not isinstance(meta, dict):
+            meta = {}
+        recs.append(dict(s, agent=os.path.basename(p)[len("agent-"):-len(".jsonl")],
+                         role=role_of(meta.get("agentType")), agent_type=meta.get("agentType"),
+                         description=meta.get("description"),
+                         tool_use_id=meta.get("toolUseId"), depth=meta.get("spawnDepth")))
+    return recs

@@ -83,5 +83,65 @@ class TestSummarize(LedgerCase):
                          ["builder", "reader", "checker", "foreman", "Explore", "unit"])
 
 
+class TestCollect(LedgerCase):
+    def unit(self, name, entries, meta=None, sub="s1/subagents"):
+        p = os.path.join(self.d, sub, name + ".jsonl")
+        write(p, entries)
+        if meta is not None:
+            with open(p[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as f:
+                json.dump(meta, f)
+
+    def test_lead_first_then_units_with_their_roles(self):
+        write(self.main, [entry("m1", inp=5)])
+        self.unit("agent-a1", [entry("u1", inp=7, side=True)],
+                  {"agentType": "eaos-checker", "spawnDepth": 1, "toolUseId": "toolu_1",
+                   "description": "Check"})
+        self.unit("agent-b2", [entry("u2", inp=9, side=True)])
+        recs = L.collect(self.main)
+        self.assertEqual([(r["agent"], r["role"], r["in"]) for r in recs],
+                         [("lead", "lead", 5), ("a1", "checker", 7), ("b2", "unit", 9)])
+        self.assertEqual((recs[1]["depth"], recs[1]["tool_use_id"]), (1, "toolu_1"))
+
+    def test_a_unit_started_by_a_unit_is_found(self):
+        write(self.main, [entry("m1", inp=5)])
+        self.unit("agent-c3", [entry("u3", inp=2, side=True)],
+                  {"agentType": "eaos-reader", "spawnDepth": 2},
+                  sub="s1/subagents/agent-a1/subagents")
+        self.assertEqual([(r["agent"], r.get("depth")) for r in L.collect(self.main)],
+                         [("lead", None), ("c3", 2)])
+
+    def test_a_unit_with_no_model_response_is_left_out(self):
+        write(self.main, [entry("m1", inp=5)])
+        self.unit("agent-a1", [{"type": "user", "isSidechain": True}])
+        self.assertEqual(len(L.collect(self.main)), 1)
+
+    def test_a_missing_lead_transcript_gives_no_records(self):
+        self.assertEqual(L.collect(os.path.join(self.d, "gone.jsonl")), [])
+
+
+class TestRealRun(unittest.TestCase):
+    """The first real goal (synergina session 05025071, 2026-09-19). These numbers were computed
+    from the raw transcripts on 2026-11-23, before this module existed."""
+
+    def test_goal_run_numbers(self):
+        recs = L.collect(FIXTURE)
+        lead, units = recs[0], recs[1:]
+        self.assertEqual((lead["agent"], lead["responses"], lead["ctx_start"], lead["ctx_peak"]),
+                         ("lead", 66, 75914, 176858))
+        self.assertEqual((lead["in"], lead["out"], lead["cache_read"], lead["cache_create"]),
+                         (136, 40865, 8381154, 254101))
+        self.assertEqual(lead["total"], 8676256)
+        self.assertEqual(len(units), 13)
+        roles = {}
+        for u in units:
+            roles[u["role"]] = roles.get(u["role"], 0) + 1
+        self.assertEqual(roles, {"builder": 6, "checker": 4, "reader": 3})
+        self.assertEqual(sum(u["responses"] for u in units), 189)
+        self.assertEqual((sum(u["in"] for u in units), sum(u["out"] for u in units)), (380, 175613))
+        self.assertEqual((sum(u["cache_read"] for u in units),
+                          sum(u["cache_create"] for u in units)), (6170554, 586681))
+        self.assertEqual(sum(u["total"] for u in units), 6933228)
+
+
 if __name__ == "__main__":
     unittest.main()
