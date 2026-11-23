@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""test_eaos_ledger.py — unit tests for eaos/runtime/eaos_ledger.py (token ledger, measure only)."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_spec = importlib.util.spec_from_file_location(
+    "eaos_ledger", os.path.join(ROOT, "eaos", "runtime", "eaos_ledger.py"))
+L = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(L)
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "ledger", "goal-run", "session.jsonl")
+
+
+def entry(mid, inp=0, out=0, cr=0, cc=0, model="claude-sonnet-5", side=False,
+          ts="2026-01-01T00:00:00Z"):
+    return {"type": "assistant", "isSidechain": side, "timestamp": ts,
+            "message": {"id": mid, "model": model,
+                        "usage": {"input_tokens": inp, "output_tokens": out,
+                                  "cache_read_input_tokens": cr,
+                                  "cache_creation_input_tokens": cc}}}
+
+
+def write(path, entries):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for e in entries:
+            f.write((e if isinstance(e, str) else json.dumps(e)) + "\n")
+
+
+class LedgerCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        self.main = os.path.join(self.d, "s1.jsonl")
+        self.ledger = os.path.join(self.d, "ledger.jsonl")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class TestSummarize(LedgerCase):
+    def test_a_response_written_as_several_entries_counts_once(self):
+        write(self.main, [entry("m1", inp=10, out=5, cr=100, cc=5),
+                          entry("m1", inp=10, out=50, cr=100, cc=5)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["responses"], s["in"], s["out"]), (1, 10, 50))
+
+    def test_context_at_start_and_peak(self):
+        write(self.main, [entry("m1", inp=10, cr=100, cc=5),
+                          entry("m2", inp=20, cr=170000, cc=80),
+                          entry("m3", inp=5, cr=900, cc=0)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["ctx_start"], s["ctx_peak"]), (115, 170100))
+
+    def test_total_is_the_sum_of_the_four_counters(self):
+        write(self.main, [entry("m1", inp=1, out=2, cr=3, cc=4), entry("m2", inp=10, out=20, cr=30, cc=40)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["in"], s["out"], s["cache_read"], s["cache_create"], s["total"]),
+                         (11, 22, 33, 44, 110))
+
+    def test_broken_lines_other_entries_and_synthetic_models_are_ignored(self):
+        write(self.main, ["not json", {"type": "user", "message": {"content": "hi"}},
+                          entry("m0", inp=999, model="<synthetic>"),
+                          entry("m1", inp=7, out=1)])
+        s = L.summarize(self.main)
+        self.assertEqual((s["responses"], s["in"], s["model"]), (1, 7, "claude-sonnet-5"))
+
+    def test_a_lead_transcript_skips_sidechain_entries_and_a_unit_transcript_keeps_them(self):
+        write(self.main, [entry("m1", inp=1), entry("u1", inp=100, side=True)])
+        self.assertEqual(L.summarize(self.main)["in"], 1)
+        self.assertEqual(L.summarize(self.main, unit=True)["in"], 101)
+
+    def test_no_model_response_is_none_not_zero(self):
+        write(self.main, [{"type": "user", "message": {"content": "hi"}}])
+        self.assertIsNone(L.summarize(self.main))
+
+    def test_role_names(self):
+        self.assertEqual([L.role_of(a) for a in ("eaos-builder", "eaos-reader", "eaos-checker",
+                                                  "eaos-foreman", "Explore", None)],
+                         ["builder", "reader", "checker", "foreman", "Explore", "unit"])
+
+
+if __name__ == "__main__":
+    unittest.main()
