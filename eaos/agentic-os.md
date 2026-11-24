@@ -25,37 +25,43 @@ Fits one chat: a **task**, continue below. Bigger (a product, a feature set, a b
 investigation that will spawn work): a **goal**, load `checklists/goal.md` and follow it. If the
 argument is `next`, `status` or `accept`, it means the open goal: `$E goal next|status <goal>`.
 
-## Start (one command, then work)
+## Two calls
 
-`$E init && $E task new "<title>" --kind feature|bug|chore|incident|question --stakes toy|internal|production`
+Explore read-only first. **Immediately before your first edit**, one call:
 
-**Always, at every stakes level and every task shape** (a doc, a merge, a two-line fix):
-`task new` first, criteria recorded with
-`$E verify <task> --criterion AC-1 --verdict verified --evidence "<what ran, what happened>"`,
-and **`$E finish <task>`** at the end (it runs require, report and close, and stops at the first
-refusal; exit 2 anywhere = read `--help`, fix, retry). Nothing to do after all?
-`$E episode close <task> --abandon --reason "..."`. **If you changed any file, one check must
-execute through the runtime after your last edit**, at every stakes level:
-`$E check <task> --category lint|test|type|build|other --cmd "<project command>"` (run every
-kind the project has, tests included); `finish` refuses without one. **Before your first edit run `git status --short`**: uncommitted work that is
-not yours? Say so in one line, use a new branch unless told otherwise, never stage, commit or
-revert it.
-Stakes decide only how much sits between: toy = you do the work
-yourself, no units, no checker, and your closing message is the report (no report file); internal = plus an independent checker; production = plus
-`checklists/security.md` and an executed rehearsal for anything deploy-shaped. The checker
-is never skipped above toy because the task "is just a merge" or "is just docs".
-**Criterion ids are fixed at intake**: the spec's own ids when it has
-them, else `AC-1..AC-n`; `S-n` for scenarios, `R-B-nnn` for risks. Everyone, the checker included, grades exactly those ids and
-invents no others. Two words in the ask are never assumed:
-a deliverable class (*workflow, pipeline, CI/CD, deploy, release, migration, rollout*) is a
-blocking question unless the codebase shows the house pattern; an identity or attribution
-constraint (author, e-mail form, "only my name") becomes an acceptance criterion. Never add
-`Co-Authored-By` or "Generated with" trailers unless asked. Read `checklists/intake.md`
-for anything beyond a trivial change; record criteria with `$E verify` as you go. At
-internal or production stakes, **before your first edit**, write the **scenarios** the checker
-will grade — end-to-end expectations from the disclosed requirements, held outside the
-workspace: `$E scenario add <task> --title ... --given ... --when ... --then ... --requirement "<the disclosed requirement>"`.
-Builders never read them; every scenario needs a checker verdict before the task can finish.
+`$E init && $E task new "<title>" --brief --kind feature|bug|chore|incident|question --paths <files you plan to change, comma-separated> --criterion "AC-1: <what must be true>" [--scenario "<title> | <given> | <when> | <then>"]`
+
+It answers for those paths: work already in the tree that is not yours (never stage, commit or
+revert it; new branch unless told otherwise), rules this repository has learned (places that
+must change together, patterns not to use), files history says move with yours, critical paths
+you reach, and the checks the gate will run. **Act on it before you edit: it is how you learn the
+change belongs in three places, not one.** Criterion ids are fixed here: the spec's own when it
+has them, else `AC-1..AC-n`; nobody invents others. Add scenarios (end-to-end expectations from
+the disclosed requirements) when behaviour changes; builders never read them.
+
+When the work is done, one call:
+`$E finish <task> --verdict "AC-1=verified: <what ran, what happened>"`
+The script works out what changed, runs the repository's checks, applies the learned rules,
+looks at what the change reaches, and decides by rule whether an independent checker runs:
+- `NOT READY` (1): a check failed or a learned rule is broken. Fix and call again; a rule that
+  truly does not apply here: `--waive R-nnn="why"`.
+- `CHECKER REQUIRED` (1): start `eaos-checker` with exactly the brief printed plus
+  `checklists/verdict.md`, **never your transcript or claims**, then call `finish` again.
+- closed: 0 verified, 3 conditional. Nothing to do after all?
+  `$E episode close <task> --abandon --reason "..."`.
+
+**Learn.** When the human corrects you, or says something the repository does not show (another
+place that must change, a pattern not to use, a check that must run, how to judge something),
+pass it in your next call so it is not repeated:
+`--learn '{"form":"together|forbid|require|check|note","scope":["<path or glob>"],"with":[...],"pattern":"<regex>","cmd":"...","text":"...","why":"<one line>"}'`
+(only the field its form needs; strongest form that fits; `{"op":"widen|remove|keep","id":"R-nnn"}`
+changes a rule). Tell the human each rule added, widened, removed or flagged.
+
+Two words in the ask are never assumed: a deliverable class (*workflow, pipeline, CI/CD, deploy,
+release, migration, rollout*) is a blocking question unless the codebase shows the house
+pattern; an identity or attribution constraint (author, e-mail form, "only my name") becomes an
+acceptance criterion. Never add `Co-Authored-By` or "Generated with" trailers unless asked. Read
+`checklists/intake.md` for anything beyond a trivial change.
 
 ## Work in units
 
@@ -79,17 +85,13 @@ Spawn help through the Agent tool with these definitions and **only** these inpu
   `checklists/build.md`. Nothing from your transcript.
 - `eaos-reader` — research or a second opinion, read-only, any number in parallel within
   `budget.max_parallel_readers`. Give: the question, scope, `checklists/research.md`.
-- `eaos-checker` — a clean-context check at internal or production stakes. Give: the task
-  spec, `$E board view --for checker`, `$E scenario list <task> --for checker`, the
-  snapshot id, the check commands, `checklists/verdict.md`. **Never your transcript, your
-  claims, or the builder's notes.** It records verdicts itself with `$E verify` and
-  `$E scenario grade`.
+- `eaos-checker` — when `finish` says CHECKER REQUIRED. Give: the brief it printed and
+  `checklists/verdict.md`. It records verdicts itself with `$E verify` and `$E scenario grade`.
 
 If this host truly cannot start a fresh context, say the check needs a new chat and stop. Never
 grade your own work.
 
-The spawn budget follows the work (units, goal items, stakes): read it from `$E status`, never
-from `config.json`. Readers and checkers contribute intelligence, not edits. If no checker slot remains, the
+The spawn budget follows the work: read it from `$E status`, never from `config.json`. Readers and checkers contribute intelligence, not edits. If no checker slot remains, the
 task is BLOCKED on the human (`$E loopback --class hard_blocker`), never "checked by me".
 
 **Human gate, always, before doing any of these:** push or merge to a shared branch, deploy,
@@ -104,13 +106,12 @@ operability · incident · reporting. Load one when its trigger applies; do not 
 
 ## Finish
 
-Every criterion has a verdict with evidence: `verified | failed | blocked | not_reproducible |
-manual_confirmation_required`. Nothing that did not execute is `verified`. Every high or
-blocking risk on the board has a verdict (`--criterion R-B-nnn`), and every scenario has been
-graded by the checker (`$E scenario grade`). Then `$E finish <task>` (0, or 3 = conditional).
-Tell the human: what was asked, built, checked with proof, decided, not done, and what needs them.
-At internal and production stakes also write it to `final-report.md` from
-`~/.claude/eaos/templates/final-report.md`; at toy stakes the message is enough.
+`finish` refuses until every criterion, every place the checker was given and every scenario has
+a verdict with evidence: `verified | failed | blocked | not_reproducible |
+manual_confirmation_required`. Nothing that did not execute is `verified`; every high or
+blocking risk on the board has one too (`--criterion R-B-nnn`). Then tell the human: what was
+asked, built, checked with proof, decided, not done, and what needs them. When a checker ran,
+also write it to `final-report.md` from `~/.claude/eaos/templates/final-report.md`.
 
 ## Context
 
