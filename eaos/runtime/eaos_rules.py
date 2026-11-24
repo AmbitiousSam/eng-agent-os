@@ -13,11 +13,23 @@ Rule forms, strongest first. A lesson takes the strongest form that fits:
   require   `cmd` must run when `scope` changes                 script, by running it
   check     `text` is an instruction for the checker            the checker, when in scope
   note      `text` is shown before work starts                  nobody
+
+Two things hold everywhere in this file, because rules are partly written by a model:
+  strict  whatever cannot be read or applied is a problem at load and a violation at the gate,
+          never a silent skip: a broken rule, a pattern too slow to run, an entry of the wrong
+          shape. "Could not look" never reads as "nothing found".
+  safe    a command runs only from the repository's own file, where a diff shows it; nothing a
+          rule holds is executed here; a write never drops what the reader did not understand.
 """
-import fnmatch
+import difflib
+import functools
 import json
 import os
 import re
+import shlex
+import signal
+import threading
+import time
 
 REPO_FILE = "eaos.rules.json"
 FORMS = ("together", "forbid", "require", "check", "note")
@@ -25,8 +37,29 @@ BLOCKING = ("together", "forbid")
 DEFAULT_LIMITS = {"files": 3, "lines": 150}
 TOO_BROAD = 20            # a new forbid pattern already matching more places than this is a note
 WAIVE_FLAG = 2            # waivers after which a rule is put to the human
-CRITICAL_NAMES = re.compile(r"^(auth|authn|authz|payments?|billing|migrations?|secrets?|credentials?)$", re.I)
+CRITICAL_NAMES = re.compile(r"^(auth|authn|authz|authentication|authorization|payments?|billing|migrate|"
+                            r"migrations?|secrets?|credentials?)$", re.I)
+MONEY_NAMES = re.compile(r"^(payments?|billing)$", re.I)      # the spec: money is production
 _GENERIC = re.compile(r"^(\*\*/)?\*(\.[A-Za-z0-9]+)?$|^\*\*$")
+
+PATTERN_BUDGET = 2.0      # seconds one forbid rule may spend on one change; past it: a violation
+BACKFILL_BUDGET = 10.0    # seconds one new pattern may spend on the whole codebase; past it: rejected
+LINE_CAP = 2000           # only where no timer can be set (off the main thread): what is scanned of a line
+STEP_OVER = 512           # a longer line is matched one position at a time so the timer can stop it
+MAX_WHY, MAX_TEXT, MAX_PATTERN, MAX_CMD = 300, 500, 500, 500   # what one lesson may store
+MAX_PLACES, MAX_PLACE = 50, 300
+BRIEF_LINE = 240          # no line of the start call is longer than this
+
+KNOWN_KEYS = ("version", "checks", "critical", "checker_when", "rules", "off", "last_id")
+LIST_KEYS = ("checks", "critical", "rules", "off")
+FORM_KEYS = {"together": ("with",), "forbid": ("pattern",), "require": ("cmd", "category"),
+             "check": ("text",), "note": ("text",)}
+LEVELS = ("production", "internal")
+_MARK = "_loaded"         # on a document that came from load(): what save() must put back
+
+
+class RulesError(ValueError):
+    """A write that would lose rules. Raised by save(), never swallowed."""
 
 
 def empty():
@@ -38,124 +71,641 @@ def user_path():
     return os.path.join(os.path.expanduser(os.environ.get("EAOS_USER_HOME") or "~/.eaos"), "rules.json")
 
 
-def load(path):
-    """-> (data, error). A missing file is an empty rules file; a broken one is an error that
-    names the line, never a silent "no rules"."""
-    if not os.path.isfile(path):
-        return empty(), None
-    try:
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except ValueError as e:
-        return None, f"{path}: not valid JSON ({e})"
-    except OSError as e:
-        return None, f"{path}: unreadable ({e})"
-    if not isinstance(raw, dict):
-        return None, f"{path}: the top level must be an object"
-    data = empty()
-    for key in ("checks", "critical", "rules", "off"):
-        if isinstance(raw.get(key), list):
-            data[key] = [x for x in raw[key] if isinstance(x, (dict, str))]
-    if isinstance(raw.get("checker_when"), dict):
-        for k in DEFAULT_LIMITS:
-            v = raw["checker_when"].get(k)
-            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
-                data["checker_when"][k] = v
-    data["rules"] = [r for r in data["rules"] if isinstance(r, dict) and r.get("form") in FORMS
-                     and isinstance(r.get("id"), str)]
-    data["checks"] = [c for c in data["checks"] if isinstance(c, dict) and isinstance(c.get("cmd"), str)]
-    data["critical"] = [c for c in data["critical"] if isinstance(c, dict)]
-    data["off"] = [x for x in data["off"] if isinstance(x, str)]
-    return data, None
+# ---- small helpers
+
+def _show(v, n=40):
+    text = repr(v)
+    return text if len(text) <= n else text[:n] + "..."
 
 
-def save(path, data):
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, sort_keys=False)
-        f.write("\n")
-    os.replace(tmp, path)
+def _short(text, limit):
+    """One line, no longer than limit."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def path_match(path, pattern):
-    """Glob match that also lets a bare name or a partial path stand for a file anywhere:
-    `billing-webhook.ts` and `lib/billing-webhook.ts` both match `src/lib/billing-webhook.ts`."""
-    if not isinstance(path, str) or not isinstance(pattern, str) or not pattern:
-        return False
-    if fnmatch.fnmatch(path, pattern):
-        return True
-    if pattern.startswith("**/") and fnmatch.fnmatch(path, pattern[3:]):
-        return True
-    if "/" not in pattern:
-        return fnmatch.fnmatch(os.path.basename(path), pattern)
-    return fnmatch.fnmatch(path, "*/" + pattern)
+def _plain(v, limit):
+    """Whether v is one line of printable text, not empty and no longer than limit."""
+    return (isinstance(v, str) and bool(v.strip()) and len(v) <= limit and len(v.splitlines()) == 1
+            and not any(ord(c) < 32 or ord(c) == 127 for c in v))
 
 
 def _list(v):
     return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
 
 
+def _rules(data):
+    v = data.get("rules") if isinstance(data, dict) else None
+    return v if isinstance(v, list) else []
+
+
+def _limit(v):
+    """A size limit as an int, or None when it is not a whole number of 0 or more."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return v if isinstance(v, int) and v >= 0 else None
+
+
+# ---- the time budget for a regular expression somebody else wrote
+
+class _TooSlow(BaseException):
+    pass
+
+
+def _timer_ok():
+    """A timer can be set only on the main thread, and only where the handler in place is one
+    this process can put back."""
+    try:
+        return (hasattr(signal, "setitimer") and hasattr(signal, "SIGALRM")
+                and threading.current_thread() is threading.main_thread()
+                and signal.getsignal(signal.SIGALRM) is not None)
+    except (ValueError, OSError):
+        return False
+
+
+def _timed(fn, seconds):
+    """Run fn() for at most `seconds`. -> (value, timed_out). The caller's SIGALRM handler and
+    any timer it had running are parked first and put back after, on every way out. Where no
+    timer can be set, fn simply runs: callers cap what they scan there (LINE_CAP)."""
+    if not _timer_ok():
+        return fn(), False
+    armed = [False]
+
+    def ring(signum, frame):
+        if armed[0]:
+            armed[0] = False
+            raise _TooSlow()
+
+    before = signal.getsignal(signal.SIGALRM)
+    left, every = signal.setitimer(signal.ITIMER_REAL, 0)
+    started = time.monotonic()
+    try:
+        signal.signal(signal.SIGALRM, ring)
+        try:
+            armed[0] = True
+            signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+            return fn(), False
+        finally:
+            armed[0] = False
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    except _TooSlow:
+        return None, True
+    finally:
+        signal.signal(signal.SIGALRM, before)
+        if left > 0:
+            signal.setitimer(signal.ITIMER_REAL, max(left - (time.monotonic() - started), 0.001), every)
+
+
+@functools.lru_cache(maxsize=512)
+def _compile(pattern):
+    """-> (compiled, None) or (None, why it does not compile)."""
+    try:
+        return re.compile(pattern), None
+    except (re.error, RecursionError, OverflowError) as e:
+        return None, _short(str(e) or type(e).__name__, 80)
+
+
+def _search(rx, line):
+    """Whether rx matches anywhere in the line. A long line is tried one position at a time:
+    the regex engine looks for a pending signal inside one match attempt only (python 3.9), so a
+    scan made of many short attempts over one huge line would outrun the timer."""
+    if len(line) <= STEP_OVER:
+        return rx.search(line) is not None
+    match = rx.match
+    return any(match(line, i) for i in range(len(line) + 1))
+
+
+def _hits(rx, sources, capped, at):
+    """sources: (path, lines) pairs. -> ([(path, line)] that match, [paths with a line that was
+    too long to scan to its end]). `at` is kept at the path being read, for the timeout message."""
+    hits, cut = [], []
+    for p, lines in sources:
+        at[0] = p
+        for ln in lines.split("\n") if isinstance(lines, str) else lines:
+            if not isinstance(ln, str):
+                ln = str(ln)
+            if capped and len(ln) > LINE_CAP:
+                if rx.search(ln[:LINE_CAP]):
+                    hits.append((p, ln))
+                elif p not in cut:
+                    cut.append(p)
+            elif _search(rx, ln):
+                hits.append((p, ln))
+    return hits, cut
+
+
+def _backtracks(rx, pattern):
+    """Whether rx blows up on a short line. It is tried on runs of the characters it names,
+    a few characters longer each time, and each try is timed, so this needs no timer and works
+    on any thread. A slow try is run twice so a pause in the machine is not taken for one."""
+    def probe():
+        units = sorted({c for c in pattern if c.isalnum()})[:16] + ["a", "0", " ", "a ", "a1", "aA0_ ", "/", "-", "\t"]
+        for unit in units:
+            for tail in ("\x00", "!"):
+                for n in range(8, 33, 3):
+                    line = (unit * n)[:n] + tail
+                    slow = 0
+                    for _ in range(2):
+                        t = time.perf_counter()
+                        rx.search(line)
+                        slow += time.perf_counter() - t > 0.02
+                    if slow == 2:
+                        return True
+        return False
+    found, timed_out = _timed(probe, 3.0)
+    return timed_out or bool(found)
+
+
+# ---- reading and writing the file
+
+def _places_problem(v, name):
+    """Why v is not a usable list of paths or globs, or None."""
+    if not isinstance(v, list) or not v:
+        return f"{name} must be a non-empty list of paths or globs"
+    for x in v:
+        if not isinstance(x, str) or _glob(x) is None:
+            return f"{name} holds {_show(x)}, which is not a path or glob"
+    return None
+
+
+def rule_problems(r):
+    """-> [what stops this rule from being applied]; empty when it is well-formed."""
+    if not isinstance(r, dict):
+        return ["a rule must be an object"]
+    if isinstance(r.get("_broken"), str):       # a stand-in made by active_rules for an unreadable entry
+        return [r["_broken"]]
+    out = []
+    if not isinstance(r.get("id"), str) or not r["id"].strip():
+        out.append("needs an `id`")
+    form = r.get("form")
+    if not isinstance(form, str) or form not in FORMS:
+        out.append(f"form must be one of {', '.join(FORMS)}, not {_show(form)}")
+    bad = _places_problem(r.get("scope"), "scope")
+    if bad:
+        out.append(bad)
+    if form == "together":
+        if "with" not in r:
+            out.append("a together rule needs `with`: the places that must change too")
+        elif _places_problem(r["with"], "with"):
+            out.append(_places_problem(r["with"], "with"))
+    elif form == "forbid":
+        if not isinstance(r.get("pattern"), str) or not r["pattern"]:
+            out.append("a forbid rule needs `pattern`: a regular expression")
+        elif _compile(r["pattern"])[0] is None:
+            out.append(f"pattern is not a valid regular expression ({_compile(r['pattern'])[1]})")
+    elif form == "require":
+        if not isinstance(r.get("cmd"), str) or not r["cmd"].strip():
+            out.append("a require rule needs `cmd`: the command that must run")
+    elif form in ("check", "note"):
+        if not isinstance(r.get("text"), str) or not r["text"].strip():
+            out.append(f"a {form} rule needs `text`")
+    if "waived" in r and not isinstance(r["waived"], list):
+        out.append("waived must be a list")
+    return out
+
+
+def _check_problems(c):
+    """-> (cmd or None, when or None, problems) for one entry of `checks`."""
+    if not isinstance(c, dict):
+        return None, None, ["must be an object with `cmd`"]
+    probs = []
+    cmd = c.get("cmd") if isinstance(c.get("cmd"), str) and c["cmd"].strip() else None
+    if cmd is None:
+        probs.append("needs `cmd`: the command to run")
+    when = c.get("when", [])
+    if not isinstance(when, list) or any(not isinstance(w, str) or _glob(w) is None for w in when):
+        probs.append("`when` must be a list of paths or globs")
+        when = None
+    return cmd, when, probs
+
+
+def _critical(entry):
+    """-> (patterns or None, level, why, problems) for one entry of `critical`. No patterns means
+    the entry could not be read: callers then count every path as inside it."""
+    if not isinstance(entry, dict):
+        return None, "production", "critical", ["must be an object with `paths`"]
+    probs = []
+    bad = _places_problem(entry.get("paths"), "`paths`")
+    if bad:
+        probs.append(bad)
+    extra = [k for k in entry if k not in ("paths", "why", "level") and not str(k).startswith("_")]
+    if extra:
+        probs.append("unknown key " + ", ".join(f"`{_short(k, 30)}`" for k in extra[:3]) + " (paths, why, level)")
+    if "why" in entry and not isinstance(entry["why"], str):
+        probs.append("why must be text")
+    pats = None if probs else list(entry["paths"])
+    level = entry.get("level", "internal")
+    level = level.strip().lower() if isinstance(level, str) else None
+    if level not in LEVELS:
+        probs.append(f"level must be production or internal, not {_show(entry.get('level'))}")
+        level = "production"
+    why = entry.get("why")
+    return pats, level, (why if isinstance(why, str) and why.strip() else "critical"), probs
+
+
+def _understand(raw):
+    """-> (data, problems, unread). data is the document as written: unknown keys and entries
+    that are not understood stay where they are, so save() writes them back. A part of the wrong
+    type (`rules` as an object, a limit that is not a number) is replaced by something safe to
+    read and the original is set aside in `unread` for save() to put back. A limit that is not
+    understood reads as 0, the strictest."""
+    probs, unread = [], {}
+    data = dict(raw)
+    if _MARK in data:
+        unread[_MARK] = data.pop(_MARK)
+        probs.append(f"`{_MARK}` is a name the runtime keeps for itself")
+    for key in data:
+        if key not in KNOWN_KEYS and not key.startswith(("_", "$")):
+            near = difflib.get_close_matches(key, KNOWN_KEYS, 1)
+            probs.append(f"unknown key `{_short(key, 30)}`" + (f" (did you mean `{near[0]}`?)" if near else ""))
+    if isinstance(data.get("version", 1), bool) or data.get("version", 1) != 1:
+        probs.append(f"version is {_show(data.get('version'))}; this EAOS reads version 1")
+    data.setdefault("version", 1)
+    for key in LIST_KEYS:
+        if key in data and not isinstance(data[key], list):
+            probs.append(f"`{key}` must be a list")
+            unread[key] = data[key]
+            data[key] = []
+        data.setdefault(key, [])
+    limits = dict(DEFAULT_LIMITS)
+    if "checker_when" in data:
+        cw, bad = data["checker_when"], False
+        if not isinstance(cw, dict):
+            probs.append("`checker_when` must be an object with files and lines")
+            limits, bad = dict.fromkeys(DEFAULT_LIMITS, 0), True
+        else:
+            for k, v in cw.items():
+                if k in DEFAULT_LIMITS:
+                    limits[k] = _limit(v)
+                    if limits[k] is None:
+                        probs.append(f"checker_when.{k} must be a whole number, 0 or more, not {_show(v)}")
+                        limits[k], bad = 0, True
+                elif not k.startswith("_"):
+                    probs.append(f"checker_when has an unknown key `{_short(k, 30)}` (files, lines)")
+                    bad = True
+            bad = bad or any(k not in DEFAULT_LIMITS for k in cw)
+        if bad:
+            unread["checker_when"] = cw
+    data["checker_when"] = limits
+    if "last_id" in data and _limit(data["last_id"]) is None:
+        probs.append(f"last_id must be a whole number, not {_show(data['last_id'])}")
+    seen = {}
+    for i, r in enumerate(data["rules"]):
+        rid = r.get("id") if isinstance(r, dict) and isinstance(r.get("id"), str) else None
+        bad = rule_problems(r)
+        if bad:
+            probs.append(f"rules[{i}]" + (f" ({_short(rid, 30)})" if rid else "") + ": " + ", ".join(bad))
+        if rid:
+            seen[rid] = seen.get(rid, 0) + 1
+    for rid, n in seen.items():
+        if n > 1:
+            probs.append(f"more than one rule has the id {_short(rid, 30)}: a waiver or `off` would hit the wrong one")
+    for i, c in enumerate(data["checks"]):
+        bad = _check_problems(c)[2]
+        if bad:
+            probs.append(f"checks[{i}]: " + ", ".join(bad))
+    for i, c in enumerate(data["critical"]):
+        bad = _critical(c)[3]
+        if bad:
+            probs.append(f"critical[{i}]: " + ", ".join(bad))
+    for i, x in enumerate(data["off"]):
+        if not isinstance(x, str):
+            probs.append(f"off[{i}] must be a rule id, not {_show(x)}")
+    return data, [_short(p, 300) for p in probs], unread
+
+
+def load(path):
+    """-> (data, error). A missing file is an empty rules file and no error. A file that cannot be
+    read at all gives (None, error). A file that can be read but holds anything this module does
+    not understand gives BOTH: the data, and an error naming every problem. A caller that must
+    be strict stops on any error; a broken file never silently means "no rules"."""
+    if not os.path.lexists(path):
+        return empty(), None
+    if not os.path.isfile(path):
+        return None, f"{path}: not a regular file"
+    twice = []
+
+    def pairs(items):
+        d = {}
+        for k, v in items:
+            if k in d and k not in twice:
+                twice.append(k)
+            d[k] = v
+        return d
+
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f, object_pairs_hook=pairs)
+    except RecursionError:
+        return None, f"{path}: not valid JSON (nested too deeply to read)"
+    except ValueError as e:
+        return None, f"{path}: not valid JSON ({e})"
+    except OSError as e:
+        return None, f"{path}: unreadable ({e})"
+    if not isinstance(raw, dict):
+        return None, f"{path}: the top level must be an object"
+    data, probs, unread = _understand(raw)
+    probs = [f"`{_short(k, 30)}` appears twice in one object and only the last one is read" for k in twice] + probs
+    data[_MARK] = {"unread": unread, "problems": probs}
+    if not probs:
+        return data, None
+    shown = "; ".join(probs[:12]) + (f"; (+{len(probs) - 12} more)" if len(probs) > 12 else "")
+    return data, f"{path}: {len(probs)} problem(s): {shown}"
+
+
+def problems(data):
+    """Every problem load() found in this document, one string each (load's error joins them)."""
+    mark = data.get(_MARK) if isinstance(data, dict) else None
+    return list(mark.get("problems") or []) if isinstance(mark, dict) else []
+
+
+def _unread(data):
+    mark = data.get(_MARK) if isinstance(data, dict) else None
+    return (mark.get("unread") or {}) if isinstance(mark, dict) else {}
+
+
+def save(path, data):
+    """Write the document. What load() did not understand goes back as it was. Raises RulesError,
+    and writes nothing, when the write would lose rules: the file on disk has problems and this
+    document was not loaded from it, or a part of the wrong type has since been added to."""
+    out = {k: v for k, v in data.items() if k != _MARK}
+    for key, raw in _unread(data).items():
+        if key in LIST_KEYS and out.get(key):
+            raise RulesError(f"{path}: `{key}` in the file is not a list, so nothing can be added to it; "
+                             f"fix the file first")
+        out[key] = raw
+    if not isinstance(data.get(_MARK), dict) and os.path.lexists(path):
+        err = load(path)[1]
+        if err:
+            raise RulesError(f"refusing to overwrite a rules file that has problems with a document that "
+                             f"was not read from it ({_short(err, 300)}). Fix it or restore it from git.")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=2, sort_keys=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+# ---- matching paths
+
+_STAR, _ANY, _DIRS = "*", "?", "**/"
+
+
+@functools.lru_cache(maxsize=4096)
+def _glob(pattern):
+    """-> (tokens, anchored, directory only), or None for a pattern that can match nothing.
+    The only wildcards are `*` and `**` (any run of characters, `/` included), `?` (one
+    character) and `**/` (no directory, or any number of them). Everything else is literal:
+    `app/(shop)/[id]/page.tsx` means exactly that path."""
+    pat = pattern
+    while pat.startswith("./"):
+        pat = pat[2:]
+    anchored, only_dir = pat.startswith("/"), pat.endswith("/")
+    pat = pat.strip("/")
+    if not pat:
+        return None
+    toks, lit, i = [], "", 0
+    while i < len(pat):
+        c = pat[i]
+        if c not in "*?":
+            lit += c
+            i += 1
+            continue
+        if lit:
+            toks.append((None, lit))
+            lit = ""
+        if c == "?":
+            toks.append((_ANY, ""))
+            i += 1
+            continue
+        j = i
+        while j < len(pat) and pat[j] == "*":
+            j += 1
+        if j - i >= 2 and (i == 0 or pat[i - 1] == "/") and pat[j:j + 1] == "/":
+            toks.append((_DIRS, ""))
+            i = j + 1
+        else:
+            toks.append((_STAR, ""))
+            i = j
+    if lit:
+        toks.append((None, lit))
+    return tuple(toks), anchored, only_dir
+
+
+def _wild(pattern):
+    g = _glob(pattern)
+    return g is not None and any(kind is not None for kind, _ in g[0])
+
+
+def path_match(path, pattern):
+    """Whether a repository path is covered by a pattern. Case-sensitive.
+
+    A pattern may start at any directory: `billing-webhook.ts` and `lib/billing-webhook.ts` both
+    cover `src/lib/billing-webhook.ts`; a leading `/` pins it to the repository root. A pattern
+    that names a directory covers everything under it, so `payments`, `src/payments` and
+    `src/payments/` all cover `src/payments/eu/charge.ts`; a trailing `/` means a directory only.
+    A leading `./` on either side is ignored. Matching takes time in proportion to the two
+    lengths multiplied, whatever the pattern: there is no regular expression underneath."""
+    return isinstance(path, str) and isinstance(pattern, str) and _match(path, pattern)
+
+
+@functools.lru_cache(maxsize=65536)
+def _match(path, pattern):
+    g = _glob(pattern)
+    if g is None:
+        return False
+    toks, anchored, only_dir = g
+    while path.startswith("./"):
+        path = path[2:]
+    n = len(path)
+    at = {0} if anchored else {0} | {i + 1 for i, c in enumerate(path) if c == "/"}
+    for kind, lit in toks:
+        if kind is None:
+            at = {i + len(lit) for i in at if path.startswith(lit, i)}
+        elif kind == _STAR:
+            at = set(range(min(at), n + 1))
+        elif kind == _ANY:
+            at = {i + 1 for i in at if i < n}
+        else:
+            at = at | {j + 1 for j in range(min(at), n) if path[j] == "/"}
+        if not at:
+            return False
+    return any(j < n and path[j] == "/" for j in at) or (n in at and not only_dir)
+
+
 def in_scope(rule, paths):
-    scope = _list(rule.get("scope"))
+    """Whether any path is in the rule's scope. A scope that cannot be read is in scope of
+    everything: apply() then reports the rule instead of passing over it."""
+    scope = rule.get("scope") if isinstance(rule, dict) else None
+    if _places_problem(scope, "scope"):
+        return True
     return any(path_match(p, s) for p in paths for s in scope)
 
 
+def _stand_in(r, origin):
+    """A copy of a rule tagged with where it came from. An entry that is not a usable rule
+    becomes a stand-in that apply() turns into a violation: it keeps an `id` and a `form` so
+    every reader of the list can print it."""
+    bad = rule_problems(r)
+    out = dict(r) if isinstance(r, dict) else {}
+    out.pop("_broken", None)
+    if not isinstance(out.get("id"), str) or not out["id"].strip():
+        out["id"] = "?"
+    if not isinstance(out.get("form"), str):
+        out["form"] = "?"
+    out["origin"] = origin
+    if bad:
+        out["_broken"] = ", ".join(bad)
+    return out
+
+
+def _off(repo):
+    off = repo.get("off") if isinstance(repo, dict) else None
+    return {x for x in off if isinstance(x, str)} if isinstance(off, list) else set()
+
+
 def active_rules(repo, user):
-    """Repository rules, then the user's rules that the repository has not switched off."""
-    off = set((repo or {}).get("off") or [])
-    return list((repo or {}).get("rules") or []) + [r for r in (user or {}).get("rules") or []
-                                                    if r.get("id") not in off]
+    """Repository rules, then the user's rules that the repository has not switched off. Each is
+    a copy tagged `origin`: "repo" or "user". A user-level `require` rule is never returned: a
+    command runs only from the repository's own file, where a diff shows it (ignored_rules()
+    lists what was left out). An entry that cannot be read is returned as a stand-in that
+    apply() reports, so a broken rule blocks instead of vanishing."""
+    off = _off(repo)
+    out = [_stand_in(r, "repo") for r in _rules(repo)]
+    for r in _rules(user):
+        r = _stand_in(r, "user")
+        if r["id"] not in off and r["form"] != "require":
+            out.append(r)
+    return out
+
+
+def ignored_rules(repo, user):
+    """One line to print for everything in the user-level file that is never used because it
+    would run a command: each `require` rule the repository has not switched off (active_rules()
+    leaves them out), and the file's `checks`, which only a repository's own file may hold."""
+    off = _off(repo)
+    out = []
+    for r in _rules(user):
+        r = _stand_in(r, "user")
+        if r["form"] == "require" and r["id"] not in off:
+            out.append(f"IGNORED user-level require rule {_short(r['id'], 30)}: a command runs only from the "
+                       f"repository's own rules file. Move it to {REPO_FILE} or remove it.")
+    checks = user.get("checks") if isinstance(user, dict) else None
+    if checks:
+        out.append(f"IGNORED user-level checks ({len(checks) if isinstance(checks, list) else 1}): a command "
+                   f"runs only from the repository's own rules file.")
+    return out
 
 
 def critical_hits(paths, critical):
-    """[{"path", "why", "level"}] for every path inside a critical entry."""
+    """[{"path", "why", "level"}] for every path inside a critical entry. An entry that cannot be
+    read counts every path as inside it, at production level: the checker runs."""
     hits = []
-    for entry in critical or []:
+    if not isinstance(critical, (list, tuple)):
+        critical = [critical] if critical else []
+    for i, entry in enumerate(critical):
+        pats, level, why, probs = _critical(entry)
         for p in paths:
-            if any(path_match(p, pat) for pat in _list(entry.get("paths"))):
-                hits.append({"path": p, "why": str(entry.get("why") or "critical"),
-                             "level": "production" if entry.get("level") == "production" else "internal"})
+            if pats is None:
+                hits.append({"path": p, "level": "production",
+                             "why": _short(f"critical entry {i} not understood ({probs[0]})", 200)})
+            elif any(path_match(p, pat) for pat in pats):
+                hits.append({"path": p, "why": why, "level": level})
     return hits
 
 
 def checks_for(data, changed):
-    """The repository's own verify commands that apply to these changed paths."""
+    """The repository's own verify commands that apply to these changed paths. An entry with no
+    command to run comes back as a check that fails, named for what is wrong with it."""
     out = []
-    for c in (data or {}).get("checks") or []:
-        when = _list(c.get("when"))
-        if not when or any(path_match(p, w) for p in changed for w in when):
+    checks = (data or {}).get("checks")
+    for i, c in enumerate(checks if isinstance(checks, list) else []):
+        cmd, when, probs = _check_problems(c)
+        if cmd is None:
+            out.append({"name": _short(f"checks[{i}] (not understood: {', '.join(probs)})", 120),
+                        "category": "other", "cmd": "false"})
+        elif not when or any(path_match(p, w) for p in changed for w in when):
             out.append({"name": str(c.get("name") or c.get("category") or "check"),
-                        "category": str(c.get("category") or "other"), "cmd": c["cmd"]})
+                        "category": str(c.get("category") or "other"), "cmd": cmd})
     return out
 
 
-def apply(rules, files, added, waived=()):
+def _shown(r):
+    """The rule as a violation carries it: always with an `id` and a `form` that print."""
+    if isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("form"), str):
+        return r
+    out = dict(r) if isinstance(r, dict) else {}
+    out["id"] = out["id"] if isinstance(out.get("id"), str) and out["id"].strip() else "?"
+    out["form"] = out["form"] if isinstance(out.get("form"), str) else "?"
+    return out
+
+
+def apply(rules, files, added, waived=(), budget=None):
     """Apply learned rules to a change.
 
     files: changed paths. added: {path: [added line, ...]}. waived: rule ids waived for this run.
-    -> {"violations": [{"rule", "detail"}], "require": [rule], "check": [rule]}
+    budget: seconds one forbid pattern may run (PATTERN_BUDGET).
+    -> {"violations": [{"rule", "detail"}], "require": [rule], "check": [rule], "ignored": [rule]}
+
+    A violation is also what a rule becomes when it cannot be applied: it is malformed (whatever
+    changed, and no waiver lifts it), its pattern ran out of time, or it shares its id with
+    another rule. `require` holds only rules with a command, and never one tagged as the user's:
+    those are in `ignored`.
     """
-    out = {"violations": [], "require": [], "check": []}
+    out = {"violations": [], "require": [], "check": [], "ignored": []}
+    budget = PATTERN_BUDGET if budget is None else budget
+    waived = set(waived or ())
+    count = {}
     for r in rules:
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            count[r["id"]] = count.get(r["id"], 0) + 1
+    told = set()
+    for r in rules:
+        bad = rule_problems(r)
+        form = r.get("form") if isinstance(r, dict) else None
+        if form == "require" and r.get("origin") == "user":
+            out["ignored"].append(r)
+            continue
+        if bad:
+            out["violations"].append({"rule": _shown(r), "detail": _short(
+                "cannot be applied: " + ", ".join(bad) + "; fix or remove it in the rules file", 400)})
+            continue
+        if count[r["id"]] > 1:
+            if r["id"] not in told:
+                told.add(r["id"])
+                out["violations"].append({"rule": r, "detail": f"{count[r['id']]} rules share this id; a waiver or "
+                                          f"`off` would hit more than one. Give each its own id"})
+            continue
         if not in_scope(r, files):
             continue
-        form = r["form"]
         if form == "together":
-            missing = [w for w in _list(r.get("with")) if not any(path_match(p, w) for p in files)]
+            missing = [w for w in r["with"] if not any(path_match(p, w) for p in files)]
             if missing and r["id"] not in waived:
-                out["violations"].append({"rule": r, "detail": "not changed: " + ", ".join(missing)})
+                out["violations"].append({"rule": r, "detail": _short("not changed: " + ", ".join(missing), 400)})
         elif form == "forbid":
-            try:
-                rx = re.compile(str(r.get("pattern") or ""))
-            except re.error:
+            if r["id"] in waived:
                 continue
-            hits = [(p, ln.strip()[:100]) for p, lines in (added or {}).items()
-                    if in_scope(r, [p]) for ln in lines if rx.search(ln[:2000])]
-            if hits and r["id"] not in waived:
-                shown = "; ".join(f"{p}: {t}" for p, t in hits[:3])
-                more = f" (+{len(hits) - 3} more)" if len(hits) > 3 else ""
-                out["violations"].append({"rule": r, "detail": shown + more})
+            rx, at = _compile(r["pattern"])[0], [None]
+            sources = [(p, lines) for p, lines in (added or {}).items() if in_scope(r, [p])]
+            capped = not _timer_ok()
+            got, slow = _timed(lambda: _hits(rx, sources, capped, at), budget)
+            if slow:
+                out["violations"].append({"rule": r, "detail": f"pattern too slow: gave up after {budget:g}s "
+                                          f"in {at[0]}; simplify the pattern or remove the rule"})
+                continue
+            hits, cut = got
+            parts = []
+            if hits:
+                parts.append("; ".join(f"{p}: {ln.strip()[:100]}" for p, ln in hits[:3])
+                             + (f" (+{len(hits) - 3} more)" if len(hits) > 3 else ""))
+            if cut:
+                parts.append(f"{len(cut)} file(s) have a line over {LINE_CAP} characters that was not scanned "
+                             f"to its end (no timer can be set off the main thread): " + ", ".join(cut[:3]))
+            if parts:
+                out["violations"].append({"rule": r, "detail": "; ".join(parts)})
         elif form == "require":
             out["require"].append(r)
         elif form == "check":
@@ -169,12 +719,14 @@ def decide_checker(n_files, n_lines, limits, critical, coupled, unknown, check_r
 
     critical: critical_hits() over the changed files and everything they reach.
     coupled: files history says move with the change and that did not. unknown: reach could not
-    be worked out. check_rules: learned rules in scope that need judgment.
+    be worked out. check_rules: learned rules in scope that need judgment. A limit that is not
+    a whole number counts as 0: the checker runs.
     """
     reasons = []
-    lim = dict(DEFAULT_LIMITS, **(limits or {}))
+    lim = {k: (d if not isinstance(limits, dict) or k not in limits else _limit(limits[k]) or 0)
+           for k, d in DEFAULT_LIMITS.items()}
     if critical:
-        whys = sorted({h["why"] for h in critical})
+        whys = sorted({str(h["why"]) for h in critical})
         reasons.append("critical path: " + ", ".join(whys[:3]))
     if n_files > lim["files"] or n_lines > lim["lines"]:
         reasons.append(f"size: {n_files} files, {n_lines} lines (limits {lim['files']} files, "
@@ -184,7 +736,7 @@ def decide_checker(n_files, n_lines, limits, critical, coupled, unknown, check_r
     if unknown or not is_git:
         reasons.append("reach could not be worked out" + ("" if is_git else " (not a git repository)"))
     if check_rules:
-        reasons.append("learned rule needs judgment: " + ", ".join(r["id"] for r in check_rules[:3]))
+        reasons.append("learned rule needs judgment: " + ", ".join(str(_shown(r)["id"]) for r in check_rules[:3]))
     if scenarios:
         reasons.append(f"{scenarios} scenario(s) need a checker's verdict")
     level = "toy"
@@ -197,55 +749,98 @@ def est_tokens(text):
     return len(text) // 4 + 1
 
 
+def _some(items, n=6):
+    items = [str(x) for x in items]
+    return ", ".join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
+
+
 def brief(rules, critical, planned, history, checks, budget=1500, critical_paths=None):
     """Lines for the start call, most preventive first, cut to a token budget.
 
     history: [(planned file, other file, together, of)]. critical_paths: the planned paths plus
     what they reach, when the caller worked that out. -> (lines, hidden_count)
+
+    Critical lines come first, then rules that cannot be applied and change-together rules, then
+    history, then the rest. Every line is one line of at most BRIEF_LINE characters, so one
+    oversized rule cannot use up the budget and hide the others.
     """
     lines = []
-    for r in rules:
-        if r["form"] == "together" and in_scope(r, planned):
-            lines.append((0, f"  rule {r['id']} change-together: {', '.join(_list(r.get('with')))}"))
     seen = set()
     for h in critical_hits(critical_paths or planned, critical):
         if h["why"] not in seen:
             seen.add(h["why"])
             lines.append((0, f"  critical: {h['path']} ({h['why']})"))
-    for f, other, k, n in history or []:
-        lines.append((1, f"  history: {os.path.basename(f)} usually changes with {other} ({k} of {n} commits)"))
     for r in rules:
-        if not in_scope(r, planned):
+        bad, r = rule_problems(r), _shown(r)
+        if bad:
+            lines.append((1, f"  rule {r['id']} cannot be applied and will stop finish: {', '.join(bad)}"))
+        elif not in_scope(r, planned):
             continue
-        if r["form"] == "forbid":
-            lines.append((2, f"  rule {r['id']} forbidden: {r.get('why') or r.get('pattern')}"))
+        elif r["form"] == "together":
+            lines.append((1, f"  rule {r['id']} change-together: {_some(r['with'])}"))
+        elif r["form"] == "forbid":
+            lines.append((3, f"  rule {r['id']} forbidden: {r.get('why') or r.get('pattern')}"))
         elif r["form"] in ("check", "note"):
-            lines.append((2, f"  {'rule' if r['form'] == 'check' else 'note'} {r['id']}: {r.get('text')}"))
-        elif r["form"] == "require":
-            lines.append((2, f"  rule {r['id']} runs: {r.get('cmd')}"))
+            lines.append((3, f"  {'rule' if r['form'] == 'check' else 'note'} {r['id']}: {r.get('text')}"))
+        elif r["form"] == "require" and r.get("origin") != "user":
+            lines.append((3, f"  rule {r['id']} runs: {r.get('cmd')}"))
+    for f, other, k, n in history or []:
+        lines.append((2, f"  history: {os.path.basename(f)} usually changes with {other} ({k} of {n} commits)"))
     lines.sort(key=lambda x: x[0])
     shown, used = [], 0
     for _, text in lines:
+        text = "  " + _short(text, BRIEF_LINE - 2)
         cost = est_tokens(text)
         if used + cost > budget:
             break
         shown.append(text)
         used += cost
+    hidden = len(lines) - len(shown)
     if checks:
-        shown.append("gate will run: " + ", ".join(c["name"] for c in checks))
-    return shown, len(lines) - (len(shown) - (1 if checks else 0))
+        shown.append(_short("gate will run: " + _some([c["name"] for c in checks], 12), BRIEF_LINE))
+    return shown, hidden
 
 
 # ---- learning
 
+def _id_number(rid, prefix=r"[A-Za-z]+"):
+    m = re.match(rf"^{prefix}-(\d+)$", rid) if isinstance(rid, str) else None
+    return int(m.group(1)) if m else 0
+
+
+def _last_id(data):
+    return _limit(data.get("last_id")) or 0
+
+
 def _next_id(data, prefix):
-    nums = [int(m.group(1)) for r in data["rules"]
-            for m in [re.match(rf"^{prefix}-(\d+)$", str(r.get("id")))] if m]
-    return f"{prefix}-{(max(nums) + 1) if nums else 1:03d}"
+    """The next id for this file. The number is kept in the file (`last_id`) and only goes up,
+    so the id of a removed rule is never given to a new one: a repository's `off` list or an old
+    waiver can never land on a rule it was not written for."""
+    nums = [_id_number(r.get("id"), prefix) for r in _rules(data) if isinstance(r, dict)]
+    data["last_id"] = max([_last_id(data)] + nums) + 1
+    return f"{prefix}-{data['last_id']:03d}"
 
 
 def _generic(patterns):
     return bool(patterns) and all(_GENERIC.match(p) for p in patterns)
+
+
+def _places(v, name):
+    """What a lesson gives as `scope` or `with`. -> (list, None) or (None, why not). One place
+    may be given as a plain string."""
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, list) or not v:
+        return None, f"{name} must be a non-empty list of paths or globs"
+    if len(v) > MAX_PLACES:
+        return None, f"{name} lists {len(v)} places; one rule holds at most {MAX_PLACES}"
+    out = []
+    for x in v:
+        if not _plain(x, MAX_PLACE) or _glob(x) is None:
+            return None, f"{name} holds {_show(x)}, which is not a path or glob"
+        if x not in out:
+            out.append(x)
+    return out, None
 
 
 def validate(entry):
@@ -253,109 +848,238 @@ def validate(entry):
     if not isinstance(entry, dict):
         return "a lesson must be a JSON object"
     op = entry.get("op", "add")
-    if op not in ("add", "widen", "remove", "keep"):
-        return f"unknown op '{op}' (add, widen, remove, keep)"
+    if not isinstance(op, str) or op not in ("add", "widen", "remove", "keep"):
+        return f"unknown op {_show(op)} (add, widen, remove, keep)"
     if op != "add":
-        return None if isinstance(entry.get("id"), str) and entry["id"] else f"op '{op}' needs the rule's id"
+        if not isinstance(entry.get("id"), str) or not entry["id"]:
+            return f"op '{op}' needs the rule's id"
+        if op == "widen":
+            given = [k for k in ("scope", "with") if k in entry]
+            if not given:
+                return "a widen needs `scope` or `with`: the places to add"
+            for k in given:
+                err = _places(entry[k], k)[1]
+                if err:
+                    return err
+        return None
     form = entry.get("form")
-    if form not in FORMS:
+    if not isinstance(form, str) or form not in FORMS:
         return f"form must be one of {', '.join(FORMS)}"
-    if not _list(entry.get("scope")):
-        return "scope must be a non-empty list of paths or globs"
+    if "level" in entry and entry["level"] not in ("repo", "user"):
+        return "level must be repo or user"
+    err = _places(entry.get("scope"), "scope")[1]
+    if err:
+        return err
     if not isinstance(entry.get("why"), str) or not entry["why"].strip():
         return "why is required: one line on what this prevents"
-    if form == "together" and not _list(entry.get("with")):
-        return "a together rule needs `with`: the places that must change too"
+    if not _plain(entry["why"], MAX_WHY):
+        return f"why must be one line of plain text, at most {MAX_WHY} characters"
+    if form == "together":
+        if not entry.get("with"):
+            return "a together rule needs `with`: the places that must change too"
+        err = _places(entry["with"], "with")[1]
+        if err:
+            return err
     if form == "forbid":
-        if not isinstance(entry.get("pattern"), str) or not entry["pattern"]:
+        pattern = entry.get("pattern")
+        if not isinstance(pattern, str) or not pattern:
             return "a forbid rule needs `pattern`: a regular expression"
-        try:
-            re.compile(entry["pattern"])
-        except re.error as e:
-            return f"pattern is not a valid regular expression ({e})"
-    if form == "require" and (not isinstance(entry.get("cmd"), str) or not entry["cmd"].strip()):
-        return "a require rule needs `cmd`: the command that must run"
-    if form in ("check", "note") and (not isinstance(entry.get("text"), str) or not entry["text"].strip()):
-        return f"a {form} rule needs `text`"
+        if not _plain(pattern, MAX_PATTERN):
+            return f"pattern must be one line, at most {MAX_PATTERN} characters"
+        rx, why = _compile(pattern)
+        if rx is None:
+            return f"pattern is not a valid regular expression ({why})"
+        if _backtracks(rx, pattern):
+            return ("pattern is too slow: it backtracks without end on a short line. Write it without a "
+                    "repeat inside a repeat")
+    if form == "require":
+        if not isinstance(entry.get("cmd"), str) or not entry["cmd"].strip():
+            return "a require rule needs `cmd`: the command that must run"
+        if not _plain(entry["cmd"], MAX_CMD):
+            return f"cmd must be one line, at most {MAX_CMD} characters"
+        if entry.get("category") is not None and not _plain(entry["category"], 40):
+            return "category must be one short word"
+    if form in ("check", "note"):
+        if not isinstance(entry.get("text"), str) or not entry["text"].strip():
+            return f"a {form} rule needs `text`"
+        if not _plain(entry["text"], MAX_TEXT):
+            return f"text must be one line of plain text, at most {MAX_TEXT} characters"
     return None
 
 
-def learn(repo, user, entry, task="", now=""):
+def warnings_for(rule, tracked):
+    """What looks wrong about a rule's places against the tracked files: a place nothing matches
+    (the rule would never fire, or could never be met), and a bare name in `with` that several
+    files carry (a change to any one of them satisfies the rule). Text, never a refusal."""
+    out = []
+    for key in ("scope", "with"):
+        for pat in _list(rule.get(key)):
+            hits = [p for p in tracked if path_match(p, pat)]
+            if not hits:
+                out.append(f"`{pat}` in {key} matches no tracked file"
+                           + (", so the rule would never fire" if key == "scope" else ""))
+            elif key == "with" and not _wild(pat) and not pat.endswith("/"):
+                name = pat[2:] if pat.startswith("./") else pat
+                same = [p for p in hits if p == name.lstrip("/") or p.endswith("/" + name)]
+                if len(same) > 1:
+                    out.append(f"`{pat}` in with matches {len(same)} tracked files ({_some(same, 3)}); a change "
+                               f"to any one of them satisfies the rule. Name the path")
+    return [_short(w, 300) for w in out]
+
+
+def critical_warnings(critical, tracked):
+    """A line for every critical pattern that matches no tracked file."""
+    out = []
+    for entry in critical if isinstance(critical, list) else []:
+        for pat in _critical(entry)[0] or []:
+            if not any(path_match(p, pat) for p in tracked):
+                out.append(_short(f"critical path `{pat}` matches no tracked file", 300))
+    return out
+
+
+def _reject(why):
+    return None, None, _short(f"LEARN REJECTED: {why}", 380)
+
+
+def learn(repo, user, entry, task="", now="", tracked=None, text=None, partial=False):
     """Add, widen, remove or keep a rule. -> (level, rule, message); level is "repo", "user" or
-    None when nothing changed (the message then says why). Mutates `repo` or `user` in place."""
+    None when nothing changed (the message then says why). Mutates `repo` or `user` in place.
+
+    tracked: the tracked file paths, when the caller has them; the message then carries a
+    WARNING for each place that matches nothing or too much (warnings_for). text: {path: text}
+    of the tracked files, when the caller has it; a forbid pattern is then run over it first and
+    is rejected if it does not finish in BACKFILL_BUDGET seconds (partial: that text is not all
+    of the codebase). Either file may be None."""
     err = validate(entry)
     if err:
-        return None, None, f"LEARN REJECTED: {err}"
+        return _reject(err)
     op = entry.get("op", "add")
+    files = [(level, data) for level, data in (("repo", repo), ("user", user)) if isinstance(data, dict)]
+
+    def slow(rule):
+        if rule["form"] != "forbid" or text is None:
+            return None
+        msg, n = backfill(rule, text, None, partial)
+        return msg if n < 0 else None
+
+    def warned(msg, rule):
+        if tracked is None:
+            return msg
+        ws = warnings_for(rule, tracked)
+        return msg + "".join(f"; WARNING: {w}" for w in ws[:5]) + (f" (+{len(ws) - 5} more)" if len(ws) > 5 else "")
+
     if op != "add":
-        for level, data in (("repo", repo), ("user", user)):
-            for r in data["rules"]:
-                if r.get("id") != entry["id"]:
+        for level, data in files:
+            for r in _rules(data):
+                if not isinstance(r, dict) or r.get("id") != entry["id"]:
                     continue
                 if op == "remove":
+                    data["last_id"] = max(_last_id(data), _id_number(r["id"]))
                     data["rules"].remove(r)
                     return level, r, f"LEARNED: removed {r['id']}"
                 if op == "keep":
                     r["kept"] = True
                     return level, r, f"LEARNED: {r['id']} kept"
-                for key in ("scope", "with"):
-                    r[key] = _list(r.get(key)) + [x for x in _list(entry.get(key)) if x not in _list(r.get(key))]
-                if not r["with"] and r["form"] != "together":
-                    r.pop("with")
-                return level, r, f"LEARNED: widened {r['id']}"
-        return None, None, f"LEARN REJECTED: no rule {entry['id']}"
+                bad = rule_problems(r)
+                if bad:
+                    return _reject(f"rule {r['id']} cannot be widened as it stands ({', '.join(bad)}); "
+                                   f"fix or remove it")
+                if "with" in entry and r["form"] != "together":
+                    return _reject(f"{r['id']} is a {r['form']} rule; only a together rule has `with`")
+                new = {k: [x for x in _places(entry[k], k)[0] if x not in r[k]]
+                       for k in ("scope", "with") if k in entry}
+                if not any(new.values()):
+                    return _reject(f"the widen adds nothing: {r['id']} already holds every place it names")
+                wider = dict(r, **{k: r[k] + v for k, v in new.items()})
+                for k in new:
+                    if len(wider[k]) > MAX_PLACES:
+                        return _reject(f"{r['id']} would hold {len(wider[k])} places in {k}; the most is {MAX_PLACES}")
+                bad = slow(wider)
+                if bad:
+                    return _reject(bad)
+                r.update({k: wider[k] for k in new})
+                return level, r, warned(f"LEARNED: widened {r['id']}", r)
+        return _reject(f"no rule {_short(entry['id'], 40)}")
     want = entry.get("level")
     if want not in ("repo", "user"):
-        generic = _generic(_list(entry["scope"])) and entry["form"] != "together"
+        generic = _generic(_places(entry["scope"], "scope")[0]) and entry["form"] != "together"
         want = "user" if generic else "repo"
     if entry["form"] == "require":
         want = "repo"     # it runs a command: it must sit where a diff shows it to the human
     data = user if want == "user" else repo
-    rule = {"id": _next_id(data, "G" if want == "user" else "R"), "form": entry["form"],
-            "scope": _list(entry["scope"])}
-    for key in ("with", "pattern", "cmd", "category", "text"):
+    if not isinstance(data, dict):
+        return _reject(f"there is no {'user-level' if want == 'user' else 'repository'} rules file to add to")
+    if "rules" in _unread(data) or not isinstance(data.get("rules"), list):
+        return _reject("`rules` in the rules file is not a list; fix the file first")
+    rule = {"id": "?", "form": entry["form"], "scope": _places(entry["scope"], "scope")[0]}
+    for key in FORM_KEYS[entry["form"]]:        # only what the form defines: a note never carries a cmd
         if entry.get(key):
-            rule[key] = _list(entry[key]) if key == "with" else entry[key]
+            rule[key] = _places(entry[key], key)[0] if key == "with" else entry[key]
     rule["why"] = entry["why"].strip()
     rule["source"] = {"at": now, "task": task, "by": "checker" if entry.get("by") == "checker" else "human"}
     rule["waived"] = []
+    bad = slow(rule)
+    if bad:
+        return _reject(bad)
+    rule["id"] = _next_id(data, "G" if want == "user" else "R")
     data["rules"].append(rule)
-    return want, rule, f"LEARNED: {rule['id']} ({rule['form']}, {want})"
+    return want, rule, warned(f"LEARNED: {rule['id']} ({rule['form']}, {want})", rule)
 
 
 def waive(repo, user, rule_id, reason, task="", now=""):
-    """Record a waiver. -> the rule, or None when no such rule."""
+    """Record a waiver. -> the rule, or None when nothing was recorded: no such rule, or no
+    reason given. A waiver always carries its reason, on one line."""
+    if not isinstance(reason, str) or not reason.strip():
+        return None
     for data in (repo, user):
-        for r in data["rules"]:
-            if r.get("id") == rule_id:
-                r.setdefault("waived", []).append({"at": now, "task": task, "reason": reason})
+        for r in _rules(data):
+            if isinstance(r, dict) and r.get("id") == rule_id and isinstance(r.get("waived", []), list):
+                r.setdefault("waived", []).append({"at": now, "task": task, "reason": _short(reason, MAX_WHY)})
                 return r
     return None
 
 
 def flagged(rules):
     """Rules waived often enough that the human should keep or remove them."""
-    return [r for r in rules if len(r.get("waived") or []) >= WAIVE_FLAG and not r.get("kept")]
+    return [r for r in rules if isinstance(r, dict) and isinstance(r.get("waived"), list)
+            and len(r["waived"]) >= WAIVE_FLAG and not r.get("kept")]
 
 
-def backfill(rule, files_text, commits):
+def backfill(rule, files_text, commits, partial=False, budget=None):
     """How the codebase and recent history already stand against a new or widened rule.
 
-    files_text: {path: text} of tracked files. commits: [[paths], ...], newest first.
+    files_text: {path: text} of tracked files; partial: that is not all of them. commits:
+    [[paths], ...], newest first, or None when history could not be read.
     -> (one-line message, count). The count lets the caller demote a too-broad forbid rule.
+    A count below 0 means the rule could not be checked at all (its pattern ran past the time
+    budget, or the rule is malformed): it must not be kept as it is. The message never says
+    the codebase is clean unless all of it was read.
     """
+    bad = rule_problems(rule)
+    if bad:
+        return _short("cannot be checked: " + ", ".join(bad), 300), -1
     if rule["form"] == "forbid":
-        try:
-            rx = re.compile(rule["pattern"])
-        except re.error:
-            return "pattern does not compile", 0
-        n = sum(1 for p, text in files_text.items() if in_scope(rule, [p])
-                for ln in text.splitlines() if rx.search(ln))
-        return (f"already present at {n} place(s) in the codebase" if n else "the codebase is clean of it"), n
+        budget = BACKFILL_BUDGET if budget is None else budget
+        rx, at = _compile(rule["pattern"])[0], [None]
+        sources = ((p, t) for p, t in (files_text or {}).items() if isinstance(t, str) and in_scope(rule, [p]))
+        capped = not _timer_ok()
+        got, slow = _timed(lambda: _hits(rx, sources, capped, at), budget)
+        if slow:
+            return (f"pattern too slow: gave up after {budget:g}s in {at[0]}; it cannot be a rule as it is. "
+                    f"Simplify it"), -1
+        n, partial = len(got[0]), partial or bool(got[1])
+        if n:
+            return (f"already present at {'at least ' if partial else ''}{n} place(s) in the codebase"
+                    + (" (not all of it could be read)" if partial else "")), n
+        if partial:
+            return "not found in what was read of the codebase, but not all of it could be read", 0
+        return "the codebase is clean of it", 0
     if rule["form"] == "together":
+        if commits is None:
+            return "history was not available, so recent commits were not checked", 0
         touched = [c for c in commits if in_scope(rule, c)]
         broke = [c for c in touched
-                 if not all(any(path_match(p, w) for p in c) for w in _list(rule.get("with")))]
+                 if not all(any(path_match(p, w) for p in c) for w in rule["with"])]
         if not touched:
             return "no recent commit touched its scope", 0
         return f"{len(broke)} of the last {len(touched)} commits that touched it left a place out", len(broke)
@@ -368,14 +1092,17 @@ def draft(tracked, read):
     tracked: tracked file paths. read: callable(path) -> text or None.
     """
     data = empty()
-    for pkg in sorted(p for p in tracked if os.path.basename(p) == "package.json" and p.count("/") <= 1
-                      and "node_modules" not in p):
+    for pkg in sorted(p for p in tracked if os.path.basename(p) == "package.json" and p.count("/") <= 2
+                      and "node_modules" not in p.split("/")):
         try:
-            scripts = (json.loads(read(pkg) or "{}").get("scripts") or {})
-        except ValueError:
+            doc = json.loads(read(pkg) or "{}")
+        except (ValueError, RecursionError):
             continue
+        scripts = doc.get("scripts") if isinstance(doc, dict) else None
+        if not isinstance(scripts, dict):
+            scripts = {}
         d = os.path.dirname(pkg)
-        cd, when = (f"cd {d} && " if d else ""), ([f"{d}/**"] if d else [])
+        cd, when = (f"cd {shlex.quote(d)} && " if d else ""), ([f"{d}/**"] if d else [])
         for names, cat in ((("lint",), "lint"), (("typecheck", "type-check", "tsc"), "type"), (("test",), "test")):
             for n in names:
                 if isinstance(scripts.get(n), str):
@@ -396,5 +1123,8 @@ def draft(tracked, read):
         data["checks"].append({"name": "make test", "category": "test", "cmd": "make test", "when": []})
     names = sorted({part for p in tracked for part in p.split("/")[:-1] if CRITICAL_NAMES.match(part)})
     for n in names:
-        data["critical"].append({"paths": [f"**/{n}/**"], "why": f"{n} (suggested from the directory name)"})
+        entry = {"paths": [f"**/{n}/**"], "why": f"{n} (suggested from the directory name)"}
+        if MONEY_NAMES.match(n):
+            entry["level"] = "production"       # a draft errs toward checking
+        data["critical"].append(entry)
     return data
