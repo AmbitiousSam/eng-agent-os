@@ -98,8 +98,9 @@ repository that has none. It reads the commands the repository declares (`packag
 payment, billing, migration and secret. Suggested critical paths are active at once, so a draft
 errs toward checking. The human is never required to edit the file before work begins.
 
-**Missing parts.** No `checks`: nothing could be executed and the task can only close
-conditional, as today. No `critical` or `checker_when`: the built-in limits apply.
+**Missing parts.** No `checks` that apply to the changed paths: the gate says so, and the
+existing rule still holds, that a task which changed files needs one executed check before it
+can finish. No `critical` or `checker_when`: the built-in limits apply.
 
 **Not in the file.** Anything about one task, and prose beyond one-line reasons.
 
@@ -109,10 +110,17 @@ conditional, as today. No `critical` or `checker_when`: the built-in limits appl
 it plans to change. It replaces the working-tree check the lead already makes at that moment, so
 it adds no response.
 
-**Command.** The existing `eaos task new`, carrying in one call: the title; the acceptance
-criteria, and scenarios when the work changes behaviour; the paths the lead plans to change
-(`--paths` already exists). No new verb: the hook that binds a chat to its task recognises
-`task new`, and that part of the hook is not to be touched.
+**Command.** The existing `eaos task new` with `--brief`, carrying in one call: the title; the
+acceptance criteria (`--criterion "AC-1: ..."`), and scenarios when the work changes behaviour
+(`--scenario "title | given | when | then"`); the paths the lead plans to change (`--paths`,
+which already exists). No new verb for a task: the hook that binds a chat to its task recognises
+`task new`, and that part of the hook is not to be touched. A task created without `--brief` has
+no gate and behaves as it did before. A goal item, which the runtime creates itself, makes its
+start call with `eaos rules <item> --paths ...`.
+
+The call also records the starting commit and a content hash of every file that is already
+modified or untracked. The task's existing starting snapshot is a single hash and cannot say
+which files changed.
 
 **What the script does.**
 
@@ -198,6 +206,12 @@ checker. A rule the human taught is knowledge, so it blocks.
 changed; checked and unaffected; or not relevant. An unanswered place fails the check. This is
 what stops a checker grading from the diff alone, as happened in run 14.
 
+**How the refusal is made real.** Until now "checker required" was an instruction in the front
+door. The gate registers one criterion per place on the list (`P-001`...) and one for the check
+itself (`CHK-1`); `finish` already refuses while a declared criterion has no verdict. Where the
+hooks are installed it also requires that a subagent was started after the gate asked. If the
+code changes after the check, those verdicts are dropped and the gate asks again.
+
 **Stakes.** They stay in the runtime, computed by the gate: no checker needed is today's toy;
 checker needed is internal; a critical path marked as deploy-shaped or about money is
 production, which keeps the security checklist and the executed rehearsal. The lead may raise
@@ -244,6 +258,11 @@ rule in place. "That rule is wrong" removes it. "Keep it", after a flag, marks i
 - A rule waived twice is listed in the report for the human to keep or remove.
 - Every rule added, widened or removed in a task is listed in that task's report and shows in
   the diff of the rules file.
+- A rule that runs a command (`require`) is always stored in the repository file, never at the
+  user level, so a diff shows it to the human. Otherwise a model could plant a command that runs
+  in every repository.
+- `eaos.rules.json` is left out of the code snapshot: teaching or waiving a rule never voids a
+  check or sends finished work back to the checker.
 
 **From the checker.** When the checker fails something no rule covered, the lead records it the
 same way, marked as coming from the checker.
@@ -324,11 +343,3 @@ Raised by Siva on approving this spec. None of these is built here.
 The three additions do not need the token ledger to work. Measuring them does: `lab/floor/` and
 the transcript reader it uses are on the unmerged branch `feat/token-economy-phase0`. This work
 is cut from that branch. Doing so merges nothing into `main` and installs nothing.
-
-## To verify when planning
-
-- What `--paths` and `--criteria` on `task new` feed today (a fingerprint and an overlap warning),
-  and that reusing `--paths` for the planned paths does not disturb either.
-- Where the runtime enforces "checker required" today, so the gate's computed stakes reach it.
-- A users-of-a-file lookup that works without a parser for the languages in use, and its time
-  cost on synergina.
