@@ -1,6 +1,7 @@
 # Design: two runtime calls, a rules file, and learned rules
 
-Sections approved by Siva in the 2026-11-24 brainstorm. Written spec awaiting his review.
+Sections approved by Siva in the 2026-11-24 brainstorm; written spec approved by him the same
+day, with the items under "Open for discussion" left open.
 
 These are three additions to EAOS. They do not change what EAOS does: the task and goal levels,
 the board, units, the independent checker, executed evidence and the conditional close all stay.
@@ -307,10 +308,22 @@ About five runs and 5M tokens on a Claude Pro plan, run one at a time with Siva'
 - A queue and pull-request flow, the report shape, seeing the screen, an automatic meta loop.
 - Corrections given in chats that did not start with `/agentic-os`.
 
+## Open for discussion
+
+Raised by Siva on approving this spec. None of these is built here.
+
+- **Search by meaning, as a step and not an index.** Before the start call, when the change is to
+  a shared concept, the lead looks for every place that concept lives and feeds the result into
+  the planned paths. On Cursor the host has such a search. On Claude Code it would be a small
+  read-only unit; the probe measured a tool-restricted unit starting at about 5k tokens.
+- **To discuss once these changes are done and measured:** a queue and pull-request flow, the
+  report shape, seeing the screen, and an automatic meta loop.
+
 ## Dependency
 
-The acceptance runs use the ledger and `lab/floor/`, which are on the unmerged branch
-`feat/token-economy-phase0`. This work builds on that branch.
+The three additions do not need the token ledger to work. Measuring them does: `lab/floor/` and
+the transcript reader it uses are on the unmerged branch `feat/token-economy-phase0`. This work
+is cut from that branch. Doing so merges nothing into `main` and installs nothing.
 
 ## To verify when planning
 
