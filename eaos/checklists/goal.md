@@ -29,7 +29,8 @@ between chats except `.eaos/`.
 
 ## 3. One item per context (not per chat)
 - `$E goal next <goal>` names the next ready item. Run it **as its own task** under the normal
-  front door (criteria, units, checker at its stakes, `$E finish <item>`). Carry the requirement
+  front door: its start call is `$E rules <item> --paths <files>`, then criteria, units and
+  `$E finish <item>`, which decides the checker by rule. Carry the requirement
   ids it serves into its acceptance criteria.
 - The rule is that each item's work happens in a fresh context, so the goal never grows one giant
   transcript. Give the item's build to `eaos-builder`, then spawn `eaos-checker`. You keep only
