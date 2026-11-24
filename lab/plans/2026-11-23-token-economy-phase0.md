@@ -87,6 +87,12 @@ repository is the reference, not the code in Tasks 3 to 5 below.
 2. The CLI account is on Claude Pro. Six runs at about 40M tokens processed will not fit its
    limits. Part D needs to be cut down before it starts.
 
+**Part D, as run (2026-11-23 and 24).** Cut to F1 and F2, both arms, on Siva's decision; F3 is
+deferred to just before phase 1. Four runs, 4.8M tokens processed in total. Record:
+`lab/evals/results/2026-11-floor-baseline.md`. Both arms passed every scenario on both tasks;
+EAOS cost 2.16 times the bare host on F1 and 1.30 times on F2. During Part D the F1 grader was
+changed once more, before the EAOS arm was graded, to leave `.eaos/` out of the work diff.
+
 ## What was verified while writing this plan (2026-11-23)
 
 - Lead transcript: `~/.claude/projects/<slug>/<session-id>.jsonl`. Unit transcripts:
