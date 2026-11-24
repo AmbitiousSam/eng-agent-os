@@ -1,0 +1,321 @@
+# Design: two runtime calls, a rules file, and learned rules
+
+Sections approved by Siva in the 2026-11-24 brainstorm. Written spec awaiting his review.
+
+These are three additions to EAOS. They do not change what EAOS does: the task and goal levels,
+the board, units, the independent checker, executed evidence and the conditional close all stay.
+
+## Why
+
+The first controlled comparison (`lab/evals/results/2026-11-floor-baseline.md`) showed released
+EAOS reaching the same score as a bare host on two single-chat tasks while costing 2.16 times
+(F1, a small fix) and 1.30 times (F2, a feature) the tokens. Three findings from those runs and
+from earlier ones drive this design:
+
+1. **Bookkeeping responses.** A lead response re-reads the whole context, 50k to 90k tokens in
+   these runs. F1 EAOS spent 4 of its 19 responses only calling the runtime (310,975 tokens, 22%
+   of the run). F2 EAOS spent 9 of 18 (704,109 tokens, 45%). In F2 the feature itself took 9
+   responses, fewer than the bare run's 17.
+2. **A guessed stakes level.** The same lint task drew internal stakes and a checker in run 14,
+   and toy stakes and no checker in the F1 baseline. A guess made fresh each time is not a rule.
+3. **Mistakes that repeat.** Agents satisfied the check in front of them twice: a `loose()`
+   helper in run 16, which a checker approved, and `setTimeout(..., 0)` deferrals in the F1 bare
+   run, which no score caught. Nothing carried the first lesson to the second.
+
+Behind the third sits the problem Siva named: a human who knows the codebase knows that a change
+in one place needs matching changes in two others; an agent reads only what it thinks it needs,
+fixes the one place, and every check on that file passes. Later he may learn of a fourth place
+nobody knew. The design has to tell the agent before it edits, enforce what is known, and take
+in what is learned afterwards.
+
+Ideas 1 to 3 of `lab/research/2026-11-24-harness-and-factory-ideas.md` are the source.
+
+## Decisions taken in the brainstorm
+
+| Question | Decision |
+|---|---|
+| When does this run? | Only when the human types `/agentic-os`. No always-on hook. |
+| What triggers the checker? | A critical path, the size of the change, or its reach: any one. Strict: unknown reach counts as wide. |
+| Who decides a correction becomes a rule? | The agent adds it; the human sees it in the report and the diff and deletes what is wrong. A rule waived twice is flagged for him to keep or remove. |
+| How many runtime calls? | Two per task: one before the first edit, one at the end. A third only when the checker runs. |
+| Token cost | Must fall from today's EAOS. See "Mileage rule". |
+
+## The mileage rule
+
+The unit of cost is the lead response, not the size of a command's output. One extra runtime
+call costs about 70k tokens whatever it prints; work done inside the script costs none.
+
+Nothing in this spec ships unless the floor harness shows, for the new version:
+
+- the score is not lower than today's EAOS or the bare host;
+- where the gate decides no checker is needed, tokens are within about 30% of the bare host;
+- where the checker runs, tokens are at most the bare host plus about 350k, and below today's
+  EAOS. A checker costs roughly 340k each time: about 170k for the unit and two more lead
+  responses.
+
+Estimates from the baseline runs, to be replaced by measurements:
+
+| Task | Bare | EAOS today | This design |
+|---|---|---|---|
+| F2 feature (checker runs) | 1.19M | 1.56M | about 1.1M |
+| F1 small fix, no checker | 0.65M | 1.41M | about 0.9M |
+| F1 small fix, checker runs | 0.65M | 1.41M | about 1.3M |
+
+F1 touches 12 files, so under the strict size rule the checker runs and F1 costs about what it
+does today. Today's 1.41M bought no independent check; this would. Siva accepted that trade.
+
+## Part 1: the rules file
+
+**Where.** `eaos.rules.json` at the repository root, committed with the code. JSON because the
+runtime is standard library only and must run on Python 3.9, which reads neither TOML nor YAML.
+
+**Four parts.**
+
+| Part | Holds |
+|---|---|
+| `checks` | The repository's own verify commands (lint, type check, tests), each with the paths it applies to |
+| `critical` | Paths the owner marks as sensitive, each with a one-line reason and, optionally, a mark that it is deploy-shaped or about money |
+| `checker_when` | The size limits above which the checker runs. Built-in defaults: more than 3 files, or more than 150 changed lines. |
+| `rules` | The learned rules (Part 4) |
+
+**What it replaces.** The stakes label the lead chose. The file and the diff decide.
+
+**Three levels.**
+
+| Level | Belongs there | Lives |
+|---|---|---|
+| Repository | Anything naming this codebase's files, commands or domain | `eaos.rules.json` in the repository |
+| The user, all repositories | Lessons about a language or framework, or about how he wants agents to work | One file in his home directory, outside the directory the installer owns, never overwritten by an install |
+| EAOS itself | Lessons true for any user and any code | The checker definition and the checklists, changed only by an EAOS release |
+
+Both files have the same format and one reader. The gate applies both. A repository may switch
+off a user-level rule by its id.
+
+**First version.** Written by the script, with no model tokens, on the first start call in a
+repository that has none. It reads the commands the repository declares (`package.json` scripts,
+`pyproject.toml`, a `Makefile`) and suggests critical paths from directory names such as auth,
+payment, billing, migration and secret. Suggested critical paths are active at once, so a draft
+errs toward checking. The human is never required to edit the file before work begins.
+
+**Missing parts.** No `checks`: nothing could be executed and the task can only close
+conditional, as today. No `critical` or `checker_when`: the built-in limits apply.
+
+**Not in the file.** Anything about one task, and prose beyond one-line reasons.
+
+## Part 2: the start call
+
+**When.** Once, immediately before the first edit. By then the lead has explored and knows what
+it plans to change. It replaces the working-tree check the lead already makes at that moment, so
+it adds no response.
+
+**Command.** The existing `eaos task new`, carrying in one call: the title; the acceptance
+criteria, and scenarios when the work changes behaviour; the paths the lead plans to change
+(`--paths` already exists). No new verb: the hook that binds a chat to its task recognises
+`task new`, and that part of the hook is not to be touched.
+
+**What the script does.**
+
+1. Creates the EAOS state and the rules file if either is missing.
+2. Creates the task and records the criteria and scenarios. Ids are fixed here, as today, and
+   scenarios recorded here count as written before the build.
+3. Reads the working tree.
+4. For the planned paths, looks up what applies: learned rules in scope, files that history says
+   usually change with them, critical paths they reach, and the checks the gate will run.
+
+**What it prints.** A capped answer. Illustration:
+
+```
+T-014
+tree: 3 uncommitted paths not from this task (branch feat/x)
+planned: platform/src/lib/plan-resolver.ts
+  rule R-007 change-together: billing-webhook.ts, usage-job.ts, export-job.ts
+  history: usually changes with entitlement.ts (7 of 9 commits)
+  critical: reaches **/payments/** (money)
+  note R-012: no setTimeout(..., 0) in effects
+gate will run: lint, typecheck, test
+when done: eaos finish T-014
+```
+
+**The cap.** It limits what is printed, never what is enforced: the gate applies every rule in
+scope whether or not it was shown. The ceiling is the existing lead board budget (1,500 tokens);
+a typical answer is a few hundred. Order when space is short: change-together rules and critical
+paths first, because they prevent a missed place; then history couplings; then forbidden
+patterns and notes, which the gate catches cheaply. Anything left out is counted on one line
+(`+9 more rules apply, all enforced at the gate: eaos rules T-014`), which the lead may fetch at
+the cost of one response. A plan with so many paths that the answer overflows badly is reported
+in one line as a sign the work may be a goal; the lead still decides.
+
+**Goals.** Unchanged. Each item is its own task and makes its own start call for its own paths.
+
+**Limits.** It answers only for the paths named. Unplanned edits are picked up by the gate. The
+history line needs git history. A lead that edits before calling it still gets the gate, which
+creates the task itself; the lessons then arrive as a catch, not a warning.
+
+## Part 3: the gate
+
+**Command.** The existing `eaos finish`, called once when the lead believes the work is done. No
+new verb.
+
+**What the script does, in order, with no model tokens.**
+
+1. Works out the change: every file that differs from the task's starting snapshot, new files
+   included, EAOS's own state directory excluded.
+2. Runs the checks from the rules file that apply to those paths and records each against the
+   current code, as `check` does today. This keeps "a check must execute after the last edit"
+   without the lead having to remember it.
+3. Applies the learned rules to the change.
+4. Works out the reach: files the rules tie to the change; files history says usually move with
+   it; files that use what changed; and whether any of these sit in a critical path.
+5. Decides whether the checker runs.
+6. Records verdicts and closes, or stops and says why.
+
+**What decides the checker.**
+
+| Condition | Checker |
+|---|---|
+| The change touches or reaches a critical path | Runs |
+| The change is over the size limits | Runs |
+| History says a file usually moves with a changed file, and it did not | Runs; that file goes on the checker's list |
+| Reach could not be worked out, or the lookup passed its time cap | Runs |
+| A learned rule in scope needs judgment | Runs |
+| The lead recorded scenarios | Runs; scenarios need a checker's verdict, as today |
+| None of the above | Does not run. The executed checks and rules are the evidence. |
+
+A history coupling never blocks by itself: it is a probability, so it sends the work to the
+checker. A rule the human taught is knowledge, so it blocks.
+
+**Three outcomes,** each a short capped message.
+
+- **Done.** Verified, or conditional with what is left for the human. The task closes.
+- **Not ready.** A check failed or a learned rule is broken; each is named. The lead fixes it and
+  calls again, or waives a rule with a recorded reason. Waivers are counted (Part 4).
+- **Checker required.** The message is the checker's brief: the criteria and scenarios, the list
+  of places it must account for, the snapshot and the commands. The lead starts `eaos-checker`
+  with it and calls `finish` again when the checker has recorded its verdicts.
+
+**The checker's obligation.** Every place on the list gets one of three answers, with evidence:
+changed; checked and unaffected; or not relevant. An unanswered place fails the check. This is
+what stops a checker grading from the diff alone, as happened in run 14.
+
+**Stakes.** They stay in the runtime, computed by the gate: no checker needed is today's toy;
+checker needed is internal; a critical path marked as deploy-shaped or about money is
+production, which keeps the security checklist and the executed rehearsal. The lead may raise
+the level and may not lower it. `--stakes` is still accepted on `task new`.
+
+## Part 4: learned rules
+
+**A lesson** is anything the human says that the repository does not show: a place that must
+also change, a pattern not to use, a check that must run, a way the checker should judge. It may
+come from a mistake the agent made or from something the human learned elsewhere.
+
+**Recording, with no extra response.** The lead passes the lesson in whichever runtime call it
+makes next, the start call or `finish`, as one structured argument:
+
+```
+--learn '{"form":"together",
+          "scope":["platform/src/lib/plan-resolver.ts"],
+          "with":["billing-webhook.ts","usage-job.ts","export-job.ts"],
+          "why":"plan changes must reach billing, usage and export"}'
+```
+
+The script validates it, gives it an id (`R-` in the repository file, `G-` in the user's),
+chooses the level (it names a repository path: repository; it is about a file type, or the human
+said "everywhere": user), writes it, and at once checks the codebase and recent history against
+it, printing one line: where it is already broken, or that it is clean.
+
+**The same argument carries a rule's whole life.** "There is a fourth place" widens the existing
+rule in place. "That rule is wrong" removes it. "Keep it", after a flag, marks it kept.
+
+**Five forms.** The lead uses the strongest that fits.
+
+| Form | Checked by | Blocks `finish` |
+|---|---|---|
+| Change-together | The script, on the list of changed files | Yes |
+| Forbidden pattern | The script, on added lines only | Yes |
+| Required check | The script, by running the command | Yes |
+| Checker instruction | The checker, when the change is in scope | Through the checker's verdict |
+| Note | Nobody; shown at the start call | No |
+
+**Safeguards.**
+
+- A new forbidden pattern that already matches more than 20 places in the codebase is stored as
+  a note and flagged. A rule that fires everywhere is noise.
+- A rule waived twice is listed in the report for the human to keep or remove.
+- Every rule added, widened or removed in a task is listed in that task's report and shows in
+  the diff of the rules file.
+
+**From the checker.** When the checker fails something no rule covered, the lead records it the
+same way, marked as coming from the checker.
+
+**The fourth place nobody knew.** It cannot be caught at the time, by this or by a person. It
+costs one turn, once: the human says it, EAOS fixes it in that turn, the rule is widened, and the
+script reports where the codebase or recent history already broke the widened rule.
+
+**The weak point.** Recognising that the human just said something worth learning is done by the
+model, from one instruction in the front door. Nothing forces it. Two limits on the damage: the
+human can say it outright ("remember this"); and the floor harness tests it.
+
+## Fitting it in
+
+- **Front door.** The "Start" section is rewritten around the two calls and `--learn`, and stays
+  inside its 2,000-token budget. The stakes paragraph goes.
+- **Unchanged.** The goal level, the board, units, the checker's definition, every hook.
+- **Code layout.** Two standard-library modules beside the runtime, each with its own tests, as
+  with the ledger: one for rules (read, validate and write both files; apply the five forms to a
+  diff), one for reach (history coupling, users of a changed file, critical-path matching).
+  `task new` and `finish` call into them; the main script grows only by that wiring. Installer,
+  doctor and validator learn the new files.
+
+## Failure handling
+
+| Failure | Behaviour |
+|---|---|
+| A rules file is not valid JSON | The start call warns and carries on. `finish` stops and names the line. A broken file must never silently mean "no rules". |
+| A check command cannot run | That check is "could not run". The task can only close conditional, as today. |
+| No git history | History coupling is skipped and the report says so. Rules and usage lookups still work. |
+| A reach lookup passes its time cap | Treated as unknown, so the checker runs |
+| A `--learn` entry is malformed | Rejected with the reason. The rest of the call still happens. |
+| The user-level rules file is missing | Created on the first user-level lesson |
+
+## Tests
+
+- Each rule form against small crafted diffs.
+- Reach against a throwaway git repository with a written history.
+- The start output: cap, order, and the "+N more" line.
+- All three `finish` outcomes, and the checker's obligation on the list.
+- `TestWhatTheLeadSeesAgrees` extended to the start output and the `finish` message.
+- Every existing runtime test keeps passing; `--stakes` is still accepted.
+- Before release: replay on a copy of real `.eaos/` state.
+
+## Acceptance, on the floor harness
+
+| Run | Must show |
+|---|---|
+| F1 and F2 with the new version | Score not below either existing arm |
+| F2 | Tokens below today's EAOS and below the bare host plus 350k |
+| F1 | Tokens below today's EAOS |
+| F1 again, with a user-level rule against the `setTimeout` deferral | No such workaround left in the code |
+| A two-turn run where the second turn is a correction | The rule is in the file |
+
+About five runs and 5M tokens on a Claude Pro plan, run one at a time with Siva's go-ahead.
+
+## Out of scope
+
+- An always-on, hook-triggered gate.
+- A lasting map or semantic index of the codebase. Here the whole picture comes only from the
+  human's rules and from commit history; coupling by meaning that neither records stays invisible.
+- A queue and pull-request flow, the report shape, seeing the screen, an automatic meta loop.
+- Corrections given in chats that did not start with `/agentic-os`.
+
+## Dependency
+
+The acceptance runs use the ledger and `lab/floor/`, which are on the unmerged branch
+`feat/token-economy-phase0`. This work builds on that branch.
+
+## To verify when planning
+
+- What `--paths` and `--criteria` on `task new` feed today (a fingerprint and an overlap warning),
+  and that reusing `--paths` for the planned paths does not disturb either.
+- Where the runtime enforces "checker required" today, so the gate's computed stakes reach it.
+- A users-of-a-file lookup that works without a parser for the languages in use, and its time
+  cost on synergina.
