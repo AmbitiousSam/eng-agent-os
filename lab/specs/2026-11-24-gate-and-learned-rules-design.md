@@ -85,7 +85,7 @@ runtime is standard library only and must run on Python 3.9, which reads neither
 | Level | Belongs there | Lives |
 |---|---|---|
 | Repository | Anything naming this codebase's files, commands or domain | `eaos.rules.json` in the repository |
-| The user, all repositories | Lessons about a language or framework, or about how he wants agents to work | One file in his home directory, outside the directory the installer owns, never overwritten by an install |
+| The user, all repositories | Lessons about a language or framework, or about how he wants agents to work | `~/.eaos/rules.json`, outside the directory the installer owns, never overwritten by an install |
 | EAOS itself | Lessons true for any user and any code | The checker definition and the checklists, changed only by an EAOS release |
 
 Both files have the same format and one reader. The gate applies both. A repository may switch
@@ -142,7 +142,7 @@ a typical answer is a few hundred. Order when space is short: change-together ru
 paths first, because they prevent a missed place; then history couplings; then forbidden
 patterns and notes, which the gate catches cheaply. Anything left out is counted on one line
 (`+9 more rules apply, all enforced at the gate: eaos rules T-014`), which the lead may fetch at
-the cost of one response. A plan with so many paths that the answer overflows badly is reported
+the cost of one response. That read-only listing is the one new verb in this design. A plan with so many paths that the answer overflows badly is reported
 in one line as a sign the work may be a goal; the lead still decides.
 
 **Goals.** Unchanged. Each item is its own task and makes its own start call for its own paths.
