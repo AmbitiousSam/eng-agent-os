@@ -5,118 +5,425 @@ Works out, from git and nothing else: which files a task changed since it began 
 it added; which files usually change with them in past commits; and which files use them. It is
 the "look outward from the change" half of the gate. stdlib only; must run on Python 3.9.
 
+The rule this module keeps: "could not look" is never reported as "nothing found". Every answer
+carries its own way of saying so, and a caller that wants to be strict must read it:
+
+  change()          "error" (stop: nothing else in the answer can be trusted), "outside" (changed
+                    paths above or beside the directory it ran in) and "unread" (changed files
+                    whose added lines are not known, or not all known)
+  baseline()        "error" (what was already modified could not be listed)
+  recent_commits()  None (history could not be read; [] means it was read and is empty)
+  users_of()        its second value, unknown
+  tracked_text()    .partial and .skipped on the dict it returns
+
+Every path it returns is relative to the directory it ran in, also when that is below the top of
+the git repository; a path outside that directory starts with "../", except in change()'s
+"outside", which is relative to the top of the repository.
+
 What it cannot see: coupling by meaning that neither commit history nor an import records. Only
 a rule the human teaches covers that (eaos_rules).
 """
 import hashlib
 import os
 import re
+import stat
 import subprocess
+import time
 
-EXCLUDE = (".eaos/", "eaos.rules.json")
-CODE_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rb", ".java", ".kt",
-            ".rs", ".php", ".cs", ".swift", ".vue", ".svelte")
+RULES_FILE = "eaos.rules.json"
+STATE_DIR = ".eaos"
+EXCLUDE = (STATE_DIR + "/", RULES_FILE)     # exactly these, in the directory it runs in
+JS_EXT = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+PY_EXT = (".py", ".pyi")
+KNOWN_EXT = JS_EXT + PY_EXT   # the only languages whose imports the name search can express
+CODE_EXT = KNOWN_EXT + (".go", ".rb", ".java", ".kt", ".kts", ".rs", ".php", ".cs", ".swift",
+                        ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".m", ".mm", ".scala", ".dart",
+                        ".ex", ".exs", ".erl", ".lua", ".pl", ".pm", ".sh", ".bash", ".zsh",
+                        ".fish", ".ps1")
 MAX_COMMIT_FILES = 50     # a commit touching more than this is a sweep, not evidence of coupling
 MIN_COMMITS = 5
 MIN_RATIO = 0.6
 MAX_USERS = 200           # a name used in more files than this says nothing about reach
+MAX_NEW_BYTES = 1_000_000  # how much of a new, untracked file is read for its added lines
+MAX_LINE = 2000           # a longer line is matched by name alone, not by pattern
+UNHASHED = "?"            # something is there, and it cannot be hashed: never equal to anything
+
+
+def _run(args, cwd=None, timeout=20):
+    """(exit code, stdout) of a git command; (None, "") when git is absent or timed out.
+
+    Output is decoded here, by hand: text mode would turn a lone carriage return into a line
+    break, and bytes that are not UTF-8 must not raise. Paths are never octal-quoted, git is
+    told not to take the index lock for a read, and the locale is C so that `git grep` compares
+    bytes: in a UTF-8 locale it silently passes over a line that is not valid UTF-8."""
+    try:
+        r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=cwd or os.getcwd(),
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, ""
+    return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
 def git(*args, cwd=None, timeout=20):
     """stdout of a git command, or None when git is absent, fails or times out."""
-    try:
-        r = subprocess.run(["git", *args], cwd=cwd or os.getcwd(), capture_output=True,
-                           text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return r.stdout if r.returncode == 0 else None
+    code, out = _run(args, cwd, timeout)
+    return out if code == 0 else None
+
+
+def _where(cwd):
+    """(top of the work tree, cwd below it as "dir/" or "") or None outside a work tree."""
+    out = git("rev-parse", "--show-toplevel", "--show-prefix", cwd=cwd)
+    parts = (out or "").split("\n")
+    return (parts[0], parts[1]) if len(parts) >= 2 and parts[0] else None
 
 
 def is_git(cwd=None):
-    return git("rev-parse", "--is-inside-work-tree", cwd=cwd) is not None
+    """True inside the work tree of a git repository (not inside its .git directory)."""
+    return _where(cwd or os.getcwd()) is not None
+
+
+def _rel(path, prefix):
+    """A path relative to the top of the repository, made relative to the directory `prefix`."""
+    if path.startswith(prefix):
+        return path[len(prefix):]
+    here, there = prefix.rstrip("/").split("/"), path.split("/")
+    n = 0
+    while n < len(here) and n < len(there) - 1 and here[n] == there[n]:
+        n += 1
+    return "../" * (len(here) - n) + "/".join(there[n:])
 
 
 def _skip(path):
-    return any(path == e.rstrip("/") or path.startswith(e) for e in EXCLUDE)
+    """EAOS's own state directory and the one rules file, by exact name, where it runs. The
+    runtime writes both itself; it watches the rules file by hash (file_hash)."""
+    return path == RULES_FILE or path == STATE_DIR or path.startswith(STATE_DIR + "/")
 
 
-def _sha(path, cwd):
+def _open_regular(full):
+    """Open a regular file for reading, or raise OSError. Never follows a link, never waits on
+    a pipe or a device."""
+    fd = os.open(full, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
-        with open(os.path.join(cwd, path), "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
-    except OSError:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def file_hash(path, cwd=None):
+    """A content hash of one path, to tell whether it changed between two moments.
+
+    -> sha256 hex of a regular file; "link:" + sha256 of the target string for a symbolic link
+    (the file behind it is never opened); None when nothing is there; UNHASHED when something is
+    there that cannot be read (a directory, a pipe, no permission). UNHASHED never counts as
+    "the same as before"."""
+    full = os.path.join(cwd or os.getcwd(), path)
+    try:
+        mode = os.lstat(full).st_mode
+        if stat.S_ISLNK(mode):
+            target = os.readlink(full).encode("utf-8", "surrogateescape")
+            return "link:" + hashlib.sha256(target).hexdigest()
+        h = hashlib.sha256()
+        with _open_regular(full) as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        return h.hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except (OSError, ValueError):
+        return UNHASHED
 
 
-def _dirty(cwd, base="HEAD"):
-    names = set()
-    for out in (git("diff", "--name-only", base, cwd=cwd),
-                git("ls-files", "--others", "--exclude-standard", cwd=cwd)):
-        names.update(p for p in (out or "").splitlines() if p and not _skip(p))
-    return sorted(names)
+def _same(was, key, full):
+    """True only when `key` was hashed at the start and hashes the same now."""
+    if key not in was:
+        return False
+    now = file_hash(full)
+    return now == was[key] and now != UNHASHED
+
+
+def _commit(rev, top):
+    return (git("rev-parse", "--verify", "--quiet", rev + "^{commit}", cwd=top) or "").strip() or None
+
+
+def _empty_tree(top):
+    return (git("hash-object", "-t", "tree", os.devnull, cwd=top) or "").strip() or None
+
+
+def _untracked(top):
+    out = git("ls-files", "--others", "--exclude-standard", "-z", cwd=top)
+    return None if out is None else [p for p in out.split("\0") if p]
 
 
 def baseline(cwd=None):
     """What the workspace looked like when the task began: the commit, and a content hash of
-    every file that was already modified or untracked, so their state is not taken for the
-    task's own work. -> {"head": sha or None, "dirty": {path: sha256 or None}}"""
+    every path that was already modified or untracked, so their state is not taken for the
+    task's own work.
+
+    -> {"head": sha or None, "dirty": {path: hash}, "outside": {path from the top: hash},
+        "git": bool, "error": None or what failed}
+    "head" is None outside a git repository ("git" False) and in a repository with no commit yet
+    ("git" True). "outside" is the same as "dirty" for paths that are not below the directory it
+    ran in. With "error" set the hashes are missing, and change() will take everything that
+    differs from the starting commit for the task's work: more to check, never less."""
     cwd = cwd or os.getcwd()
-    head = git("rev-parse", "HEAD", cwd=cwd)
-    if head is None:
-        return {"head": None, "dirty": {}}
-    return {"head": head.strip(), "dirty": {p: _sha(p, cwd) for p in _dirty(cwd)}}
+    out = {"head": None, "dirty": {}, "outside": {}, "git": False, "error": None}
+    where = _where(cwd)
+    if where is None:
+        return out
+    top, prefix = where
+    out["git"] = True
+    out["head"] = _commit("HEAD", top)
+    against = out["head"] or _empty_tree(top)
+    names = None if against is None else git("diff", "--name-only", "-z", "--no-renames", against, "--", cwd=top)
+    others = _untracked(top)
+    if names is None or others is None:
+        out["error"] = "git could not list what was already modified or untracked here"
+        return out
+    for t in sorted(set(p for p in names.split("\0") if p) | set(others)):
+        if not t.startswith(prefix):
+            out["outside"][t] = file_hash(os.path.join(top, t))
+        elif not _skip(t[len(prefix):]):
+            out["dirty"][t[len(prefix):]] = file_hash(os.path.join(top, t))
+    return out
+
+
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _unquote(s):
+    """A path git printed in double quotes with C escapes, as the path."""
+    body, out, i = s[1:max(s.rfind('"'), 1)], bytearray(), 0
+    while i < len(body):
+        c, nxt = body[i], body[i + 1:i + 2]
+        if c == "\\" and nxt in _ESCAPES:
+            out.append(_ESCAPES[nxt])
+            i += 2
+        elif c == "\\" and re.match(r"[0-3][0-7]{2}", body[i + 1:i + 4]):
+            out.append(int(body[i + 1:i + 4], 8))
+            i += 4
+        else:
+            out += c.encode("utf-8", "replace")
+            i += 1
+    return out.decode("utf-8", "replace")
+
+
+def _header_path(rest):
+    """The path on a `--- ` or `+++ ` line without its a/ or b/; None for /dev/null."""
+    if rest.startswith('"'):
+        rest = _unquote(rest)
+    elif rest.endswith("\t"):       # git puts a tab after a name that holds a space
+        rest = rest[:-1]
+    if rest == "/dev/null":
+        return None
+    return rest[2:] if rest[:2] in ("a/", "b/") else None
+
+
+_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _added_lines(patch):
+    """{path: [added line, ...]} from the output of the `git diff -U0` that change() runs.
+
+    Lines end at "\\n" and nowhere else. Inside a hunk the counts on its `@@` line decide what
+    each line is, so an added line that looks like a header is still an added line. A `+++`
+    line names a file only straight after the `---` line of a file header."""
+    added, cur, minus, old, new, bucket = {}, None, False, 0, 0, None
+    for ln in patch.split("\n"):
+        if old or new:
+            c = ln[:1]
+            if c == "+" and new:
+                new -= 1
+                bucket.append(ln[1:-1] if ln.endswith("\r") else ln[1:])
+                continue
+            if c == "-" and old:
+                old -= 1
+                continue
+            if c == "\\":
+                continue
+            if c in (" ", "") and old and new:
+                old, new = old - 1, new - 1
+                continue
+            old = new = 0           # not what the counts promised: the caller's cross-check sees it
+        if ln.startswith("diff --git "):
+            cur, minus = None, False
+        elif ln.startswith("--- "):
+            cur, minus = _header_path(ln[4:]), True
+        elif ln.startswith("+++ ") and minus:
+            cur, minus = _header_path(ln[4:]) or cur, False
+        elif ln.startswith("@@ ") and cur is not None and not minus:
+            m = _HUNK.match(ln)
+            if m:
+                old, new = (1 if g is None else int(g) for g in m.groups())
+                bucket = added.setdefault(cur, [])
+    return added
+
+
+def _new_file_lines(full):
+    """The lines of a file git does not track yet -> (lines or None, why it is not all known)."""
+    try:
+        mode = os.lstat(full).st_mode
+        if stat.S_ISLNK(mode):
+            return [os.readlink(full)], None
+        if stat.S_ISDIR(mode):
+            return None, "a directory git does not look into (a repository inside this one)"
+        with _open_regular(full) as f:
+            data = f.read(MAX_NEW_BYTES + 1)
+    except (OSError, ValueError):
+        return None, "could not be read"
+    if b"\0" in data[:8000]:
+        return None, "binary: there are no lines to read"
+    why = None
+    if len(data) > MAX_NEW_BYTES:
+        data, why = data[:MAX_NEW_BYTES], f"larger than {MAX_NEW_BYTES} bytes: only the start was read"
+    lines = data.decode("utf-8", "replace").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines], why
+
+
+_DIFF = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
 
 
 def change(base, cwd=None):
     """What changed since `base` (from baseline(); None means "against HEAD").
 
-    -> {"git": bool, "files": [paths], "added": {path: [lines]}, "lines": added + removed}
+    -> {"git": bool, "files": [paths], "added": {path: [lines]}, "lines": added + removed,
+        "error": None or str, "outside": [paths from the top], "unread": {path: why}}
+
+    "error": git could not say what changed (a command failed or timed out, the index is
+      corrupt, the starting commit is gone). "files" is then empty and means nothing: stop.
+    "outside": paths changed in this git repository that are not below the directory it ran
+      in. They are not in "files" and no rule saw them: reach unknown.
+    "unread": files in "files" whose added lines are missing or incomplete in "added" (binary,
+      too large, unreadable, a repository inside this one, or a diff that did not account for
+      every line git counted). A rule that reads added lines has not seen them.
+
     A file already dirty at the start counts only if its content changed since; its whole
     difference from the starting commit is then attributed to the task (the starting content was
-    not kept), which errs toward checking more.
+    not kept), which errs toward checking more. A renamed file is its old path, deleted, and its
+    new path, added. A baseline with no commit (taken outside git, or before the first commit)
+    is compared against the empty tree: everything present counts, less what it hashed.
     """
     cwd = cwd or os.getcwd()
-    if not is_git(cwd):
-        return {"git": False, "files": [], "added": {}, "lines": 0}
-    head = (base or {}).get("head") or "HEAD"
-    if git("cat-file", "-e", head + "^{commit}", cwd=cwd) is None:
-        head = "HEAD"
-    was = (base or {}).get("dirty") or {}
-    files = [p for p in _dirty(cwd, head) if not (p in was and was[p] == _sha(p, cwd))]
-    tracked = set((git("ls-files", cwd=cwd) or "").splitlines())
-    added, lines = {}, 0
-    in_tree = [p for p in files if p in tracked]
-    if in_tree:
-        cur = None
-        for ln in (git("diff", "-U0", head, "--", *in_tree, cwd=cwd, timeout=60) or "").splitlines():
-            if ln.startswith("+++ "):
-                cur = ln[6:] if ln.startswith("+++ b/") else None
-            elif ln.startswith("--- "):
-                continue
-            elif ln.startswith("+") and cur:
-                added.setdefault(cur, []).append(ln[1:])
-                lines += 1
-            elif ln.startswith("-"):
-                lines += 1
-    for p in files:
-        if p in tracked:
-            continue
-        try:
-            with open(os.path.join(cwd, p), encoding="utf-8") as f:
-                body = f.read(1_000_000).splitlines()
-        except (OSError, UnicodeDecodeError):
-            continue
-        added[p] = body
-        lines += len(body)
-    return {"git": True, "files": files, "added": added, "lines": lines}
+    out = {"git": False, "files": [], "added": {}, "lines": 0, "outside": [], "unread": {}, "error": None}
+    where = _where(cwd)
+    if where is None:
+        return out
+    top, prefix = where
+    out["git"] = True
+
+    def stop(why):
+        return dict(out, files=[], added={}, lines=0, outside=[], unread={}, error=why)
+
+    head = (base or {}).get("head")
+    if head:
+        if not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(head)) or _commit(str(head), top) is None:
+            return stop(f"the commit this task started from ({str(head)[:12]}) is not in this "
+                        f"repository, so what the task changed cannot be worked out")
+        against = str(head)
+    else:
+        against = (None if base else _commit("HEAD", top)) or _empty_tree(top)
+        if against is None:
+            return stop("git could not name a commit to compare against")
+
+    stat_out = git("diff", "--numstat", "-z", *_DIFF, against, "--", cwd=top, timeout=60)
+    if stat_out is None:
+        return stop("git diff failed or timed out, so what changed is not known")
+    counts = {}
+    for rec in stat_out.split("\0"):
+        if rec:
+            a, d, path = (rec.split("\t", 2) + ["", ""])[:3]
+            if not path or not all(x == "-" or x.isdigit() for x in (a, d)):
+                return stop("git diff --numstat printed something that could not be read")
+            counts[path] = None if "-" in (a, d) else (int(a), int(d))
+    others = _untracked(top)
+    if others is None:
+        return stop("git could not list untracked files, so new files are not known")
+    others = set(others)
+
+    # Also every path that was dirty at the start: one the task put back or removed no longer
+    # differs from the starting commit, and it is still something the task changed.
+    was, was_out = ((base or {}).get(k) or {} for k in ("dirty", "outside"))
+    mine = []                                   # (path from cwd, path from the top)
+    for t in sorted(set(counts) | others | {prefix + rel for rel in was} | set(was_out)):
+        full = os.path.join(top, t)
+        if not t.startswith(prefix):
+            if not _same(was_out, t, full):
+                out["outside"].append(t)
+        elif not _skip(t[len(prefix):]) and not _same(was, t[len(prefix):], full):
+            mine.append((t[len(prefix):], t))
+    out["files"] = [rel for rel, _ in mine]
+
+    patch = {}
+    if any(t in counts and t not in others for _, t in mine):
+        text = git("diff", "-U0", *_DIFF, "--src-prefix=a/", "--dst-prefix=b/",
+                   "--inter-hunk-context=0", "--submodule=short", against, "--", cwd=top, timeout=60)
+        if text is None:
+            return stop("git diff failed or timed out, so the added lines are not known")
+        patch = _added_lines(text)
+    for rel, t in mine:
+        if t in others:
+            body, why = _new_file_lines(os.path.join(top, t))
+            if counts.get(t):
+                out["lines"] += counts[t][1]    # it was tracked at the start: those lines went
+        elif t not in counts:
+            body, why = None, None              # put back to the starting commit, or removed
+        elif counts[t] is None:
+            body, why = None, "binary: git shows no lines for it"
+        else:
+            body, (a, d) = patch.get(t) or [], counts[t]
+            out["lines"] += d
+            why = None if len(body) == a else (f"its diff could not be read: {len(body)} of {a} "
+                                               f"added line(s) seen")
+        if why:
+            out["unread"][rel] = why
+        if body:
+            out["added"][rel] = body
+            out["lines"] += len(body)
+    return out
 
 
 def recent_commits(n=300, cwd=None):
-    """[[paths], ...] for the last n commits, newest first. Sweeping commits are left out."""
-    out = git("log", f"-n{n}", "--name-only", "--pretty=format:%x00", cwd=cwd, timeout=30)
+    """[[paths], ...] for the last n commits, newest first, or None when history cannot be read
+    (not a repository, no commit yet, git failed or timed out). None is not "no history": a
+    caller must say that coupling is unknown. Sweeping commits are left out.
+
+    A file renamed in one of these commits carries its history with it: paths in older commits
+    are given under the name the file has now."""
+    cwd = cwd or os.getcwd()
+    where = _where(cwd)
+    if where is None:
+        return None
+    top, prefix = where
+    out = git("log", f"-n{int(n)}", "--name-status", "-M", "-z", "--format=%x01", "--no-color",
+              "--no-show-signature", "--diff-merges=off", cwd=top, timeout=30)
+    if out is None:
+        return None
+    toks, i, raw, now = out.split("\0"), 0, [], {}
+    while i < len(toks):
+        t = toks[i].lstrip("\n")
+        i += 1
+        if t == "\x01":
+            raw.append([])
+        elif t and raw:
+            if t[0] in "RC" and i + 1 < len(toks):
+                old, new = toks[i], toks[i + 1]
+                i += 2
+                raw[-1].append(now.get(new, new))
+                if t[0] == "R":
+                    now[old] = now.get(new, new)
+            elif i < len(toks):
+                raw[-1].append(now.get(toks[i], toks[i]))
+                i += 1
+        elif t:
+            return None             # not the shape that was asked for
     commits = []
-    for block in (out or "").split("\x00"):
-        paths = [p for p in block.splitlines() if p and not _skip(p)]
+    for c in raw:
+        paths = [p for p in (_rel(t, prefix) for t in dict.fromkeys(c)) if not _skip(p)]
         if paths and len(paths) <= MAX_COMMIT_FILES:
             commits.append(paths)
     return commits
@@ -127,10 +434,12 @@ def coupled(files, commits):
 
     -> [(changed file, other file, commits together, commits touching the changed file)],
     strongest first. Only pairs seen together in at least MIN_RATIO of at least MIN_COMMITS.
+    `commits` is what recent_commits() returned; None (history unreadable) gives [] here, and
+    it is the caller, holding the None, that must report coupling as unknown.
     """
     out = []
     for f in files:
-        mine = [c for c in commits if f in c]
+        mine = [c for c in commits or [] if f in c]
         if len(mine) < MIN_COMMITS:
             continue
         seen = {}
@@ -145,63 +454,177 @@ def coupled(files, commits):
     return out
 
 
-def _stem(path):
-    base = os.path.basename(path)
-    stem = base.split(".")[0]
-    return os.path.basename(os.path.dirname(path)) if stem == "index" else stem
+# The same pattern text is given to `git grep -E` and to Python's re, so it uses only what both
+# read alike: a real tab and carriage return, no backslash classes, no POSIX classes.
+_Q, _NQ, _W, _NW, _SP = "['\"`]", "[^'\"`]", "[A-Za-z0-9_]", "[^A-Za-z0-9_]", "[ \t]"
+_DOTTED = "([A-Za-z0-9_.]*\\.)?"
+_PATTERNS = {
+    # the name as the last segment of a quoted path, with any extensions: './lib/name.js'
+    "quoted": _Q + "(" + _NQ + "*/)?%s(\\.[A-Za-z0-9]+)*([?#]" + _NQ + "*)?" + _Q,
+    # the same for a one-character name, which must follow a slash to mean anything
+    "quoted1": _Q + _NQ + "*/%s(\\.[A-Za-z0-9]+)*([?#]" + _NQ + "*)?" + _Q,
+    # a whole file name as the last segment of a quoted path: './config.json'
+    "path": _Q + "(" + _NQ + "*/)?%s([?#]" + _NQ + "*)?" + _Q,
+    # straight after from / import, dotted or not: `from lib.name import x`, `import name`
+    "direct": "(^|" + _NW + ")(from|import)" + _SP + "+" + _DOTTED + "%s(" + _NW + "|$)",
+    # Python: later in an import list: `from lib import util, name`
+    "pylist": "(^|" + _NW + ")import" + _SP + ".*[,(]" + _SP + "*" + _DOTTED + "%s(" + _NW + "|$)",
+    # Python: alone on a line of a parenthesised import list: `    name,`
+    "pyline": "^" + _SP + "*%s(" + _SP + "+as" + _SP + "+" + _W + "+)?" + _SP + "*,?" + _SP + "*(#.*)?\r?$",
+}
+_PY_ONLY = ("pylist", "pyline")     # these count only when the file that matches is Python
+_BATCH = 40                         # changed files per `git grep`
+
+
+def _ere(name):
+    return re.sub(r"([.\[()*+?{|^$\\])", r"\\\1", name)
+
+
+def _search_plan(f, cwd):
+    """How to look for the users of one changed path -> (name, [pattern kinds], known).
+
+    name is None when the path cannot be searched for at all. known is False when a search can
+    be made but cannot be trusted to find the users: a language whose imports do not name the
+    file, a script with no extension, or a path that cannot be read to tell."""
+    norm = os.path.normpath(f)
+    base = os.path.basename(norm)
+    root, ext = os.path.splitext(base)
+    ext = ext.lower()
+    if ext in CODE_EXT:
+        name = root[:-2] if ext in JS_EXT and root.endswith(".d") else root
+        if base in ("__init__.py", "mod.rs") or name == "index":
+            name = os.path.basename(os.path.dirname(norm))
+        kinds = ["quoted" if len(name) > 1 else "quoted1", "direct"]
+        kinds += list(_PY_ONLY) if ext in PY_EXT else []
+        known = ext in KNOWN_EXT
+    else:
+        name, kinds, known = base, ["path"], True
+        if not ext:                 # no extension: a script is code, and so is what cannot be read
+            try:
+                with _open_regular(os.path.join(cwd, norm)) as fh:
+                    known = fh.read(2) != b"#!"
+            except (OSError, ValueError):
+                known = False
+    if not name or name in (".", "..") or re.search("['\"`\\\\\x00-\x1f\x7f]", name):
+        return None, [], False
+    return name, kinds, known
 
 
 def users_of(files, cwd=None, timeout=10):
-    """Files that refer to a changed code file by name, found without a parser.
+    """Files that refer to a changed file by name, found without a parser.
 
-    Looks for the file's name as the last segment of a quoted path (JS/TS style imports) or
-    after `import` / `from` (Python style). -> ({changed file: [user paths]}, unknown) where
-    unknown is True when a lookup failed, timed out, or a name is too common to mean anything.
-    This is a name search: it misses dynamic and indirect use, and can match an unrelated file
-    of the same name.
+    -> ({changed file: [user paths]}, unknown)
+
+    A JS/TS or Python file is looked for by its name without extension (its directory for
+    index.*, __init__.py and mod.rs): as the last segment of a quoted path, in '', "" or ``, or
+    in a from / import statement. Any other file that is not code (json, css, an image) is
+    looked for by its whole name as the last segment of a quoted path. Untracked files are
+    searched too.
+
+    unknown is True when the answer cannot be trusted to hold every user: a changed file in a
+    language whose imports this search cannot express (anything in CODE_EXT outside KNOWN_EXT,
+    and a script with no extension), a name that cannot be searched for or is used in more than
+    MAX_USERS files, a failed lookup, or the time budget `timeout` (seconds, for the whole
+    call) running out. What was found is still returned. This is a name search: it misses
+    dynamic and indirect use, and can match an unrelated file of the same name.
     """
     cwd = cwd or os.getcwd()
-    users, unknown = {}, False
+    users, unknown, plans = {}, False, []
     for f in files:
-        if not f.endswith(CODE_EXT):
-            continue
-        stem = _stem(f)
-        if not re.match(r"^[A-Za-z0-9_.-]{2,}$", stem):
-            continue
-        s = re.escape(stem)
-        pattern = (rf"""['"]([^'"]*/)?{s}(\.[A-Za-z]+)?['"]"""
-                   rf"""|(from|import)[[:space:]]+([A-Za-z0-9_.]*\.)?{s}([^A-Za-z0-9_]|$)""")
-        try:
-            r = subprocess.run(["git", "grep", "-l", "-I", "-E", "-e", pattern],
-                               cwd=cwd, capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.SubprocessError):
+        name, kinds, known = _search_plan(f, cwd)
+        unknown = unknown or not known
+        if name is not None:
+            plans.append((f, os.path.normpath(f), name,
+                          [(k, re.compile(_PATTERNS[k] % _ere(name))) for k in kinds]))
+    if not plans:
+        return users, unknown
+    where = _where(cwd)
+    if where is None:
+        return users, True
+    top, prefix = where
+    deadline = time.monotonic() + timeout
+    for start in range(0, len(plans), _BATCH):
+        batch = plans[start:start + _BATCH]
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return users, True
+        by_kind = {}
+        for _, _, name, regs in batch:
+            for k, _ in regs:
+                by_kind.setdefault(k, []).append(_ere(name))
+        # one pattern for the whole batch: git grep is several times slower given several -e
+        joined = "|".join("(" + _PATTERNS[k] % ("(" + "|".join(dict.fromkeys(names)) + ")") + ")"
+                          for k, names in by_kind.items())
+        code, out = _run(["grep", "--untracked", "-I", "-z", "-E", "--no-color", "--no-line-number",
+                          "--no-column", "-e", joined], top, left)
+        if code not in (0, 1):
             unknown = True
             continue
-        if r.returncode not in (0, 1):
-            unknown = True
-            continue
-        hits = [p for p in r.stdout.splitlines() if p and p != f and not _skip(p)]
-        if len(hits) > MAX_USERS:
-            unknown = True
-            continue
-        if hits:
-            users[f] = hits
+        hits = {f: set() for f, _, _, _ in batch}
+        for rec in out.split("\n"):
+            path, sep, line = rec.partition("\0")
+            if not sep:
+                continue
+            path = _rel(path, prefix)
+            py = path.endswith(PY_EXT)
+            for f, norm, name, regs in batch:
+                if name in line and path != norm and path not in hits[f] and (
+                        len(line) > MAX_LINE
+                        or any((py or k not in _PY_ONLY) and rx.search(line) for k, rx in regs)):
+                    hits[f].add(path)
+        for f, found in hits.items():
+            found = sorted(p for p in found if not _skip(p))
+            if len(found) > MAX_USERS:
+                unknown = True
+            elif found:
+                users[f] = found
     return users, unknown
 
 
+class Text(dict):
+    """{path: text}, and whether that is everything: `partial` is True when some tracked text
+    was not read, and `skipped` names what was left out."""
+    partial = False
+    skipped = ()
+
+
 def tracked_text(cwd=None, limit=5000, max_bytes=400_000):
-    """{path: text} of tracked text files, for checking a new rule against the codebase."""
+    """{path: text} of tracked text files, for checking a new rule against the codebase.
+
+    The dict has two attributes. `partial` is True when the read was not complete: more than
+    `limit` files, a file over `max_bytes`, a file that could not be read, or git failing.
+    `skipped` lists what was left out. Nothing may be called clean on a partial read. Binary
+    files, symbolic links and files deleted from the work tree are not text of the codebase and
+    are left out without making it partial."""
     cwd = cwd or os.getcwd()
-    out = {}
-    for p in (git("ls-files", cwd=cwd) or "").splitlines()[:limit]:
-        if _skip(p):
-            continue
+    out = Text()
+    out.skipped = []
+    listed = git("ls-files", "-z", cwd=cwd)
+    if listed is None:
+        out.partial, out.skipped = True, ["(git could not list the tracked files)"]
+        return out
+    names = [p for p in listed.split("\0") if p and not _skip(p)]
+    if len(names) > limit:
+        out.partial = True
+        out.skipped.append(f"({len(names) - limit} file(s) beyond the first {limit})")
+    for p in names[:limit]:
+        full = os.path.join(cwd, p)
         try:
-            full = os.path.join(cwd, p)
-            if os.path.getsize(full) > max_bytes:
+            st = os.lstat(full)
+            if not stat.S_ISREG(st.st_mode):
                 continue
-            with open(full, encoding="utf-8") as f:
-                out[p] = f.read()
-        except (OSError, UnicodeDecodeError):
+            if st.st_size > max_bytes:
+                out.partial = True
+                out.skipped.append(p)
+                continue
+            with _open_regular(full) as f:
+                data = f.read()
+        except (FileNotFoundError, NotADirectoryError):
             continue
+        except (OSError, ValueError):
+            out.partial = True
+            out.skipped.append(p)
+            continue
+        if b"\0" not in data[:8000]:
+            out[p] = data.decode("utf-8", "replace")
     return out
