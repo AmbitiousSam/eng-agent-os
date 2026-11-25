@@ -43,6 +43,10 @@ discard them and grade from the spec and the code.
   hatches before and after. If the number moved mostly that way, the criterion is not `verified`: post
   the finding and grade it `failed` or `manual_confirmation_required` with what a human must decide.
 - Post what you found as `finding` or `risk` entries on the board; never edit product files.
+- Never move the work tree to see "before": no `git stash`, `checkout`, `reset`, `restore` or
+  `clean`. Other people's uncommitted work lives there. Read an old version with
+  `git show <commit>:<path>`; what the checks said before the task is in
+  `.eaos/<task>/checks-start.json`.
 - `$E verify <task> --require`: 0 is APPROVE, 3 is CONDITIONAL (say which criteria and
   why), 1 is REJECT with the failing criteria named.
 

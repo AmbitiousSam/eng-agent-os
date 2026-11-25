@@ -608,6 +608,26 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.assertEqual(len(self.places(out)), 15, out)
         self.assertIn("(+3 more place(s) cut by the cap of 15", out)
 
+    def test_code_that_uses_the_change_is_listed_before_writing_that_mentions_it(self):
+        # Seen on a real run: ten old plan documents that named a changed file took the list,
+        # and the pages that import it were cut by the cap.
+        for i in range(16):
+            self.write(f"docs/plan{i:02d}.md", "Then edit it:\n\n    import { plan } from '../src/plan'\n")
+        self.write("src/zz-page.ts", "import { plan } from './plan'\n")
+        self.commit("docs and a page")
+        self.start(paths="src/plan.ts")
+        self.write("src/plan.ts", "export const plan = 99\n" + "".join(f"export const p{i} = {i}\n" for i in range(160)))
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        shown = [p.split()[1] for p in self.places(out)]
+        self.assertEqual(len(shown), 15, out)
+        code = [p for p in shown if not p.endswith(".md")]
+        self.assertIn("src/zz-page.ts", code, out)
+        self.assertEqual(shown[:len(code)], code, out)                      # no document above code
+        self.assertEqual(shown[len(code):], [f"docs/plan{i:02d}.md" for i in range(15 - len(code))], out)
+        checker = self.state()["gate"]["checker"]                           # and none is dropped
+        self.assertEqual(len(checker["places"]) + checker["places_cut"], len(code) + 16)
+
     def test_when_the_cap_cuts_the_list_the_places_that_matter_most_stay_on_it(self):
         self.write("src/payments/charge.ts", "import { plan } from '../plan'\n")
         for i in range(6):

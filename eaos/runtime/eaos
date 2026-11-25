@@ -4346,6 +4346,15 @@ def _users_known(X, files):
 # How much a place on the checker's list weighs. When the cap cuts the list, the lightest go.
 W_RULES, W_CRITICAL, W_TIED, W_USES, W_UNSEEN = range(5)
 
+WRITING = (".md", ".markdown", ".txt", ".rst", ".adoc")
+
+
+def _is_writing(path):
+    """True for a file that is writing about the code, not code that runs: a document that
+    names a changed file is a user of it only in the sense that the text may be out of date."""
+    return str(path).lower().endswith(WRITING)
+
+
 def _place_list(cand, critical_paths=()):
     """The places a checker must account for, heaviest first -> every place, as {"path", "why"}.
     The caller shows the first GATE_PLACES_MAX and keeps the rest where the checker can read them.
@@ -4590,7 +4599,10 @@ def gate_run(args):
                                            f"and it did not change", 200)) for place in w["missing"]]
     cand += [(W_TIED, other, f"usually changes with {os.path.basename(f)} ({k} of {n} commits)")
              for f, other, k, n in pairs if other not in changed]
-    cand += sorted((W_USES, u, f"uses {os.path.basename(f)}") for f, us in users.items() for u in us if u not in changed)
+    # Code that uses the change before writing that mentions it: a plan or a note that names a
+    # changed file is found the same way as a file that imports it, and must not take the list.
+    cand += sorted(((W_USES, u, f"uses {os.path.basename(f)}") for f, us in users.items() for u in us
+                    if u not in changed), key=lambda c: (_is_writing(c[1]), c[1], c[2]))
     outside_shown = {}
     if outside:
         unknown.append(f"{len(outside)} path(s) changed outside this directory")
