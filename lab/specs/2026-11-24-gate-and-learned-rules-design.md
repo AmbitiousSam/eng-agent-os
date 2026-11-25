@@ -182,8 +182,10 @@ directory, every number (line and column, a count, a duration) and the amount of
 are taken out, empty lines are dropped, and what is left is stored as a short hash with a
 count. Two runs that fail the same way give the same multiset, wherever the failures now sit.
 
-A check has no starting result when it timed out, printed nothing, printed more than 5,000
-different lines, or changed files while it ran. Files a check wrote at the start count as
+A check has no starting result when it timed out, did not run to its end (it could not be
+executed, was not found, or a signal ended it), printed nothing, printed more than 5,000
+different lines, or changed files while it ran. A check that cannot run is not a check that
+fails as before: `finish` blocks on it, as it always did. Files a check wrote at the start count as
 already there, not as the task's change.
 
 This is kept beside the task in `.eaos/T-nnn/checks-start.json`, not in its state. The result
@@ -279,7 +281,7 @@ new verb.
 | At the start call the check | At `finish`, when it fails |
 |---|---|
 | passed | Not ready, in the one line there always was. |
-| failed, and what it printed was kept | The new lines are those there are more of now than at the start. None: one line says the check is still failing as before the task with no new failure lines, it does not stop the finish, and it counts as the executed check a task that changed files needs. Some: not ready, and only the new lines are printed, as the tool printed them, at most 15 and then a count, with the path of the full log. A different exit code is a new failure even with no new line. |
+| failed, and what it printed was kept | The new lines are those there are more of now than at the start. None: one line says the check is still failing as before the task with no new failure lines, it does not stop the finish, and it counts as the executed check a task that changed files needs. Some: not ready, and only the new lines are printed, as the tool printed them, at most 15 and then a count, with the path of the full log. An exit code that says the check did not run to its end (126 or more, or ended by a signal) is a new failure whatever it printed. Another exit code than at the start, with no new line, is said in that one line and does not block: some tools exit with the number of failures. |
 | has no starting result: it was not run then (it did not apply to the planned paths, or it was added since), or see Part 2 | Not ready, and the line says there is no starting result to compare with, and why. |
 
 A check that failed at the start and passes now is a pass. The closing line of `finish` and the

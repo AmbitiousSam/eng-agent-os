@@ -3930,6 +3930,11 @@ START_CACHE = "checks-start"    # in .eaos/: one file per (command, commit, file
 START_CACHE_KEEP = 40
 NEW_LINES_SHOWN = 15            # new failure lines of one check that finish prints; the rest are counted
 
+def _cut_short(code):
+    """An exit code that says the command did not run to its end: it could not be executed or
+    was not found (126, 127), or a signal ended it (above 128; negative for the shell itself)."""
+    return isinstance(code, int) and (code < 0 or code >= 126)
+
 def _check_roots():
     """The directory a check runs in, as its output may spell it."""
     return [os.getcwd(), os.path.realpath(os.getcwd())]
@@ -4002,6 +4007,9 @@ def _run_start_check(R, cmd):
         return {"exit": None, "none": "it could not be run at the start call"}, False
     if r.returncode == 0:
         return {"exit": 0}, True
+    if _cut_short(r.returncode):    # what it would have said of the code is not known: nothing to compare with
+        return {"exit": r.returncode, "none": f"it did not run to its end at the start call "
+                                              f"(exit code {r.returncode})"}, False
     out = (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr else "")
     lines = R.failure_lines(out, _check_roots())
     if lines is None:
@@ -4080,12 +4088,17 @@ def _check_output(rec):
     at = text.find("\n\n", len(head)) if text.startswith(head) else -1
     return text[at + 2:] if at >= 0 else None
 
-def _failed_check(task_id, R, c, was, said):
+def _failed_check(task_id, R, c, was, said, current):
     """What finish says of a check that failed just now, held against what it said when the task
-    began (`was`, from the start call). -> None when it fails exactly as it did then: its record
-    is marked `as_before`, and it does not stop the finish. Otherwise the lines to print: only
-    the failure lines that are new; or, when it passed at the start or there is nothing to
-    compare with, the one line finish always printed (`said`: what `eaos check` answered)."""
+    began (`was`, from the start call). -> None when it fails as it did then, with no new
+    failure line: its record, made against the code as it is (`current`), is marked `as_before`,
+    and it does not stop the finish. Otherwise the lines to print: only the failure lines that
+    are new; or, when it passed at the start or there is nothing to compare with, the one line
+    finish always printed (`said`: what `eaos check` answered).
+
+    An exit code that says the check did not run to its end is a new failure whatever it
+    printed. Another exit code than at the start, with no new line, is not: some tools exit with
+    the number of failures, and a task that fixes one must not be stopped for it."""
     asis = [f"check {c['name']} failed: {said}"]
     if isinstance(was, dict) and was.get("exit") == 0:
         return asis             # it passed when the task began: the task broke it
@@ -4101,13 +4114,15 @@ def _failed_check(task_id, R, c, was, said):
     with task_lock(task_id):
         state = load_state(task_id)
         rec = next((r for r in reversed(state.get("checks", [])) if r.get("cmd") == c["cmd"]), None)
-        out = _check_output(rec) if rec and rec.get("stable") and rec.get("exit") not in (0, None) else None
+        out = (_check_output(rec) if rec and rec.get("stable") and rec.get("snapshot_after") == current
+               and rec.get("exit") not in (0, None) else None)
         if out is None:
-            return asis         # it changed files, or what it printed is not there to read
+            return asis         # it changed files, or what it printed just now is not there to read
         total, shown = R.new_failures(was["lines"], out, _check_roots())
-        if rec["exit"] != was.get("exit"):
+        if rec["exit"] != was.get("exit") and _cut_short(rec["exit"]):
             total += 1
-            shown.insert(0, (f"exit code {rec['exit']} (it was {was.get('exit')} at the start call)", 1, 0))
+            shown.insert(0, (f"exit code {rec['exit']}: it did not run to its end (it was {was.get('exit')} "
+                             f"at the start call)", 1, 0))
         if not total:
             rec["as_before"] = True
             save_state(task_id, state)
@@ -4508,7 +4523,7 @@ def gate_run(args):
             for r in applied["require"]]
     me = [sys.executable, os.path.abspath(__file__)]
     current = compute_snapshot(cfg)
-    failed, same = [], []       # same: checks that fail exactly as they did when the task began
+    failed, same, codes = [], [], {}    # same: checks that fail as they did when the task began
     start = _read_start_checks(args.id)
     for c in to_run:
         here = [rec for rec in state.get("checks", []) if rec.get("cmd") == c["cmd"] and rec.get("stable")
@@ -4517,19 +4532,25 @@ def gate_run(args):
             continue    # this exact command already passed against this exact code
         if any(rec.get("as_before") for rec in here):
             same.append(c["name"])      # and this one already failed as before against it
+            codes[c["name"]] = next(rec.get("exit") for rec in here if rec.get("as_before"))
             continue
         cat = c["category"] if c["category"] in CHECK_CATEGORIES else "other"
         r = subprocess.run(me + ["check", args.id, "--category", cat, "--timeout", str(GATE_CHECK_TIMEOUT),
                                  "--cmd", c["cmd"]], capture_output=True, text=True)
         if r.returncode != 0:
             said = _failed_check(args.id, R, c, start.get(c["cmd"]),
-                                 (r.stdout.strip().splitlines() or ["no output"])[-1])
+                                 (r.stdout.strip().splitlines() or ["no output"])[-1], current)
             if said is None:
                 same.append(c["name"])
+                codes[c["name"]] = next((rec.get("exit") for rec in reversed(load_state(args.id).get("checks", []))
+                                         if rec.get("cmd") == c["cmd"]), None)
             else:
                 failed += said
-    if same:
-        notes.append(f"check {', '.join(same)}: still failing as before the task, no new failure lines")
+    if same:    # one line for all of them; another exit code than at the start is said, and does not block
+        was = {c["name"]: (start.get(c["cmd"]) or {}).get("exit") for c in to_run}
+        notes.append(_one_line("check " + ", ".join(
+            n + (f" (exit code {codes[n]}, it was {was[n]} at the start call)" if codes.get(n) != was.get(n) else "")
+            for n in same) + ": still failing as before the task, no new failure lines", 400))
     problems = failed + [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. "
                          f"Why: {v['rule'].get('why') or '-'}" for v in applied["violations"]]
     if problems:

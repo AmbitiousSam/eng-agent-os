@@ -1595,15 +1595,37 @@ exit 1
         self.assertEqual(os.listdir(os.path.join(self.cwd, ".eaos", "checks-start"))
                          if os.path.isdir(os.path.join(self.cwd, ".eaos", "checks-start")) else [], [])   # not cached
 
-    def test_a_different_exit_code_is_a_new_failure_even_with_no_new_line(self):
+    def test_another_exit_code_with_no_new_line_is_said_and_does_not_block(self):
+        # some tools exit with the number of failures: a task that fixes one must not be stopped for it
         self.set_rules(checks=[{"name": "tool", "category": "lint",
-                                "cmd": "echo broken; grep -q crash src/lonely.ts && exit 2; exit 1"}])
+                                "cmd": "echo broken; grep -q fixed src/lonely.ts && exit 4; exit 5"}])
+        self.start()
+        self.write("src/lonely.ts", "// fixed one\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(out.splitlines()[0], "check tool (exit code 4, it was 5 at the start call): still failing "
+                                              "as before the task, no new failure lines")
+
+    def test_a_check_that_does_not_run_to_its_end_is_a_new_failure_even_with_no_new_line(self):
+        self.set_rules(checks=[{"name": "tool", "category": "lint",
+                                "cmd": "echo broken; grep -q crash src/lonely.ts && exit 137; exit 1"}])
         self.start()
         self.write("src/lonely.ts", "// crash\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
         self.assertIn("check tool failed with 1 new failure line(s) since the start call", out)
-        self.assertIn("  exit code 2 (it was 1 at the start call)", out.splitlines())
+        self.assertIn("  exit code 137: it did not run to its end (it was 1 at the start call)", out.splitlines())
+
+    def test_a_check_that_cannot_run_at_the_start_has_no_starting_result(self):
+        self.set_rules(checks=[{"name": "gone", "category": "lint", "cmd": "no-such-linter-here --all"}])
+        out = self.start()
+        why = "it did not run to its end at the start call (exit code 127)"
+        self.assertEqual(out.splitlines()[-2], f"no starting result to compare with for gone ({why}): "
+                                               f"finish will block while it fails")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)      # a check that never ran is not an executed check
+        self.assertIn(f"check gone failed, and there is no starting result to compare with ({why}): CHECK FAILED", out)
 
     def test_a_second_task_from_the_same_tree_does_not_run_the_check_again(self):
         self.assertIn(self.ALREADY, self.new_task("one"))
