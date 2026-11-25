@@ -640,8 +640,9 @@ def critical_hits(paths, critical):
 
 
 def checks_for(data, changed):
-    """The repository's own verify commands that apply to these changed paths. An entry with no
-    command to run comes back as a check that fails, named for what is wrong with it."""
+    """The repository's own verify commands that apply to these changed paths; every one of them
+    when `changed` is None. An entry with no command to run comes back as a check that fails,
+    named for what is wrong with it."""
     out = []
     checks = (data or {}).get("checks")
     for i, c in enumerate(checks if isinstance(checks, list) else []):
@@ -649,10 +650,69 @@ def checks_for(data, changed):
         if cmd is None:
             out.append({"name": _short(f"checks[{i}] (not understood: {', '.join(probs)})", 120),
                         "category": "other", "cmd": "false"})
-        elif not when or any(path_match(p, w) for p in changed for w in when):
+        elif changed is None or not when or any(path_match(p, w) for p in changed for w in when):
             out.append({"name": str(c.get("name") or c.get("category") or "check"),
                         "category": str(c.get("category") or "other"), "cmd": cmd})
     return out
+
+
+# ---- what a failing check printed, made comparable between two runs
+
+MAX_FAILURE_LINES = 5000  # a failing check that prints more different lines than this is not compared
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
+_NUMBERS = re.compile(r"\d+(?:[.,:]\d+)*")
+
+
+def _failure_rows(text, roots):
+    """[(key, the line as printed)] for every line of a check's output that says something.
+
+    The key is a short hash of the line with everything taken out that differs between two runs
+    of the same failure: colour codes, the directory it ran in (`roots`: absolute paths), every
+    number (line and column, a count, a duration: digits, and the `.`, `,` or `:` between
+    them) and the amount of white space. A line with nothing left is not a line."""
+    roots = sorted({r.rstrip("/") for r in roots or () if isinstance(r, str) and r.strip("/")},
+                   key=len, reverse=True)
+    rows = []
+    for raw in _ANSI.sub("", text or "").splitlines():
+        plain = raw
+        for r in roots:
+            plain = plain.replace(r + "/", "").replace(r, "")
+        plain = " ".join(_NUMBERS.sub("", plain).split())
+        if plain:
+            rows.append((hashlib.sha256(plain.encode("utf-8", "surrogatepass")).hexdigest()[:16],
+                         " ".join(raw.split())))
+    return rows
+
+
+def failure_lines(text, roots=()):
+    """{key: how many times} for the output of a failing check, or None when it holds more
+    different lines than MAX_FAILURE_LINES and so is not kept."""
+    count = {}
+    for key, _ in _failure_rows(text, roots):
+        count[key] = count.get(key, 0) + 1
+        if len(count) > MAX_FAILURE_LINES:
+            return None
+    return count
+
+
+def new_failures(before, text, roots=()):
+    """What a failing check prints now that it did not print before.
+
+    before: failure_lines() of the earlier run. -> (how many lines are new, [(the line as
+    printed, how many like it now, how many before)]) in the order printed. A line is new when
+    there are more like it now than before; which of several alike is the new one cannot be
+    known, so the last ones are shown. A failure that moved, with the same text, is not seen."""
+    rows = _failure_rows(text, roots)
+    now = {}
+    for key, _ in rows:
+        now[key] = now.get(key, 0) + 1
+    more = {k: n - before.get(k, 0) for k, n in now.items() if n > before.get(k, 0)}
+    left, shown = dict(now), []
+    for key, line in rows:
+        left[key] -= 1
+        if key in more and left[key] < more[key]:
+            shown.append((line, now[key], before.get(key, 0)))
+    return sum(more.values()), shown
 
 
 def _shown(r):

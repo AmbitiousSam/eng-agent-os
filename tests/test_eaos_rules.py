@@ -977,5 +977,64 @@ class TestBackfillAndDraft(unittest.TestCase):
         self.assertEqual((data["checks"], data["critical"]), ([], []))
 
 
+class TestFailureLines(unittest.TestCase):
+    """What a failing check printed, made comparable between the start of a task and its end:
+    line numbers, counts, durations, colours and the directory it ran in do not matter."""
+
+    ROOT = "/Users/me/work/repo"
+
+    def lines(self, text):
+        return R.failure_lines(text, [self.ROOT])
+
+    def test_line_numbers_counts_durations_colours_and_the_working_directory_do_not_matter(self):
+        a = ("/Users/me/work/repo/src/a.ts\n  12:5  error  Unexpected var  no-var\n\n"
+             "\x1b[31m\u2716 86 problems\x1b[0m (86 errors, 0 warnings)\nDone in 1.52s\n")
+        b = ("src/a.ts\r\n   7:15   error   Unexpected var   no-var\n"
+             "\u2716 70 problems (70 errors, 0 warnings)\n\n\nDone in 12s\n")
+        self.assertEqual(self.lines(a), self.lines(b))
+        self.assertEqual(sum(self.lines(a).values()), 4)        # empty lines are not lines
+
+    def test_it_is_a_multiset_so_one_more_of_the_same_line_is_seen(self):
+        one, two = "  3:1  error  Unexpected var\n", "  3:1  error  Unexpected var\n  9:1  error  Unexpected var\n"
+        self.assertEqual(list(self.lines(one).values()), [1])
+        self.assertEqual(list(self.lines(two).values()), [2])
+        self.assertEqual(R.new_failures(self.lines(one), two, [self.ROOT]), (1, [("9:1 error Unexpected var", 2, 1)]))
+
+    def test_a_different_message_or_a_different_file_is_a_different_line(self):
+        base = self.lines("src/a.ts\n  3:1  error  Unexpected var\n")
+        self.assertNotEqual(base, self.lines("src/b.ts\n  3:1  error  Unexpected var\n"))
+        self.assertNotEqual(base, self.lines("src/a.ts\n  3:1  error  Unexpected let\n"))
+
+    def test_new_failures_are_the_lines_there_are_more_of_now_as_printed_and_in_order(self):
+        before = self.lines("src/a.ts\n  3:1  error  Unexpected var\n\u2716 1 problem\n")
+        now = ("src/a.ts\n  4:1  error  Unexpected var\n\x1b[1msrc/b.ts\x1b[0m\n  8:2  error  Unexpected var\n"
+               "  9:2  error  No debugger\n\u2716 3 problem\n")
+        total, shown = R.new_failures(before, now, [self.ROOT])
+        self.assertEqual(total, 3)
+        self.assertEqual(shown, [("src/b.ts", 1, 0), ("8:2 error Unexpected var", 2, 1), ("9:2 error No debugger", 1, 0)])
+
+    def test_the_same_output_or_less_of_it_has_no_new_failure(self):
+        text = "src/a.ts\n  3:1  error  Unexpected var\n  5:1  error  Unexpected var\n"
+        self.assertEqual(R.new_failures(self.lines(text), text, [self.ROOT]), (0, []))
+        self.assertEqual(R.new_failures(self.lines(text), "src/a.ts\n  1:1  error  Unexpected var\n", [self.ROOT]), (0, []))
+
+    def test_more_different_lines_than_the_cap_cannot_be_compared(self):
+        def text(n):
+            return "".join("".join(chr(97 + (i // 26 ** k) % 26) for k in range(3)) + "\n" for i in range(n))
+        self.assertEqual(len(self.lines(text(R.MAX_FAILURE_LINES))), R.MAX_FAILURE_LINES)
+        self.assertIsNone(self.lines(text(R.MAX_FAILURE_LINES + 1)))
+
+    def test_a_longer_root_is_removed_before_a_shorter_one(self):
+        got = R.failure_lines("/private/tmp/x/repo/src/a.ts: bad\n", ["/tmp/x/repo", "/private/tmp/x/repo"])
+        self.assertEqual(got, R.failure_lines("src/a.ts: bad\n", []))
+
+
+class TestChecksForEveryPath(unittest.TestCase):
+    def test_no_paths_given_means_every_check(self):
+        data = {"checks": [{"name": "l", "cmd": "l", "when": ["platform/**"]}, {"name": "t", "cmd": "t"}]}
+        self.assertEqual([c["cmd"] for c in R.checks_for(data, None)], ["l", "t"])
+        self.assertEqual([c["cmd"] for c in R.checks_for(data, [])], ["t"])
+
+
 if __name__ == "__main__":
     unittest.main()
