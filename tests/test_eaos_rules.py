@@ -798,6 +798,65 @@ class TestLearn(unittest.TestCase):
         self.assertEqual(json.dumps([self.repo, self.user]), was)      # nothing written, nothing counted
         self.assertEqual([r["id"] for r in R.flagged(R.active_rules(self.repo, self.user))], [])
 
+    def test_lessened_names_every_rule_a_change_removed_or_made_apply_to_less(self):
+        import copy
+        doc = R.empty()
+        doc["rules"] = [rule("together", "R-001", scope=["src/plan.ts", "src/tier.ts"], **{"with": ["b.ts", "c.ts"]}),
+                        rule("forbid", "R-002", pattern="debugger"), rule("check", "R-003", text="judge it"),
+                        rule("require", "R-004", cmd="make lint"), rule("note", "R-005", text="fyi")]
+
+        def after(change):
+            new = copy.deepcopy(doc)
+            change(new["rules"])
+            return {rid: what for rid, what in R.lessened(doc, new)}
+
+        self.assertEqual(R.lessened(doc, copy.deepcopy(doc)), [])
+        gone = after(lambda rs: rs.pop(0))
+        self.assertEqual(list(gone), ["R-001"])
+        self.assertRegex(gone["R-001"], r"^removed \(it was together on src/plan.ts, src/tier.ts: with b.ts, c.ts\)$")
+        self.assertIn("scope", after(lambda rs: rs[0]["scope"].pop())["R-001"])
+        self.assertIn("with", after(lambda rs: rs[0]["with"].pop())["R-001"])
+        self.assertIn("pattern", after(lambda rs: rs[1].update(pattern="debuggerx"))["R-002"])
+        self.assertIn("form", after(lambda rs: rs[1].update(form="note", text="t"))["R-002"])
+        self.assertIn("text", after(lambda rs: rs[2].update(text="judge less"))["R-003"])
+        self.assertIn("cmd", after(lambda rs: rs[3].update(cmd="true"))["R-004"])
+        self.assertEqual(sorted(after(lambda rs: rs.clear())), ["R-001", "R-002", "R-003", "R-004", "R-005"])
+        # what takes nothing away: more places, a waiver, a keep, a new rule, another note
+        for change in (lambda rs: rs[0]["scope"].append("src/more.ts"), lambda rs: rs[0]["with"].append("d.ts"),
+                       lambda rs: rs[0].update(waived=[{"reason": "x"}], kept=True),
+                       lambda rs: rs.append(rule("note", "R-006", text="new")),
+                       lambda rs: rs[4].update(text="fyi, reworded")):
+            self.assertEqual(after(change), {})
+        for odd in (None, [], {"rules": "x"}, {"rules": [7, None]}):
+            self.assertEqual(R.lessened(odd, doc), [])
+            self.assertEqual(len(R.lessened(doc, odd)), 5)
+        for what in after(lambda rs: rs.clear()).values():
+            self.assertTrue(len(what) <= 240 and "\n" not in what)
+
+    def test_a_rule_hash_follows_what_the_rule_asks_and_not_its_bookkeeping(self):
+        r = rule("forbid", "G-001", pattern="debugger", waived=[])
+        h = R.rule_hash(r)
+        self.assertRegex(h, r"^[0-9a-f]{16}$")
+        self.assertEqual(R.rule_hash(dict(reversed(list(r.items())))), h)        # key order is not content
+        self.assertEqual(R.rule_hash(dict(r, waived=[{"reason": "x"}], kept=True)), h)
+        for other in (dict(r, pattern="debuggerx"), dict(r, scope=["src/other.ts"]), dict(r, form="note"),
+                      dict(r, why="another reason"), dict(r, id="G-002"), {k: v for k, v in r.items() if k != "scope"}):
+            self.assertNotEqual(R.rule_hash(other), h, other)
+        for odd in (None, 7, "x", [1], {"scope": {1, 2}}):
+            self.assertRegex(R.rule_hash(odd), r"^[0-9a-f]{16}$")
+
+    def test_removing_or_weakening_through_learn_is_seen_and_the_other_ops_are_not(self):
+        import copy
+        self.learn(form="together", scope=["src/plan.ts"], **{"with": ["b.ts"]}, why="w")
+        self.learn(form="forbid", scope=["*.ts"], pattern="x", why="w")              # G-001
+        for entry, ids in ((dict(op="widen", id="R-001", **{"with": ["c.ts"]}), []), (dict(op="keep", id="R-001"), []),
+                           (dict(form="note", scope=["a/b.ts"], text="t", why="w"), []),
+                           (dict(op="remove", id="G-001"), ["G-001"]), (dict(op="remove", id="R-001"), ["R-001"])):
+            was = copy.deepcopy((self.repo, self.user))
+            self.learn(**entry)
+            self.assertEqual([rid for old, new in zip(was, (self.repo, self.user)) for rid, _ in R.lessened(old, new)],
+                             ids, entry)
+
 
 class TestBackfillAndDraft(unittest.TestCase):
     ONE_LINE = "setTimeout(f,1);" * 25000     # 400 KB, no line break: about five seconds to scan to its end

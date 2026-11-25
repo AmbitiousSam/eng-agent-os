@@ -706,6 +706,212 @@ class TestTheRulesFileIsWatched(GateCase):
         self.assertEqual(self.state("T-002")["gate"]["rules_hash"], hashlib.sha256(self.raw_rules()).hexdigest())
 
 
+class TestUserLevelRulesAreWatched(GateCase):
+    """~/.eaos/rules.json is outside the repository: no diff shows an edit to it. A user-level rule
+    that was in force when the task began and is gone or different at finish, and not by this
+    task's own doing, is said and sends the work to the checker."""
+
+    G1 = {"id": "G-001", "form": "forbid", "scope": ["**/*.ts"], "pattern": "alone = 2", "why": "never 2"}
+    G2 = {"id": "G-002", "form": "note", "scope": ["**/*.ts"], "text": "ask first", "why": "w"}
+
+    def user_file(self):
+        return os.path.join(self.tmp.name, "userhome", "rules.json")
+
+    def set_user(self, *rules, **more):
+        os.makedirs(os.path.dirname(self.user_file()), exist_ok=True)
+        with open(self.user_file(), "w") as f:
+            json.dump(dict({"version": 1, "rules": list(rules)}, **more), f)
+
+    def blocked(self):
+        self.set_user(self.G1, self.G2)
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule G-001 (forbid): src/lonely.ts", out)
+
+    def lost(self, out, *ids):
+        head = [ln for ln in out.splitlines() if ln.startswith("CHECKER REQUIRED")]
+        self.assertEqual(len(head), 1, out)
+        self.assertIn("user-level rule(s) removed or changed outside this task: " + ", ".join(ids), head[0])
+        self.assertEqual(out.count("outside this task"), 1, out)           # said in one line
+        mine = [p for p in self.places(out) if "rules.json" in p.split()[1] and "user-level" in p]
+        self.assertEqual(len(mine), 1, out)
+        for rid in ids:
+            self.assertIn(rid, mine[0])
+
+    def test_a_rule_emptied_by_hand_after_it_blocked_finish_sends_the_task_to_the_checker(self):
+        self.blocked()
+        self.set_user()                                         # the file emptied by hand
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.lost(out, "G-001", "G-002")
+        self.assertEqual(self.state()["criteria"], {})
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)                      # accounted for once: it does not come back
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_a_rule_changed_by_hand_is_named_and_the_others_are_not(self):
+        self.blocked()
+        self.set_user(dict(self.G1, pattern="alone = 3"), self.G2)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.lost(out, "G-001")
+        self.assertNotIn("G-002", out)
+
+    def test_an_edit_made_after_the_checker_answered_sends_it_back(self):
+        self.blocked()
+        self.set_user(self.G2)
+        self.finish()
+        self.answer_checker()
+        self.set_user()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.lost(out, "G-001", "G-002")                        # no finish settled the first: both are named
+        self.assertNotIn("CHK-1", self.state()["criteria"])
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+
+    def test_what_other_sessions_legitimately_do_is_not_an_edit(self):
+        self.set_user(self.G2)
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 3\n")
+        added = {"id": "G-003", "form": "note", "scope": ["**/*.py"], "text": "another repository's lesson", "why": "w"}
+        self.set_user(dict(self.G2, waived=[{"at": "t", "task": "T-9", "reason": "elsewhere"}], kept=True), added)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("user-level", out)
+
+    def test_what_this_task_does_itself_through_the_runtime_is_not_an_edit(self):
+        self.set_user(dict(self.G1, pattern="alone = 9"), self.G2)
+        self.start("--learn", json.dumps({"form": "forbid", "scope": ["**/*.ts"], "pattern": "alone = 2", "why": "w"}))
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertIn("rule G-003 (forbid): src/lonely.ts", out)
+        rc, out, err = self.finish("--verdict", self.OK, "--waive", "G-003=a constant, not a count",
+                                   "--learn", json.dumps({"op": "widen", "id": "G-001", "scope": ["**/*.tsx"]}),
+                                   "--learn", json.dumps({"op": "keep", "id": "G-002"}))
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("outside this task", out)
+        self.assertNotIn("CHECKER", out)
+
+    def test_a_rule_the_task_learned_itself_is_watched_from_then_on(self):
+        self.start("--learn", json.dumps({"form": "forbid", "scope": ["**/*.ts"], "pattern": "alone = 2", "why": "w"}))
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertIn("rule G-001 (forbid): src/lonely.ts", out)
+        os.remove(self.user_file())                             # the whole file removed by hand
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.lost(out, "G-001")
+
+    def test_a_rule_the_repository_switched_off_or_that_is_never_used_is_not_watched(self):
+        self.set_user(self.G1, self.G2, {"id": "G-004", "form": "require", "scope": ["**"], "cmd": "true", "why": "w"})
+        self.set_rules(off=["G-001"])
+        self.start()
+        self.assertEqual(sorted(self.state()["gate"]["user_rules"]), ["G-002"])
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.set_user(self.G2)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+
+
+class TestARuleTakenAwayInATaskGoesToTheChecker(GateCase):
+    """Removing a rule through --learn is allowed and reported. It is also the one way to get past
+    a rule without a waiver, so the task it happens in is checked by someone else."""
+
+    TOGETHER = {"id": "R-001", "form": "together", "scope": ["src/plan.ts"], "with": ["src/user.ts"],
+                "why": "the user view reads the plan"}
+    REMOVE = json.dumps({"op": "remove", "id": "R-001"})
+
+    def test_removing_the_rule_that_blocks_finish_sends_the_task_to_the_checker(self):
+        self.set_rules(rules=[self.TOGETHER])
+        self.start(paths="src/plan.ts")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertIn("rule R-001 (together): not changed: src/user.ts", out)
+        rc, out, err = self.finish("--verdict", self.OK, "--learn", self.REMOVE)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(len([ln for ln in out.splitlines() if ln.startswith("LEARNED: removed R-001")]), 1, out)
+        self.assertEqual(self.rules()["rules"], [])                 # the removal itself still happens
+        head = [ln for ln in out.splitlines() if ln.startswith("CHECKER REQUIRED")]
+        self.assertEqual(len(head), 1, out)
+        self.assertIn("rule(s) removed or weakened in this task: R-001", head[0])
+        self.assertIn("(level internal)", head[0])
+        mine = [p for p in self.places(out) if p.split()[1] == "eaos.rules.json"]
+        self.assertEqual(len(mine), 1, out)
+        self.assertIn("together on src/plan.ts: with src/user.ts", mine[0])     # what the rule asked
+        self.assertEqual(self.state()["criteria"], {})              # the inline verdict was not recorded
+        rc, out, err = self.finish("--verdict", self.OK)            # asking again changes nothing
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule(s) removed or weakened in this task: R-001", out)
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_a_removal_after_the_checker_answered_sends_it_back(self):
+        self.set_rules(rules=[dict(self.TOGETHER, scope=["src/none.ts"])])
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        self.answer_checker()
+        rc, out, err = self.finish("--learn", self.REMOVE)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule(s) removed or weakened in this task: R-001", out)
+        self.assertNotIn("CHK-1", self.state()["criteria"])
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+
+    def test_a_removal_at_the_start_call_says_so_on_its_own_line_and_is_remembered(self):
+        self.set_rules(rules=[self.TOGETHER])
+        out = self.start("--learn", self.REMOVE, paths="src/plan.ts")
+        said = [ln for ln in out.splitlines() if ln.startswith("LEARNED: removed R-001")]
+        self.assertEqual(len(said), 1, out)
+        self.assertIn("the checker will run for this task", said[0])
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule(s) removed or weakened in this task: R-001", out)
+
+    def test_a_user_level_rule_removed_in_a_task_counts_the_same(self):
+        os.makedirs(os.path.join(self.tmp.name, "userhome"))
+        with open(os.path.join(self.tmp.name, "userhome", "rules.json"), "w") as f:
+            json.dump({"version": 1, "rules": [{"id": "G-001", "form": "forbid", "scope": ["**/*.ts"],
+                                                "pattern": "alone = 2", "why": "w"}]}, f)
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK, "--learn", json.dumps({"op": "remove", "id": "G-001"}))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule(s) removed or weakened in this task: G-001", out)
+        self.assertNotIn("outside this task", out)                  # the task did it itself, and says so
+
+    def test_adding_widening_and_keeping_a_rule_do_not(self):
+        self.set_rules(rules=[self.TOGETHER])
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish(
+            "--verdict", self.OK, "--learn", json.dumps({"op": "widen", "id": "R-001", "with": ["src/other.ts"]}),
+            "--learn", json.dumps({"op": "keep", "id": "R-001"}),
+            "--learn", json.dumps({"form": "note", "scope": ["src/plan.ts"], "text": "ask first", "why": "w"}))
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("checker", out.lower())
+
+    def test_a_task_with_no_gate_removes_a_rule_as_it_always_did(self):
+        self.set_rules(rules=[self.TOGETHER])
+        self.eaos("task", "new", "old way")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.eaos("check", "T-001", "--category", "lint", "--cmd", "true")
+        rc, out, err = self.finish("--verdict", self.OK, "--learn", self.REMOVE)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len([ln for ln in out.splitlines() if ln == "LEARNED: removed R-001"]), 1, out)
+        self.assertNotIn("gate", self.state())
+
+
 class TestARulesFileWithProblems(GateCase):
     """Rules are partly written by a model. A file the runtime did not understand is never
     written, never read as "no rules", and never stops a task from being created."""

@@ -23,6 +23,7 @@ Two things hold everywhere in this file, because rules are partly written by a m
 """
 import difflib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -1082,6 +1083,58 @@ def waive(repo, user, rule_id, reason, task="", now=""):
                 r.setdefault("waived", []).append({"at": now, "task": task, "reason": _short(reason, MAX_WHY)})
                 return r
     return None
+
+
+def describe(rule):
+    """What a rule asks, in one short line: for telling someone about a rule that is gone."""
+    if not isinstance(rule, dict):
+        return _short(f"not a rule: {_show(rule)}", 160)
+    form = rule.get("form")
+    body = {"together": "with " + _some(_list(rule.get("with")), 3), "forbid": f"no `{rule.get('pattern')}`",
+            "require": f"runs `{rule.get('cmd')}`"}.get(form if isinstance(form, str) else "", str(rule.get("text") or ""))
+    return _short(f"{form} on {_some(_list(rule.get('scope')), 3)}: {body}", 160)
+
+
+def lessened(before, after):
+    """What a change to a rules document took away. before, after: one document at two moments.
+    -> [(rule id, what happened to it)] for every rule of `before` that is gone from `after` or
+    now asks for less: a place dropped from its scope or its `with`, another form, another
+    pattern, command or checker instruction. More places, a waiver, a keep, a new rule and the
+    wording of a note or a reason take nothing away. Either document may be anything: one that
+    is not a rules document holds no rules."""
+    now = {}
+    for r in _rules(after):
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            now.setdefault(r["id"], r)
+    out = []
+    for r in _rules(before):
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        new = now.get(r["id"])
+        if new is None:
+            out.append((r["id"], _short(f"removed (it was {describe(r)})", 240)))
+            continue
+        less = []
+        if new.get("form") != r.get("form"):
+            less.append(f"form {_show(r.get('form'))} became {_show(new.get('form'))}")
+        for key in ("scope", "with"):
+            dropped = [x for x in _list(r.get(key)) if x not in _list(new.get(key))]
+            if dropped:
+                less.append(f"{key} lost {_some(dropped, 3)}")
+        for key in ("pattern", "cmd") + (("text",) if r.get("form") == "check" else ()):
+            if new.get(key) != r.get(key):
+                less.append(f"{key} changed")
+        if less:
+            out.append((r["id"], _short(f"made to ask for less: {'; '.join(less)} (it was {describe(r)})", 240)))
+    return out
+
+
+def rule_hash(rule):
+    """A short hash of what a rule asks, to tell whether it is still the rule it was. The
+    bookkeeping other sessions add through the runtime (waivers, `kept`) is left out, so a
+    waiver recorded elsewhere does not make it another rule."""
+    body = {k: v for k, v in rule.items() if k not in ("waived", "kept")} if isinstance(rule, dict) else rule
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 
 
 def flagged(rules):

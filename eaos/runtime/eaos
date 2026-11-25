@@ -3740,6 +3740,23 @@ def _save_rules(R, X, level, data):
                 g["rules_hash"] = after
                 save_state(tid, st)
 
+def _user_rules_name(R):
+    """The user-level rules file as a place on a list: with ~ for the home directory."""
+    path, home = R.user_path(), os.path.expanduser("~")
+    return "~" + path[len(home):] if home != "~" and path.startswith(home + os.sep) else path
+
+def _user_rules_now(R, repo, user):
+    """{id: hash} of the user-level rules this document holds that are in force in a repository:
+    not switched off by it, and not left unused because they would run a command. repo None:
+    whatever any repository could use. An entry that cannot be read has no place here: a file
+    with problems is said, and stops finish, by itself."""
+    return {r["id"]: R.rule_hash({k: v for k, v in r.items() if k != "origin"})
+            for r in R.active_rules(repo, user) if r.get("origin") == "user" and not r.get("_broken")}
+
+def _user_rules_on_disk(R, repo):
+    data = R.load(R.user_path())[0]
+    return _user_rules_now(R, repo, data if isinstance(data, dict) else {})
+
 def _lead_budget():
     cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
     return int((cfg.get("board_view_budget") or {}).get("lead", 1500))
@@ -3759,8 +3776,12 @@ def _ignored_lines(R, repo, user):
     ign = R.ignored_rules(repo, user)
     return ign[:3] + ([f"(+{len(ign) - 3} more IGNORED user-level rule(s))"] if len(ign) > 3 else [])
 
-def apply_learn(R, X, repo, user, entries, task_id, problem=None):
+def apply_learn(R, X, repo, user, entries, task_id, problem=None, lessened=None):
     """Record --learn entries; save the files that changed. -> the lines to print.
+
+    lessened: a list, when the task has a gate. Every rule that a stored lesson removed or made
+    ask for less is added to it as {"id", "level", "what"}, and the line for that lesson says
+    the checker will run: taking a rule away is the one way past it that is not a waiver.
 
     problem: what _load_rules could not understand, when the caller was not stopped by it. No
     lesson is stored then, and neither file is written. A new or widened rule is looked at
@@ -3771,7 +3792,7 @@ def apply_learn(R, X, repo, user, entries, task_id, problem=None):
     if entries and problem:
         return [f"LEARN NOT STORED ({len(entries)} lesson(s)): a rules file has problems, and a file the "
                 f"runtime did not understand is never written. Fix it, then pass --learn again."]
-    out, seen = [], {}        # out: (level or None, line)
+    out, seen, less = [], {}, []      # out: (level or None, line); less: (level, rule id, what)
 
     def tracked():
         if "tracked" not in seen:
@@ -3827,6 +3848,11 @@ def apply_learn(R, X, repo, user, entries, task_id, problem=None):
                        f"matches {n} places in the codebase. Narrow it and teach it again.")
             else:
                 msg += f"; {note}"
+        if level and lessened is not None:
+            took = [(level, rid, what) for old, new in zip(was, (repo, user)) for rid, what in R.lessened(old, new)]
+            if took:
+                less += took
+                msg += "; the checker will run for this task"
         out.append((level, msg))
     for level, data in (("repo", repo), ("user", user)):
         if any(lv == level for lv, _ in out):
@@ -3835,8 +3861,24 @@ def apply_learn(R, X, repo, user, entries, task_id, problem=None):
             except (R.RulesError, OSError) as e:
                 n = sum(1 for lv, _ in out if lv == level)
                 out = [(lv, ln) for lv, ln in out if lv != level]
+                less = [t for t in less if t[0] != level]
                 out.append((None, _one_line(f"LEARN NOT STORED ({n} lesson(s)): {e}", 380)))
+    if lessened is not None:
+        lessened += [{"id": rid, "level": lv, "what": what} for lv, rid, what in less]
     return [ln for _, ln in out]
+
+def _rules_took_away(task_id, less):
+    """Remember, with the task, the rules it removed or weakened itself. Counted like an edit of
+    the rules file made outside the runtime: the checker runs, and a check made before it does
+    not answer for it."""
+    if not less:
+        return
+    with task_lock(task_id):
+        state = load_state(task_id)
+        gate = state["gate"]
+        gate["lessened"] = (gate.get("lessened") or []) + less
+        gate["rules_edits"] = gate.get("rules_edits", 0) + 1
+        save_state(task_id, state)
 
 def add_scenario(task_id, title, given, when, then, requirement=None):
     """Record one scenario outside the workspace. -> its id. LATE when the code already changed."""
@@ -3887,7 +3929,8 @@ def gate_begin(task_id, planned, learn=None):
         lines.append(_rules_problem_line(problem))
     fresh = None
     if not (load_state(task_id).get("gate") or {}).get("on"):
-        fresh = {"on": True, "baseline": X.baseline(), "at": now_iso(), "rules_hash": _rules_hash(X)}
+        fresh = {"on": True, "baseline": X.baseline(), "at": now_iso(), "rules_hash": _rules_hash(X),
+                 "user_rules": _user_rules_now(R, repo, user)}
     with task_lock(task_id):
         state = load_state(task_id)
         if planned:
@@ -3932,7 +3975,16 @@ def gate_begin(task_id, planned, learn=None):
     else:
         lines.append("no planned paths given: pass --paths to see what applies before you edit")
     lines.append(f"when done: eaos finish {task_id}")
-    return lines + apply_learn(R, X, repo, user, learn, task_id, problem)
+    less = []
+    lines += apply_learn(R, X, repo, user, learn, task_id, problem, lessened=less)
+    _rules_took_away(task_id, less)
+    if learn and fresh:     # a user-level rule this call just learned is in force from here on
+        with task_lock(task_id):
+            state = load_state(task_id)
+            if state["gate"].get("at") == fresh["at"]:
+                state["gate"]["user_rules"] = _user_rules_on_disk(R, repo)
+                save_state(task_id, state)
+    return lines
 
 def _users_known(X, files):
     """-> ({changed file: [files that use it]}, [changed files whose users could not all be
@@ -4019,16 +4071,30 @@ def gate_run(args):
         print("RULES FILE UNREADABLE: eaos.rules.json could not be read to tell whether it changed. "
               "Nothing was checked, recorded or closed.")
         sys.exit(1)
-    if "rules_hash" not in gate or now_hash != gate["rules_hash"]:
+    # The user-level file is outside the repository and no diff shows it. A rule of it that was
+    # in force when the task began and is gone or different now was changed outside this task.
+    # A rule added meanwhile is not looked at: another repository's session may have learned it.
+    watched, seen = gate.get("user_rules"), _user_rules_now(R, None, user)
+    lost = sorted(rid for rid, h in (watched or {}).items() if seen.get(rid) != h)
+    file_edit = "rules_hash" not in gate or now_hash != gate["rules_hash"]
+    if file_edit or lost or watched is None:
         with task_lock(args.id):
             state = load_state(args.id)
             gate = state["gate"]
-            gate["rules_edits"] = gate.get("rules_edits", 0) + 1
-            gate["rules_hash"] = now_hash
+            if file_edit or lost:
+                gate["rules_edits"] = gate.get("rules_edits", 0) + 1
+            if file_edit:
+                gate["rules_hash"] = now_hash
+                gate["rules_file_edited"] = True
+            if lost:
+                gate["user_rules_lost"] = sorted(set(gate.get("user_rules_lost") or []) | set(lost))
+            keep = watched if watched is not None else _user_rules_now(R, repo, user)
+            gate["user_rules"] = {rid: seen[rid] for rid in keep if rid in seen}
             save_state(args.id, state)
-    edited = gate.get("rules_edits", 0) > gate.get("rules_edits_ok", 0)
 
-    notes = _ignored_lines(R, repo, user) + apply_learn(R, X, repo, user, learn, args.id)
+    less = []
+    notes = _ignored_lines(R, repo, user) + apply_learn(R, X, repo, user, learn, args.id, lessened=less)
+    _rules_took_away(args.id, less)
     waived, touched = set(), set()
     for rid, reason in waivers:
         refused = R.unwaivable(repo, user, rid)
@@ -4051,6 +4117,23 @@ def gate_run(args):
                 sys.exit(1)
     rules = R.active_rules(repo, user)
     applied = R.apply(rules, files, ch["added"], waived)
+    mine = _user_rules_now(R, None, user)
+    if mine != seen:    # this call wrote user-level rules itself: what it wrote is not an outside edit
+        with task_lock(args.id):
+            state = load_state(args.id)
+            disk, was = _user_rules_on_disk(R, repo), state["gate"].get("user_rules") or {}
+            state["gate"]["user_rules"] = {rid: disk[rid] for rid in disk
+                                           if rid in was or mine.get(rid) != seen.get(rid)}
+            save_state(args.id, state)
+
+    # What happened to the rules in this task that a checker must answer for, until one has: the
+    # repository file edited outside the runtime, user-level rules gone or changed outside this
+    # task, and rules this task itself removed or weakened.
+    gate = load_state(args.id)["gate"]
+    unsettled = gate.get("rules_edits", 0) > gate.get("rules_edits_ok", 0)
+    took = (gate.get("lessened") or []) if unsettled else []
+    gone = (gate.get("user_rules_lost") or []) if unsettled else []
+    edited = unsettled and bool(gate.get("rules_file_edited", not (took or gone)))
 
     # 1. the repository's own checks, and any a learned rule requires
     to_run = []
@@ -4095,6 +4178,14 @@ def gate_run(args):
     if edited:
         first.append((X.RULES_FILE, ("removed" if now_hash is None else "edited") + " outside eaos during this "
                       "task: say what changed and whether a rule, a check, a critical path or a limit was weakened"))
+    if gone:
+        first.append((_user_rules_name(R), _one_line(
+            f"user-level rule(s) {', '.join(gone)} were removed or changed during this task, and not by it: "
+            f"say whether the change still keeps to them", 320)))
+    for t in took:
+        first.append((X.RULES_FILE if t.get("level") != "user" else _user_rules_name(R),
+                      _one_line(f"rule {t.get('id')} was {t.get('what')} by this task: say whether the change "
+                                f"still does what the rule asked", 320)))
     if outside:
         top = (X.git("rev-parse", "--show-toplevel") or "").rstrip("\n")
         here = os.path.realpath(os.getcwd())
@@ -4120,9 +4211,16 @@ def gate_run(args):
         named = "reach unknown: " + ", ".join(unknown)
         reasons = [named if r.startswith("reach could not be worked out") else r for r in reasons]
         reasons += [] if named in reasons else [named]
+    if took:
+        reasons.insert(0, "rule(s) removed or weakened in this task: "
+                       + _one_line(", ".join(dict.fromkeys(str(t.get("id")) for t in took)), 120))
+    if gone:
+        reasons.insert(0, "user-level rule(s) removed or changed outside this task: "
+                       + _one_line(", ".join(gone), 120))
     if edited:
-        required, level = True, level if level != "toy" else "internal"
         reasons.insert(0, "rules file edited outside eaos")
+    if edited or took or gone:
+        required, level = True, level if level != "toy" else "internal"
     places, cut = (_place_list(pairs, users, files, {h["path"] for h in critical}, first, last)
                    if required else ([], 0))
 
@@ -4156,8 +4254,10 @@ def gate_run(args):
                                "spawns_at_ask": state["spawns"]["count"]}
         elif not required:
             gate["checker"] = {"required": False}
-        elif edited:    # the checker has accounted for the edit: it is not asked about again
+        elif unsettled:     # the checker has accounted for it: it is not asked about again
             gate["rules_edits_ok"] = gate.get("rules_edits", 0)
+            for k in ("rules_file_edited", "lessened", "user_rules_lost"):
+                gate.pop(k, None)
         save_state(args.id, state)
     if ask:
         text = state.get("criteria_text") or {}
