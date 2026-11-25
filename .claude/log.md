@@ -199,3 +199,25 @@ releasing before reading the doctor's output (front door 5 tokens over budget; n
 **Evidence highlights:** run 15 checker failed a criterion against the lead's own spec and the lead routed the re-grade
 through a second checker; run 17 goal acceptance caught two integration defects every item check had passed.
 **Next:** fresh-session brainstorm on EAOS's core foundations (see now.md).
+
+## 2026-11-23 to 11-25 — SESSION RECAP: token economy baseline, then the gate and learned rules
+**Measured first.** Phase 0 of the token spec (ledger, floor harness `lab/floor/`) on `feat/token-economy-phase0`.
+First controlled comparison (`lab/evals/results/2026-11-floor-baseline.md`): v4.5.8 scored the same as a bare
+host on F1 and F2 and cost 2.16x and 1.30x the tokens. Siva: "all I see is EAOS taking more tokens".
+**Designed with Siva.** Ideas ranked in `lab/research/2026-11-24-harness-and-factory-ideas.md`; spec
+`lab/specs/2026-11-24-gate-and-learned-rules-design.md`. His goals: his attention, token mileage, a strict
+independent check, the "pipe" problem (one place fixed where a human knows three), learning from corrections,
+and never having to run `eaos status` himself.
+**Built** on `feat/gate-and-learned-rules`: `eaos_rules.py`, `eaos_reach.py`, the gate inside `finish`, the start
+call on `task new --brief`, `eaos rules`, front door rewrite. Subagent-driven, two independent reviews.
+**Mistakes.** (1) My "verified" plan code failed open in 4 critical and 15 important ways; the first review
+found them. (2) A review agent's experiments very likely exhausted system memory and Siva killed the session;
+since then one process at a time under a memory guard. (3) Three defects only real runs showed: the gate
+blocked on lint failures older than the task; a copied tree read as 1,035 modified files; documents took the
+checker's list from code.
+**Acceptance** (`lab/evals/results/2026-11-gate-acceptance.md`): 4 of 5. F2 1,216,476 against 1,556,426; a forbid
+rule prevented the workaround; a correction became a rule. F1 tokens not met (1,425,613 and 1,912,794 against
+1,406,289): the checker now runs there.
+**Decided without Siva:** finish blocks only on failures new since the start call.
+**Next:** his answer on keeping the build installed; then queue and PR flow, report shape, seeing the screen,
+the meta loop, semantic search.

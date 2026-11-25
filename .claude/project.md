@@ -15,7 +15,7 @@ permissions, subagents. EAOS does not manage agents. Personal tool for Siva; dis
   `agents/` (eaos-builder, eaos-reader, eaos-checker), `checklists/` (12, on demand, incl. `goal.md`),
   `runtime/` (`eaos` script ~3.9k lines, `eaos-hook.sh`, hook installer, doctor, `routing.yaml`),
   `adapters/` (skill header for Cursor/Codex, capability table), `templates/`.
-- `tests/` `bash tests/run.sh` = the whole gate (runtime 195, hooks 96, installer 31, validator 134). Pre-push runs it.
+- `tests/` `bash tests/run.sh` = the whole gate. Pre-push runs it. Counts are in `now.md`.
 - `lab/` not product: specs, research, review records, `evals/results/` (run scorecard), E0 protocol.
 - `install.sh` (curl one-liner -> `~/.eaos-src`), `setup.sh` (`--dry-run`, `--uninstall` removes every version).
 
@@ -35,6 +35,14 @@ four hook entries in `~/.claude/settings.json`.
   charged to the item in progress.
 - Every view a lead reads must tell one story (gate test `TestWhatTheLeadSeesAgrees`).
 - Local gates are the bar; GitHub CI was deleted as outdated.
+
+## On branch `feat/gate-and-learned-rules` (not on `main` yet; see `now.md` for what is installed)
+- A task is two runtime calls: the start call (`task new --brief --paths`) and `finish`. The gate lives in `finish`.
+- `eaos/runtime/eaos_rules.py` (rules file, pure) and `eaos_reach.py` (git reads; never writes the index).
+- `eaos.rules.json` per repository, `~/.eaos/rules.json` per user (`EAOS_USER_HOME` overrides; tests and
+  headless runs must set it).
+- Strictness contract: "could not look" is never "nothing found". Unknown reach means the checker runs.
+- `lab/floor/` is the comparison harness (bare host against EAOS on F1 and F2; runs under `~/.eaos-floor/`).
 
 ## Verification
 `bash tests/run.sh` · `bash eaos/runtime/eaos-doctor.sh` · before shipping a runtime change, replay audit /
