@@ -743,6 +743,31 @@ class TestTrackedText(RepoCase):
         with tempfile.TemporaryDirectory() as plain:
             self.assertTrue(X.tracked_text(plain).partial)
 
+    def test_the_whole_read_has_a_cap_and_what_is_past_it_is_skipped_by_name(self):
+        self.assertEqual(X.MAX_TEXT_BYTES, 64 * 1024 * 1024)
+        self.commit("code", ("a.ts", "a" * 40), ("b.ts", "b" * 40), ("c.ts", "c" * 40), ("d.ts", "d\n"),
+                    ("img.png", b"\x89PNG\0\0"))
+        os.remove(os.path.join(self.d, "README.md"))            # tracked, gone from the work tree
+        os.symlink("a.ts", os.path.join(self.d, "z-link.ts"))
+        self.g("add", "z-link.ts")
+        text = X.tracked_text(self.d, max_total=100)
+        self.assertEqual((sorted(text), text.partial), (["a.ts", "b.ts"], True))
+        self.assertEqual(text.skipped, ["c.ts", "d.ts", "img.png"])     # every regular file not read, nothing else
+        whole = X.tracked_text(self.d, max_total=122)           # exactly what there is: nothing is skipped
+        self.assertEqual((sorted(whole), whole.partial, whole.skipped), (["a.ts", "b.ts", "c.ts", "d.ts"], False, []))
+
+    def test_no_more_than_the_cap_is_ever_held(self):
+        self.commit("code", ("a.ts", "a" * 40), ("b.ts", "b" * 40))
+        real = os.lstat
+
+        def small(path, *a, **kw):                              # b.ts grew after it was measured
+            st = real(path, *a, **kw)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid, 10,
+                                   st.st_atime, st.st_mtime, st.st_ctime)) if str(path).endswith("b.ts") else st
+        with mock.patch.object(X.os, "lstat", side_effect=small):
+            text = X.tracked_text(self.d, max_total=60)
+        self.assertEqual((sorted(text), text.partial, text.skipped), (["README.md", "a.ts"], True, ["b.ts"]))
+
 
 class TestIsGit(RepoCase):
     def test_only_a_work_tree_is_a_repository(self):

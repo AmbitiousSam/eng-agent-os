@@ -46,6 +46,7 @@ MIN_RATIO = 0.6
 MAX_USERS = 200           # a name used in more files than this says nothing about reach
 MAX_NEW_BYTES = 1_000_000  # how much of a new, untracked file is read for its added lines
 MAX_LINE = 2000           # a longer line is matched by name alone, not by pattern
+MAX_TEXT_BYTES = 64 * 1024 * 1024   # the most tracked text tracked_text() holds at once
 UNHASHED = "?"            # something is there, and it cannot be hashed: never equal to anything
 
 
@@ -596,14 +597,17 @@ class Text(dict):
     skipped = ()
 
 
-def tracked_text(cwd=None, limit=5000, max_bytes=400_000):
+def tracked_text(cwd=None, limit=5000, max_bytes=400_000, max_total=MAX_TEXT_BYTES):
     """{path: text} of tracked text files, for checking a new rule against the codebase.
 
     The dict has two attributes. `partial` is True when the read was not complete: more than
-    `limit` files, a file over `max_bytes`, a file that could not be read, or git failing.
-    `skipped` lists what was left out. Nothing may be called clean on a partial read. Binary
-    files, symbolic links and files deleted from the work tree are not text of the codebase and
-    are left out without making it partial."""
+    `limit` files, a file over `max_bytes`, more than `max_total` bytes of text in all, a file
+    that could not be read, or git failing. `skipped` lists what was left out. Nothing may be
+    called clean on a partial read. Binary files, symbolic links and files deleted from the work
+    tree are not text of the codebase and are left out without making it partial.
+
+    No more than `max_total` bytes are ever held. The text file that would pass it is not kept,
+    and neither it nor any regular file after it is read: each is in `skipped` by name."""
     cwd = cwd or os.getcwd()
     out = Text()
     out.skipped = []
@@ -615,24 +619,32 @@ def tracked_text(cwd=None, limit=5000, max_bytes=400_000):
     if len(names) > limit:
         out.partial = True
         out.skipped.append(f"({len(names) - limit} file(s) beyond the first {limit})")
+    held, full = 0, False
     for p in names[:limit]:
-        full = os.path.join(cwd, p)
+        full_path = os.path.join(cwd, p)
         try:
-            st = os.lstat(full)
+            st = os.lstat(full_path)
             if not stat.S_ISREG(st.st_mode):
                 continue
-            if st.st_size > max_bytes:
+            if full or st.st_size > max_bytes:
                 out.partial = True
                 out.skipped.append(p)
                 continue
-            with _open_regular(full) as f:
-                data = f.read()
+            with _open_regular(full_path) as f:
+                data = f.read(max_bytes + 1)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError):
             out.partial = True
             out.skipped.append(p)
             continue
-        if b"\0" not in data[:8000]:
-            out[p] = data.decode("utf-8", "replace")
+        if b"\0" in data[:8000]:
+            continue
+        if len(data) > max_bytes or held + len(data) > max_total:
+            full = full or held + len(data) > max_total
+            out.partial = True
+            out.skipped.append(p)
+            continue
+        held += len(data)
+        out[p] = data.decode("utf-8", "replace")
     return out
