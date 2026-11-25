@@ -81,6 +81,22 @@ runtime is standard library only and must run on Python 3.9, which reads neither
 
 **What it replaces.** The stakes label the lead chose. The file and the diff decide.
 
+**Path patterns.** Every place in the file (a rule's `scope` and `with`, a critical entry's
+`paths`, a check's `when`) is a path or a pattern, matched the same way:
+
+- The only wildcards are `*` and `**` (any run of characters, `/` included), `?` (one
+  character) and `**/` (no directory, or any number of them). Every other character is itself:
+  brackets and parentheses are literal, so `app/(dashboard)/[id]/page.tsx` means that one path.
+- A pattern that names a directory covers everything under it: `src/payments`, `src/payments/`
+  and `payments` all cover `src/payments/eu/charge.ts`. A trailing `/` means a directory only.
+- A pattern may start at any directory, so a bare name matches any path component:
+  `billing-webhook.ts` covers `src/lib/billing-webhook.ts`. A leading `/` pins the pattern to
+  the root. A leading `./` is ignored. Matching is case-sensitive.
+
+**Rule ids.** The file keeps a counter, `last_id`, that only goes up. The id of a removed rule
+is never given to a new one, so a repository's `off` list or an old waiver cannot land on a rule
+it was not written for.
+
 **Three levels.**
 
 | Level | Belongs there | Lives |
@@ -102,6 +118,14 @@ errs toward checking. The human is never required to edit the file before work b
 existing rule still holds, that a task which changed files needs one executed check before it
 can finish. No `critical` or `checker_when`: the built-in limits apply.
 
+**A part that cannot be read.** Never skipped. A rule, a check, a critical entry or a limit the
+reader does not understand is a problem of the file (see "Failure handling"). If one reaches
+the gate all the same, a rule is a violation, a check fails, a critical entry covers every path
+and a limit counts as 0.
+
+**Commands.** A command runs only from the repository's file, where a diff shows it. `checks`
+and `require` rules in the user-level file are never run; both calls name them as ignored.
+
 **Not in the file.** Anything about one task, and prose beyond one-line reasons.
 
 ## Part 2: the start call
@@ -119,8 +143,16 @@ no gate and behaves as it did before. A goal item, which the runtime creates its
 start call with `eaos rules <item> --paths ...`.
 
 The call also records the starting commit and a content hash of every file that is already
-modified or untracked. The task's existing starting snapshot is a single hash and cannot say
-which files changed.
+modified or untracked, in the directory it runs in and in the rest of the git repository. The
+task's existing starting snapshot is a single hash and cannot say which files changed. When git
+cannot list what was already modified, the call says so in one line, and everything that differs
+from the starting commit will count as the task's change. The starting point is taken once:
+asking again with `eaos rules <task> --paths ...` prints the answer and moves nothing.
+
+It records a hash of `eaos.rules.json` as well (Part 4, "Safeguards").
+
+Both calls only read git. No git command they run takes the index lock or rewrites the index,
+so another session may stage or commit in the same repository meanwhile.
 
 **What the script does.**
 
@@ -168,7 +200,9 @@ new verb.
 **What the script does, in order, with no model tokens.**
 
 1. Works out the change: every file that differs from the task's starting snapshot, new files
-   included, EAOS's own state directory excluded.
+   included, EAOS's own state directory excluded. If git cannot say what changed (a command
+   fails or times out, the index is corrupt, the starting commit is gone), the gate stops there
+   with one line: nothing is learned, waived, run, recorded or closed.
 2. Runs the checks from the rules file that apply to those paths and records each against the
    current code, as `check` does today. This keeps "a check must execute after the last edit"
    without the lead having to remember it.
@@ -192,6 +226,20 @@ new verb.
 
 A history coupling never blocks by itself: it is a probability, so it sends the work to the
 checker. A rule the human taught is knowledge, so it blocks.
+
+**When reach is unknown.** "Could not look" is never read as "nothing found". Each of these
+makes the reach unknown; the gate names which, the checker runs, and the paths go on its list:
+
+| What the gate could not look at | On the checker's list |
+|---|---|
+| A path changed in the git repository outside the directory EAOS runs in: no rule or check saw it | That path |
+| A changed file whose added lines were not read or not all read (binary, a new file over 1 MB, unreadable, a repository inside this one, a diff that does not add up): no forbidden pattern was looked for in it | That file, with the reason |
+| A changed file whose users cannot be searched for (a language other than JS/TS and Python, a script with no extension, a name used in more than 200 files, a lookup that failed or ran out of time) | That file |
+| History that cannot be read (no commit yet, git failing) | Every changed file |
+| Not a git repository | Nothing: the gate cannot see the change at all, and says so |
+
+The list holds at most 15 places. When the cap cuts it, the number cut is printed and the
+checker says in its own verdict how it covered them.
 
 **Three outcomes,** each a short capped message.
 
@@ -263,6 +311,16 @@ rule in place. "That rule is wrong" removes it. "Keep it", after a flag, marks i
   in every repository.
 - `eaos.rules.json` is left out of the code snapshot: teaching or waiving a rule never voids a
   check or sends finished work back to the checker.
+- The file is watched by hash instead. The start call records its hash, and the runtime updates
+  the record after each write it makes itself (the draft, a lesson, a waiver, from this task or
+  another one open in the repository). At `finish`, any other difference, the file being removed
+  included, is reported as "rules file edited outside eaos": the checker runs and the file is the
+  first place on its list. Once the checker has accounted for it, that edit is settled; a later
+  edit is a new one and sends the work back.
+- A lesson is looked at against the tracked files before it is kept. A place that matches no
+  file, or a bare name in `with` that several files carry, is stored with a warning. A pattern
+  that cannot be run over the codebase within its time budget is rejected and not stored. The
+  one-line answer says "clean" only when every file in the rule's scope was read.
 
 **From the checker.** When the checker fails something no rule covered, the lead records it the
 same way, marked as coming from the checker.
@@ -290,9 +348,10 @@ human can say it outright ("remember this"); and the floor harness tests it.
 
 | Failure | Behaviour |
 |---|---|
-| A rules file is not valid JSON | The start call warns and carries on. `finish` stops and names the line. A broken file must never silently mean "no rules". |
+| A rules file is not valid JSON, or holds anything the reader does not understand (a mistyped form, a key given twice, a part of the wrong type) | The start call still creates the task, says what is wrong in one line and carries on with what it understood. No lesson is stored and the file is not written until it is fixed. `finish` stops and names the problem. A broken file must never silently mean "no rules", and the runtime never overwrites a file it did not understand. |
+| Git cannot say what changed | `finish` stops with one line. Nothing is recorded or closed. |
 | A check command cannot run | That check is "could not run". The task can only close conditional, as today. |
-| No git history | History coupling is skipped and the report says so. Rules and usage lookups still work. |
+| No git history, or history that cannot be read | The start call says so. At the gate the reach is unknown, so the checker runs. Rules and usage lookups still work. |
 | A reach lookup passes its time cap | Treated as unknown, so the checker runs |
 | A `--learn` entry is malformed | Rejected with the reason. The rest of the call still happens. |
 | The user-level rules file is missing | Created on the first user-level lesson |
