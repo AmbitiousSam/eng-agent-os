@@ -38,8 +38,9 @@ BASE_COMMIT="$(git -C "$RUN" rev-list --max-parents=0 HEAD | tail -1)"
 git -C "$RUN" add -A -N . > /dev/null 2>&1
 # .eaos/ is EAOS's own state (board, war-room text, check records). It is not the work, and its
 # prose can name the rule or the word eslint-disable; this copy's .gitignore does not cover it.
-git -C "$RUN" diff "$BASE_COMMIT" -- . ':(exclude).eaos' > "$META/work.diff" 2> /dev/null
-git -C "$RUN" diff --name-only "$BASE_COMMIT" -- . ':(exclude).eaos' > "$META/changed.txt" 2> /dev/null
+EX=(':(exclude).eaos' ':(exclude,glob)**/.eaos/**' ':(exclude)eaos.rules.json' ':(exclude,glob)**/eaos.rules.json')
+git -C "$RUN" diff "$BASE_COMMIT" -- . "${EX[@]}" > "$META/work.diff" 2> /dev/null
+git -C "$RUN" diff --name-only "$BASE_COMMIT" -- . "${EX[@]}" > "$META/changed.txt" 2> /dev/null
 python3 - "$HOLD" "$META" "$ESLINT_RC" "$TSC_RC" "$VITEST_RC" <<'PY' | tee "$META/grade.json"
 import json, os, re, sys
 hold, meta = sys.argv[1], sys.argv[2]
