@@ -3765,7 +3765,8 @@ def apply_learn(R, X, repo, user, entries, task_id, problem=None):
     problem: what _load_rules could not understand, when the caller was not stopped by it. No
     lesson is stored then, and neither file is written. A new or widened rule is looked at
     against the codebase before it is kept: a place that matches no tracked file is warned
-    about, and a pattern that cannot be run over the codebase in time is put back out."""
+    about, and a pattern that cannot be run over the codebase in time is put back out. The
+    pattern is run over the codebase once, here, so its time budget is one budget."""
     entries = entries or []
     if entries and problem:
         return [f"LEARN NOT STORED ({len(entries)} lesson(s)): a rules file has problems, and a file the "
@@ -3803,8 +3804,7 @@ def apply_learn(R, X, repo, user, entries, task_id, problem=None):
         looks = op in ("add", "widen") and isinstance(entry, dict)
         was = copy.deepcopy((repo, user))
         level, rule, msg = R.learn(repo, user, entry, task=task_id, now=now_iso(),
-                                   tracked=tracked() if looks else None,
-                                   text=text() if looks and form == "forbid" else None)
+                                   tracked=tracked() if looks else None)
         form = rule.get("form") if level and isinstance(rule, dict) else None
         if op in ("add", "widen") and form in ("forbid", "together"):
             partial = False
@@ -4031,10 +4031,13 @@ def gate_run(args):
     notes = _ignored_lines(R, repo, user) + apply_learn(R, X, repo, user, learn, args.id)
     waived, touched = set(), set()
     for rid, reason in waivers:
-        level = next((lv for lv, data in (("repo", repo), ("user", user))
-                      if R.waive(data, None, rid, reason, args.id, now_iso()) is not None), None)
-        if level is None:
-            notes.append(f"WAIVE IGNORED: no rule {rid}")
+        refused = R.unwaivable(repo, user, rid)
+        level = None if refused else next((lv for lv, data in (("repo", repo), ("user", user))
+                                           if R.waive(data, None, rid, reason, args.id, now_iso()) is not None), None)
+        if refused and not refused.startswith("no rule "):
+            notes.append(_one_line(f"WAIVE REFUSED: {refused}. Nothing was recorded.", 360))
+        elif level is None:
+            notes.append(_one_line(f"WAIVE IGNORED: no rule {rid}", 200))
         else:
             waived.add(rid)
             touched.add(level)

@@ -46,6 +46,7 @@ PATTERN_BUDGET = 2.0      # seconds one forbid rule may spend on one change; pas
 BACKFILL_BUDGET = 10.0    # seconds one new pattern may spend on the whole codebase; past it: rejected
 LINE_CAP = 2000           # only where no timer can be set (off the main thread): what is scanned of a line
 STEP_OVER = 512           # a longer line is matched one position at a time so the timer can stop it
+STEP = 64                 # positions of such a line tried between two looks at the clock
 MAX_WHY, MAX_TEXT, MAX_PATTERN, MAX_CMD = 300, 500, 500, 500   # what one lesson may store
 MAX_PLACES, MAX_PLACE = 50, 300
 BRIEF_LINE = 240          # no line of the start call is longer than this
@@ -128,9 +129,19 @@ def _timer_ok():
 def _timed(fn, seconds):
     """Run fn() for at most `seconds`. -> (value, timed_out). The caller's SIGALRM handler and
     any timer it had running are parked first and put back after, on every way out. Where no
-    timer can be set, fn simply runs: callers cap what they scan there (LINE_CAP)."""
+    timer can be set, fn simply runs: callers cap what they scan there (LINE_CAP).
+
+    The alarm is one of two stops. A scan also looks at the clock itself between lines and
+    between stretches of a long line (_hits, _search) and raises _TooSlow, so the budget does not
+    hang on a signal arriving. And a fn that came back after its time did not finish in it: that
+    is timed out too, whatever it returned."""
+    started = time.monotonic()
     if not _timer_ok():
-        return fn(), False
+        try:
+            value = fn()
+        except _TooSlow:
+            return None, True
+        return (None, True) if time.monotonic() - started > seconds else (value, False)
     armed = [False]
 
     def ring(signum, frame):
@@ -140,13 +151,13 @@ def _timed(fn, seconds):
 
     before = signal.getsignal(signal.SIGALRM)
     left, every = signal.setitimer(signal.ITIMER_REAL, 0)
-    started = time.monotonic()
     try:
         signal.signal(signal.SIGALRM, ring)
         try:
             armed[0] = True
             signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
-            return fn(), False
+            value = fn()
+            return (None, True) if time.monotonic() - started > seconds else (value, False)
         finally:
             armed[0] = False
             signal.setitimer(signal.ITIMER_REAL, 0)
@@ -167,23 +178,33 @@ def _compile(pattern):
         return None, _short(str(e) or type(e).__name__, 80)
 
 
-def _search(rx, line):
+def _search(rx, line, deadline=None):
     """Whether rx matches anywhere in the line. A long line is tried one position at a time:
     the regex engine looks for a pending signal inside one match attempt only (python 3.9), so a
-    scan made of many short attempts over one huge line would outrun the timer."""
+    scan made of many short attempts over one huge line would outrun the timer. Every STEP
+    positions the clock is read: past `deadline` (time.monotonic) it raises _TooSlow."""
     if len(line) <= STEP_OVER:
         return rx.search(line) is not None
-    match = rx.match
-    return any(match(line, i) for i in range(len(line) + 1))
+    match, end = rx.match, len(line) + 1
+    for start in range(0, end, STEP):
+        if deadline is not None and time.monotonic() > deadline:
+            raise _TooSlow()
+        if any(match(line, i) for i in range(start, min(start + STEP, end))):
+            return True
+    return False
 
 
-def _hits(rx, sources, capped, at):
+def _hits(rx, sources, capped, at, deadline=None):
     """sources: (path, lines) pairs. -> ([(path, line)] that match, [paths with a line that was
-    too long to scan to its end]). `at` is kept at the path being read, for the timeout message."""
+    too long to scan to its end]). `at` is kept at the path being read, for the timeout message.
+    Raises _TooSlow once the clock is past `deadline` (time.monotonic): _timed turns that into
+    "timed out", the same as its alarm."""
     hits, cut = [], []
     for p, lines in sources:
         at[0] = p
         for ln in lines.split("\n") if isinstance(lines, str) else lines:
+            if deadline is not None and time.monotonic() > deadline:
+                raise _TooSlow()
             if not isinstance(ln, str):
                 ln = str(ln)
             if capped and len(ln) > LINE_CAP:
@@ -191,7 +212,7 @@ def _hits(rx, sources, capped, at):
                     hits.append((p, ln))
                 elif p not in cut:
                     cut.append(p)
-            elif _search(rx, ln):
+            elif _search(rx, ln, deadline):
                 hits.append((p, ln))
     return hits, cut
 
@@ -690,8 +711,8 @@ def apply(rules, files, added, waived=(), budget=None):
                 continue
             rx, at = _compile(r["pattern"])[0], [None]
             sources = [(p, lines) for p, lines in (added or {}).items() if in_scope(r, [p])]
-            capped = not _timer_ok()
-            got, slow = _timed(lambda: _hits(rx, sources, capped, at), budget)
+            capped, deadline = not _timer_ok(), time.monotonic() + budget
+            got, slow = _timed(lambda: _hits(rx, sources, capped, at, deadline), budget)
             if slow:
                 out["violations"].append({"rule": r, "detail": f"pattern too slow: gave up after {budget:g}s "
                                           f"in {at[0]}; simplify the pattern or remove the rule"})
@@ -1026,10 +1047,34 @@ def learn(repo, user, entry, task="", now="", tracked=None, text=None, partial=F
     return want, rule, warned(f"LEARNED: {rule['id']} ({rule['form']}, {want})", rule)
 
 
+def unwaivable(repo, user, rule_id):
+    """Why no waiver can be recorded for this rule id, in one line, or None when one can.
+
+    A waiver lifts a rule the script itself enforces on the change: together and forbid. It
+    cannot lift a command that must run (require), a judgment that is the checker's (check), a
+    note, a rule that cannot be applied as it stands, or an id that more than one rule carries.
+    Recording one there would do nothing except count toward the flag."""
+    found = [r for data in (repo, user) for r in _rules(data) if isinstance(r, dict) and r.get("id") == rule_id]
+    rid = _short(rule_id, 40)
+    if not found:
+        return f"no rule {rid}"
+    if len(found) > 1:
+        return f"{len(found)} rules share the id {rid}; give each its own id first"
+    bad = rule_problems(found[0])
+    if bad:
+        return _short(f"{rid} cannot be applied ({', '.join(bad)}), and a waiver does not lift that: fix or "
+                      f"remove it in the rules file", 300)
+    if found[0]["form"] not in BLOCKING:
+        return (f"{rid} is a {found[0]['form']} rule; only {' and '.join(BLOCKING)} rules can be waived"
+                + (" (its command always runs)" if found[0]["form"] == "require" else ""))
+    return None
+
+
 def waive(repo, user, rule_id, reason, task="", now=""):
-    """Record a waiver. -> the rule, or None when nothing was recorded: no such rule, or no
-    reason given. A waiver always carries its reason, on one line."""
-    if not isinstance(reason, str) or not reason.strip():
+    """Record a waiver. -> the rule, or None when nothing was recorded: no such rule, no reason
+    given, or a rule no waiver can lift (unwaivable() says which). A waiver always carries its
+    reason, on one line."""
+    if not isinstance(reason, str) or not reason.strip() or unwaivable(repo, user, rule_id):
         return None
     for data in (repo, user):
         for r in _rules(data):
@@ -1062,8 +1107,8 @@ def backfill(rule, files_text, commits, partial=False, budget=None):
         budget = BACKFILL_BUDGET if budget is None else budget
         rx, at = _compile(rule["pattern"])[0], [None]
         sources = ((p, t) for p, t in (files_text or {}).items() if isinstance(t, str) and in_scope(rule, [p]))
-        capped = not _timer_ok()
-        got, slow = _timed(lambda: _hits(rx, sources, capped, at), budget)
+        capped, deadline = not _timer_ok(), time.monotonic() + budget
+        got, slow = _timed(lambda: _hits(rx, sources, capped, at, deadline), budget)
         if slow:
             return (f"pattern too slow: gave up after {budget:g}s in {at[0]}; it cannot be a rule as it is. "
                     f"Simplify it"), -1

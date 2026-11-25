@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -777,8 +778,56 @@ class TestLearn(unittest.TestCase):
         self.assertEqual(R.flagged(R.active_rules(self.repo, self.user)), [])
         self.assertIsNone(R.waive(self.repo, self.user, "R-404", "x"))
 
+    def test_a_waiver_is_refused_for_a_rule_no_waiver_can_lift(self):
+        self.repo["rules"] = [rule("together", "R-001", **{"with": ["b.ts"]}), rule("forbid", "R-002", pattern="x"),
+                              rule("require", "R-003", cmd="make lint"), rule("check", "R-004", text="judge it"),
+                              rule("note", "R-005", text="fyi"), rule("forbid", "R-006", pattern="("),
+                              rule("together", "R-007", **{"with": ["b.ts"]}), rule("forbid", "R-007", pattern="y")]
+        self.user["rules"] = [rule("require", "G-001", cmd="make lint"), rule("forbid", "G-002", pattern="z")]
+        for rid in ("R-001", "R-002", "G-002"):
+            self.assertIsNone(R.unwaivable(self.repo, self.user, rid), rid)
+            self.assertIsNotNone(R.waive(self.repo, self.user, rid, "not here"), rid)
+        was = json.dumps([self.repo, self.user])
+        for rid, word in (("R-003", "require"), ("R-004", "check"), ("R-005", "note"), ("R-006", "cannot be applied"),
+                          ("R-007", "share"), ("G-001", "require"), ("R-404", "no rule")):
+            why = R.unwaivable(self.repo, self.user, rid)
+            self.assertIn(word, why or "", rid)
+            self.assertIn(rid, why)
+            self.assertTrue(len(why) <= 300 and "\n" not in why, why)
+            self.assertIsNone(R.waive(self.repo, self.user, rid, "not here"), rid)
+        self.assertEqual(json.dumps([self.repo, self.user]), was)      # nothing written, nothing counted
+        self.assertEqual([r["id"] for r in R.flagged(R.active_rules(self.repo, self.user))], [])
+
 
 class TestBackfillAndDraft(unittest.TestCase):
+    ONE_LINE = "setTimeout(f,1);" * 25000     # 400 KB, no line break: about five seconds to scan to its end
+
+    def test_a_scan_stops_near_its_budget_even_when_the_alarm_never_rings(self):
+        """The time budget must not hang on one signal arriving. With the alarm lost, the scan
+        still stops, and a scan that did not finish is never reported as clean."""
+        r = rule("forbid", scope=["**/*.js"], pattern=r"setTimeout\(.*,\s*0\)")
+        with mock.patch.object(R.signal, "setitimer", return_value=(0.0, 0.0)):
+            t = time.time()
+            msg, n = R.backfill(r, {"dist/app.min.js": self.ONE_LINE}, [], budget=0.5)
+            took = time.time() - t
+            self.assertLess(took, 2.0)
+            self.assertLess(n, 0, msg)
+            self.assertNotIn("clean", msg)
+            self.assertIn("too slow", msg)
+            t = time.time()
+            out = R.apply([r], ["dist/app.min.js"], {"dist/app.min.js": [self.ONE_LINE]}, budget=0.5)
+            self.assertLess(time.time() - t, 2.0)
+            self.assertEqual(len(out["violations"]), 1)
+            self.assertIn("too slow", out["violations"][0]["detail"])
+
+    def test_a_scan_that_finishes_after_its_budget_did_not_finish_in_it(self):
+        r = rule("forbid", scope=["**/*.js"], pattern="setTimeout")
+        clock = iter([0, 0, 0])                # the scan itself sees no time pass; then 100 seconds have
+        with mock.patch.object(R.signal, "setitimer", return_value=(0.0, 0.0)), \
+                mock.patch.object(R.time, "monotonic", side_effect=lambda: next(clock, 100)):
+            msg, n = R.backfill(r, {"a.js": "fine"}, [], budget=10)
+        self.assertLess(n, 0, msg)
+        self.assertNotIn("clean", msg)
     def test_a_forbid_rule_counts_where_the_codebase_already_has_the_pattern(self):
         r = rule("forbid", scope=["**/*.tsx"], pattern="setTimeout")
         msg, n = R.backfill(r, {"a.tsx": "setTimeout(x)\nsetTimeout(y)", "b.ts": "setTimeout(z)"}, [])

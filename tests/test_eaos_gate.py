@@ -12,8 +12,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib import machinery, util
+from unittest import mock
 
 EAOS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "eaos", "runtime", "eaos")
+
+
+def runtime():
+    """The runtime script loaded as a module, for the few things that cannot be seen from outside."""
+    loader = machinery.SourceFileLoader("eaos_runtime", EAOS)
+    mod = util.module_from_spec(util.spec_from_loader("eaos_runtime", loader))
+    loader.exec_module(mod)
+    return mod
 
 
 class GateCase(unittest.TestCase):
@@ -413,6 +423,43 @@ class TestLearnedRules(GateCase):
         out = self.start("--learn", json.dumps({"op": "widen", "id": "R-001", "with": ["src/export-job.ts"]}))
         self.assertIn("LEARNED: widened R-001", out)
         self.assertEqual(self.rules()["rules"][0]["with"], ["src/user.ts", "src/export-job.ts"])
+
+    def test_a_waiver_no_rule_can_take_is_refused_in_one_line_and_never_written(self):
+        self.set_rules(rules=[{"id": "R-001", "form": "require", "scope": ["src/**"], "cmd": "true # R-001",
+                               "why": "w", "waived": [{"at": "t", "task": "T-0", "reason": "x"}]}])
+        self.start()
+        before = self.raw_rules()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK, "--waive", "R-001=not needed here")
+        self.assertEqual(rc, 0, out + err)
+        refused = [ln for ln in out.splitlines() if "WAIVE" in ln]
+        self.assertEqual(len(refused), 1, out)
+        self.assertRegex(refused[0], r"^WAIVE REFUSED: R-001 is a require rule")
+        self.assertNotIn("FLAG", out)
+        self.assertEqual(self.raw_rules(), before)                 # nothing written, nothing counted
+        self.assertIn("true # R-001", [c["cmd"] for c in self.state()["checks"]])   # and its command still ran
+
+    def test_a_new_pattern_is_run_over_the_codebase_once_so_its_time_budget_is_one_budget(self):
+        rt = runtime()
+        R = rt._mod("eaos_rules")
+
+        class X:
+            git = staticmethod(lambda *a, **k: "src/a.ts\0")
+            tracked_text = staticmethod(lambda: {"src/a.ts": "fine\n"})
+            recent_commits = staticmethod(lambda: [])
+
+        lesson = json.dumps({"form": "forbid", "scope": ["src/**"], "pattern": "debugger", "why": "w"})
+        repo, user = R.empty(), R.empty()
+        with mock.patch.object(R, "backfill", wraps=R.backfill) as scan, mock.patch.object(rt, "_save_rules"):
+            lines = rt.apply_learn(R, X, repo, user, [lesson], "T-001")
+        self.assertEqual(scan.call_count, 1, lines)
+        self.assertEqual(lines, ["LEARNED: R-001 (forbid, repo); the codebase is clean of it"])
+        with mock.patch.object(R, "backfill", return_value=("pattern too slow: gave up", -1)) as scan, \
+                mock.patch.object(rt, "_save_rules") as save:
+            lines = rt.apply_learn(R, X, repo, user, [lesson.replace("debugger", "slow")], "T-001")
+        self.assertEqual((scan.call_count, save.call_count), (1, 0))
+        self.assertIn("LEARN REJECTED: pattern too slow", lines[0])
+        self.assertEqual(([r["id"] for r in repo["rules"]], repo["last_id"]), (["R-001"], 1))   # put back whole
 
     def test_the_rules_verb_lists_what_applies_and_starts_a_goal_items_gate(self):
         self.set_rules(rules=[json.loads(self.TOGETHER) | {"id": "R-001"}])
