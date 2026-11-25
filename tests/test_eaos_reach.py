@@ -88,6 +88,42 @@ class TestChange(RepoCase):
         self.write("src/b.ts", "mine\n")
         self.assertEqual(X.change(base, self.d)["files"], ["src/b.ts"])
 
+    def test_a_file_whose_time_changed_and_content_did_not_was_not_modified_at_the_start(self):
+        # A copied or restored work tree: every file has a new time and the index has the old
+        # one. Nothing was modified, and the baseline must not say that anything was.
+        self.commit("code", ("src/a.ts", "one\n"), ("src/b.ts", "one\n"), ("top.txt", "t\n"))
+        for p in ("src/a.ts", "src/b.ts", "top.txt"):
+            os.utime(os.path.join(self.d, p), (1_000_000_000, 1_000_000_000))
+        self.write("src/b.ts", "really edited\n")
+        os.chmod(os.path.join(self.d, "top.txt"), 0o755)
+        with open(os.path.join(self.d, ".git", "index"), "rb") as f:
+            index = f.read()
+        base = X.baseline(self.d)
+        self.assertEqual(sorted(base["dirty"]), ["src/b.ts", "top.txt"])   # content, and mode
+        self.assertIsNone(base["error"])
+        sub = X.baseline(os.path.join(self.d, "src"))
+        self.assertEqual((sorted(sub["dirty"]), sorted(sub["outside"])), (["b.ts"], ["top.txt"]))
+        with open(os.path.join(self.d, ".git", "index"), "rb") as f:
+            self.assertEqual(f.read(), index)                              # and git was only read
+
+    def test_a_binary_file_whose_time_changed_and_content_did_not_is_not_a_change(self):
+        # git prints "-\t-" for a binary file it has not compared, so each one is compared here.
+        blob = bytes(range(256)) * 8
+        self.commit("art", ("img/same.png", blob), ("img/edited.png", blob), ("img/mode.png", blob),
+                    ("img/later.png", blob))
+        for p in ("img/same.png", "img/edited.png", "img/mode.png"):
+            os.utime(os.path.join(self.d, p), (1_000_000_000, 1_000_000_000))
+        self.write("img/edited.png", blob + b"\0more")
+        os.chmod(os.path.join(self.d, "img/mode.png"), 0o755)
+        base = X.baseline(self.d)
+        self.assertEqual(sorted(base["dirty"]), ["img/edited.png", "img/mode.png"])
+        # The same after the start: a time that changes during the task is not the task's work.
+        os.utime(os.path.join(self.d, "img/later.png"), (1_100_000_000, 1_100_000_000))
+        ch = X.change(base, self.d)
+        self.assertEqual((ch["files"], ch["unread"], ch["error"]), ([], {}, None))
+        self.write("img/later.png", blob + b"\0changed by the task")
+        self.assertEqual(X.change(base, self.d)["files"], ["img/later.png"])
+
     def test_a_dirty_file_the_task_then_edits_does_count(self):
         self.commit("code", ("src/a.ts", "one\n"))
         self.write("src/a.ts", "someone else's edit\n")

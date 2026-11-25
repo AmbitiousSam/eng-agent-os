@@ -64,9 +64,9 @@ def _run(args, cwd=None, timeout=20):
     Reading must leave the repository as it was: another session may be staging or committing
     in it. GIT_OPTIONAL_LOCKS=0 keeps `git status` and its kind from taking the index lock, but
     `git diff` does not obey it: it refreshes the index and writes it back unless
-    diff.autoRefreshIndex is off. With that off, `diff --name-only` may name a file whose
-    content is unchanged and only its time differs (baseline() then hashes one path too many,
-    which costs nothing); `--numstat` and the patch compare content and stay exact."""
+    diff.autoRefreshIndex is off. With that off, `diff --name-only` names a file whose content
+    is unchanged and only its time differs, so nothing here asks it what changed; `--numstat`
+    and the patch compare content and stay exact."""
     try:
         r = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "diff.autoRefreshIndex=false",
                             *args], cwd=cwd or os.getcwd(),
@@ -228,6 +228,50 @@ def _standing(top):
     return out
 
 
+def _same_as_commit(top, against, paths):
+    """The paths among these that hold in the work tree exactly what the commit `against` holds.
+
+    With the index not refreshed, `git diff --numstat` prints "-\\t-" for a binary file whose
+    time differs from the index without comparing it: a copied or restored work tree would give
+    every font and image as changed. Each such path is compared here by content (the hash git
+    would store for it, clean filters applied) and by file mode. Anything that cannot be
+    compared (git failing, a missing file, a link, a submodule) is not in the answer, and so
+    stays a change."""
+    paths = [p for p in paths if os.path.isfile(os.path.join(top, p))
+             and not os.path.islink(os.path.join(top, p))]
+    same = set()
+    if not paths:
+        return same
+    modes = git("config", "--type=bool", "--get", "core.fileMode", cwd=top)
+    modes = (modes or "true").strip() != "false"          # unset: git compares modes
+    for i in range(0, len(paths), 100):
+        part = paths[i:i + 100]
+        tree = git("ls-tree", "-z", against, "--", *part, cwd=top, timeout=60)
+        hashes = git("hash-object", "--", *part, cwd=top, timeout=60)
+        if tree is None or hashes is None:
+            continue
+        hashes = hashes.split("\n")[:len(part)]
+        if len(hashes) != len(part):
+            continue
+        held = {}
+        for rec in tree.split("\0"):
+            meta, tab, path = rec.partition("\t")
+            meta = meta.split()
+            if tab and len(meta) == 3 and meta[1] == "blob":
+                held[path] = (meta[0], meta[2])
+        for path, sha in zip(part, hashes):
+            mode, was = held.get(path, (None, None))
+            if was is None or was != sha.strip() or mode not in ("100644", "100755"):
+                continue
+            try:
+                runs = bool(os.stat(os.path.join(top, path)).st_mode & 0o100)
+            except OSError:
+                continue
+            if not modes or runs == (mode == "100755"):
+                same.add(path)
+    return same
+
+
 def baseline(cwd=None):
     """What the workspace looked like when the task began: the commit, and a content hash of
     every path that was already modified or untracked, so their state is not taken for the
@@ -253,12 +297,27 @@ def baseline(cwd=None):
     out["head"] = _commit("HEAD", top)
     out.update(_standing(top))
     against = out["head"] or _empty_tree(top)
-    names = None if against is None else git("diff", "--name-only", "-z", "--no-renames", against, "--", cwd=top)
+    # --numstat, never --name-only: with the index not refreshed, --name-only names every file
+    # whose time differs from the index (all of them in a copied or restored work tree), and
+    # each would be taken for a path modified before the task. --numstat compares content.
+    stat = None if against is None else git("diff", "--numstat", "-z", *_DIFF, against, "--", cwd=top,
+                                            timeout=60)
     others = _untracked(top)
-    if names is None or others is None:
+    if stat is None or others is None:
         out["error"] = "git could not list what was already modified or untracked here"
         return out
-    for t in sorted(set(p for p in names.split("\0") if p) | set(others)):
+    names, uncompared = set(), []
+    for rec in stat.split("\0"):
+        if rec:
+            a, d, path = (rec.split("\t", 2) + ["", ""])[:3]
+            if not path:
+                out["error"] = "git diff --numstat printed something that could not be read"
+                return out
+            names.add(path)
+            if "-" in (a, d):
+                uncompared.append(path)
+    names -= _same_as_commit(top, against, uncompared)
+    for t in sorted(names | set(others)):
         if not t.startswith(prefix):
             out["outside"][t] = file_hash(os.path.join(top, t))
         elif not _skip(t[len(prefix):]):
@@ -477,6 +536,8 @@ def change(base, cwd=None):
             if not path or not all(x == "-" or x.isdigit() for x in (a, d)):
                 return stop("git diff --numstat printed something that could not be read")
             counts[path] = None if "-" in (a, d) else (int(a), int(d))
+    for path in _same_as_commit(top, against, [p for p, c in counts.items() if c is None]):
+        del counts[path]        # a binary file git did not compare, and that is what it was
     others = _untracked(top)
     if others is None:
         return stop("git could not list untracked files, so new files are not known")
