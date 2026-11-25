@@ -21,8 +21,13 @@ class GateCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cwd = os.path.join(os.path.realpath(self.tmp.name), "repo")
         os.makedirs(self.cwd)
-        self.env = dict(os.environ, EAOS_USER_HOME=os.path.join(self.tmp.name, "userhome"))
-        self.env.pop("EAOS_SESSION_ID", None)
+        # Never the developer's git configuration: neither for the git these tests run nor for
+        # the git the runtime runs (it inherits this environment).
+        self.env = dict(os.environ, EAOS_USER_HOME=os.path.join(self.tmp.name, "userhome"),
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for k in ("EAOS_SESSION_ID", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF",
+                  "GIT_DIFF_OPTS"):
+            self.env.pop(k, None)
         self.git("init", "-q")
         self.write("package.json", json.dumps({"scripts": {"lint": "true", "test": "true"}}))
         self.write("src/plan.ts", "export const plan = 1\n")
@@ -37,7 +42,7 @@ class GateCase(unittest.TestCase):
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.cwd,
-                       check=True, capture_output=True)
+                       env=self.env, check=True, capture_output=True)
 
     def write(self, path, text):
         full = os.path.join(self.cwd, path)
@@ -98,6 +103,35 @@ class GateCase(unittest.TestCase):
         self.eaos("verify", tid, "--criterion", "CHK-1", "--verdict", "verified", "--evidence", "ran lint and test")
 
     OK = "AC-1=verified: lint and test ran through the gate"
+
+
+class TestTheDevelopersGitConfigIsNeverUsed(GateCase):
+    """A global git config that signs commits with a gpg that fails, and prints diffs without
+    prefixes: neither the git these tests run nor the git the runtime runs may read it."""
+
+    def setUp(self):
+        self.cfg = tempfile.NamedTemporaryFile("w", suffix=".gitconfig", delete=False)
+        self.cfg.write("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n"
+                       "[diff]\n\tnoprefix = true\n")
+        self.cfg.close()
+        self.addCleanup(os.remove, self.cfg.name)
+        was = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+        os.environ["GIT_CONFIG_GLOBAL"] = self.cfg.name
+        os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+
+        def restore():
+            for k, v in was.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.addCleanup(restore)
+        super().setUp()
+
+    def test_a_task_runs_start_to_finish_under_a_hostile_global_config(self):
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.commit("a commit made during the task")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["status"], "closed")
 
 
 class TestStartCall(GateCase):
@@ -487,7 +521,7 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
     def test_a_repository_with_no_commit_is_a_repository_and_its_history_is_unknown(self):
         fresh = os.path.join(os.path.realpath(self.tmp.name), "fresh")
         os.makedirs(os.path.join(fresh, "src"))
-        subprocess.run(["git", "init", "-q"], cwd=fresh, check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q"], cwd=fresh, env=self.env, check=True, capture_output=True)
         with open(os.path.join(fresh, "src", "a.ts"), "w") as f:
             f.write("export const a = 1\n")
         self.eaos_in(fresh, "init")
