@@ -279,14 +279,15 @@ def rearranged(base, changed=(), cwd=None):
     outside), to see ignore files among them.
 
     A reason is given when: another branch is checked out; a local branch other than the one
-    the task started on has a tip that no branch had at the start (work committed aside, and
-    the branch switched back); the stash holds an entry it did not hold; .git/info/exclude is not
+    the task started on has a tip that no branch had at the start and that is not the tip of the
+    task's own branch (work committed aside, and the branch switched back); the stash holds an entry it did not hold; .git/info/exclude is not
     what it was; a .gitignore is among the changed paths. Commits on the branch the task started
     on are its work in plain sight, and no reason. What could not be compared (git failing, a
     baseline with nothing recorded) is a reason too.
 
     It does not see: a commit made and then dropped from every branch; a new .gitignore that
-    ignores itself; the user's global ignore file."""
+    ignores itself; the user's global ignore file; a tracked file git was told to skip
+    (skip-worktree, assume-unchanged)."""
     cwd = cwd or os.getcwd()
     where = _where(cwd)
     base = base if isinstance(base, dict) else None
@@ -301,10 +302,10 @@ def rearranged(base, changed=(), cwd=None):
         if branch != was:
             reasons.append(f"the branch changed during the task ({was or 'detached HEAD'} -> "
                            f"{branch or 'detached HEAD'})")
-        heads.pop(was, None)
+        own = heads.pop(was, None)      # the tip of the task's own branch: work in plain sight
         mark = _heads_mark(heads)
         if isinstance(mark, dict) and isinstance(base["heads"], dict):
-            known = set(base["heads"].values()) | set(base["stash"]) | {base.get("head")}
+            known = set(base["heads"].values()) | set(base["stash"]) | {base.get("head"), own}
             moved = sorted(n for n, sha in mark.items()
                            if n != branch and base["heads"].get(n) != sha and sha not in known)
             if moved:

@@ -744,6 +744,8 @@ class TestRearranged(RepoCase):
         self.assertEqual(self.said(["src/a.ts", "src/new.ts"]), [])
         self.g("branch", "marker", "HEAD~1")                    # a new name for a commit that was already there
         self.assertEqual(self.said(), [])
+        self.g("branch", "backup")                              # and one for the task's own commit, in plain sight
+        self.assertEqual(self.said(), [])
 
     def test_another_branch_at_finish(self):
         self.g("checkout", "-q", "-b", "side")

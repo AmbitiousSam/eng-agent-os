@@ -205,7 +205,9 @@ patterns and notes, which the gate catches cheaply. Anything left out is counted
 the cost of one response. That read-only listing is the one new verb in this design. A plan with so many paths that the answer overflows badly is reported
 in one line as a sign the work may be a goal; the lead still decides.
 
-**Goals.** Unchanged. Each item is its own task and makes its own start call for its own paths.
+**Goals.** Each item is its own task and makes its own start call for its own paths. An item is
+created when the goal is cut into items, so by its start call the code has usually changed: its
+gate is then late (see "Command"), and its checker runs.
 
 **Limits.** It answers only for the paths named. Unplanned edits are picked up by the gate. The
 history line needs git history. A lead that edits a planned path before calling it still gets the
@@ -259,7 +261,7 @@ makes the reach unknown; the gate names which, the checker runs, and the paths g
 | A changed file whose users cannot be searched for (a language other than JS/TS and Python, a script with no extension, a name used in more than 200 files, a lookup that failed or ran out of time) | That file |
 | History that cannot be read (no commit yet, git failing) | Every changed file |
 | Another branch is checked out than at the start call | Nothing: the work may be on the other branch |
-| A local branch other than the task's own has a tip that no branch had at the start (work committed aside, and the branch switched back) | Nothing: the branch is named in the reason |
+| A local branch other than the task's own has a tip that no branch had at the start, and that is not the tip of the task's own branch (work committed aside, and the branch switched back) | Nothing: the branch is named in the reason |
 | The stash holds an entry it did not hold at the start call | Nothing |
 | A `.gitignore` is among the changed files, or `.git/info/exclude` is not what it was | The `.gitignore`: the checker says what it hides now |
 | The branch, the stash or the ignore file could not be compared with the start (git failing, a task started before they were recorded) | Nothing |
@@ -268,13 +270,14 @@ makes the reach unknown; the gate names which, the checker runs, and the paths g
 
 Commits on the branch the task started on, and a stash entry that was already there, are no
 reason: that work is in plain sight. The check for moved work does not see a commit that was
-made and then dropped from every branch, a new `.gitignore` that ignores itself, or the user's
-global ignore file.
+made and then dropped from every branch (reset, or its branch deleted), a new `.gitignore` that
+ignores itself, the user's global ignore file, or a tracked file git was told to skip
+(`skip-worktree`, `assume-unchanged`).
 
 The list holds at most 15 places, the heaviest first: the rules themselves (the rules file
-edited outside the runtime, a rule removed in the task); anything in a critical path; what a
-change-together rule or history ties to the change, a waived rule's places included; files that
-use a changed file; and last what the gate could not look at. When the cap cuts the list, the
+edited outside the runtime, a rule removed in the task); anything in a critical path; the places
+a waived change-together rule let go, and what history ties to the change; files that use a
+changed file; and last what the gate could not look at. When the cap cuts the list, the
 places cut are kept in the task state and written to `.eaos/T-nnn/places-cut.txt`. The line
 that counts them names that file, and the checker says in its own verdict how it covered them.
 
@@ -396,7 +399,8 @@ Known, and left as they are.
 - **`keep` on a flagged rule is permanent.** A rule marked kept is never flagged again, however
   often it is waived afterwards.
 - **A bare file name in `with` is satisfied by any file of that name.** `usage-job.ts` is met by
-  a change to any `usage-job.ts` in the repository. A warning is given when the rule is learned.
+  a change to any `usage-job.ts` in the repository. A warning is given when the rule is learned
+  and several files carry the name.
 
 ## Fitting it in
 
