@@ -3948,10 +3948,13 @@ def gate_begin(task_id, planned, learn=None):
                                f"starting commit will count as this task's change", 300))
     else:
         branch = (X.git("branch", "--show-current") or "").strip()
-        n = len(base.get("dirty") or {})
-        lines.append((f"tree: {n} uncommitted path(s) already here that are not this task's; "
-                      f"never stage, commit or revert them" if n else "tree: clean")
-                     + (f" (branch {branch})" if branch else ""))
+        mine = len(_claimed(R, base, planned or state.get("paths")))
+        n = len(base.get("dirty") or {}) - mine + len(base.get("outside") or {})
+        tree = [f"{n} uncommitted path(s) already here that are not this task's; never stage, commit or "
+                f"revert them"] if n else []
+        if mine:
+            tree.append(f"{mine} planned path(s) already modified count as this task's change")
+        lines.append("tree: " + ("; ".join(tree) or "clean") + (f" (branch {branch})" if branch else ""))
     lines += _ignored_lines(R, repo, user)
     if planned:
         rules = R.active_rules(repo, user)
@@ -3985,6 +3988,12 @@ def gate_begin(task_id, planned, learn=None):
                 state["gate"]["user_rules"] = _user_rules_on_disk(R, repo)
                 save_state(task_id, state)
     return lines
+
+def _claimed(R, base, planned):
+    """The paths already modified when the task began that it planned to change. They count as
+    the task's own change, whole: a lead that edits first and makes the start call second does
+    not get those edits past the rules."""
+    return sorted(p for p in ((base or {}).get("dirty") or {}) if any(R.path_match(p, pl) for pl in planned or []))
 
 def _users_known(X, files):
     """-> ({changed file: [files that use it]}, [changed files whose users could not all be
@@ -4074,13 +4083,25 @@ def gate_run(args):
 
     # 0. what changed. When git cannot say, nothing below can be trusted: stop before anything
     # is learned, waived, run, recorded or closed.
-    ch = X.change(gate.get("baseline"))
+    base = gate.get("baseline")
+    claimed = _claimed(R, base, state.get("paths"))
+    ch = X.change(dict(base, dirty={p: h for p, h in base["dirty"].items() if p not in claimed}) if claimed else base)
     if ch.get("error"):
         print(_one_line(f"GATE STOPPED: {args.id}: {ch['error']}. Nothing was checked, recorded or closed"
                         + (", and --learn/--waive were not applied" if learn or waivers else "")
                         + ". Put the repository right (git status) and run finish again.", 420))
         sys.exit(1)
     files, outside, unread = ch["files"], list(ch.get("outside") or []), dict(ch.get("unread") or {})
+    # What was already modified when the task began, was not planned, and is as it was: nobody
+    # judged it here. Said in one line, and only when there is any.
+    top = []
+
+    def from_here(t):       # a path from the top of the repository, as seen from this directory
+        top[:] = top or [(X.git("rev-parse", "--show-toplevel") or "").rstrip("\n")]
+        return os.path.relpath(os.path.join(top[0], t), os.path.realpath(os.getcwd())) if top[0] else t
+
+    stale = sorted([p for p in ((base or {}).get("dirty") or {}) if p not in claimed and p not in files]
+                   + [from_here(t) for t in ((base or {}).get("outside") or {}) if t not in outside])
 
     # the rules file, before the runtime writes to it itself in this call
     now_hash = _rules_hash(X)
@@ -4112,6 +4133,9 @@ def gate_run(args):
     less = []
     notes = _ignored_lines(R, repo, user) + apply_learn(R, X, repo, user, learn, args.id, lessened=less)
     _rules_took_away(args.id, less)
+    if stale:
+        notes.append(_one_line(f"{len(stale)} path(s) already modified before this task began were not judged: "
+                               + ", ".join(stale[:3]) + (f" (+{len(stale) - 3} more)" if len(stale) > 3 else ""), 400))
     waived, touched = set(), set()
     for rid, reason in waivers:
         refused = R.unwaivable(repo, user, rid)
@@ -4212,10 +4236,8 @@ def gate_run(args):
     cand += sorted((W_USES, u, f"uses {os.path.basename(f)}") for f, us in users.items() for u in us if u not in changed)
     outside_shown = {}
     if outside:
-        top = (X.git("rev-parse", "--show-toplevel") or "").rstrip("\n")
-        here = os.path.realpath(os.getcwd())
         unknown.append(f"{len(outside)} path(s) changed outside this directory")
-        outside_shown = {t: os.path.relpath(os.path.join(top, t), here) if top else t for t in outside}
+        outside_shown = {t: from_here(t) for t in outside}
         cand += [(W_UNSEEN, shown, "changed outside the directory eaos runs in: no rule or check saw it")
                  for shown in outside_shown.values()]
     if unread:

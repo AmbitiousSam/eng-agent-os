@@ -575,7 +575,7 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         rc, out, err = self.eaos_in(fresh, "task", "new", "t", "--brief", "--paths", "src/a.ts", "--criterion", "AC-1: ok")
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("not a git repository", out)
-        self.assertIn("tree: 1 uncommitted path(s) already here", out)
+        self.assertIn("tree: 1 planned path(s) already modified count as this task's change", out)
         with open(os.path.join(fresh, ".eaos", "T-001", "state.json")) as f:
             base = json.load(f)["gate"]["baseline"]
         self.assertEqual((base["git"], base["head"], base["error"], base["outside"], sorted(base["dirty"])),
@@ -746,6 +746,81 @@ class TestTheRulesFileIsWatched(GateCase):
         import hashlib
         self.assertEqual(self.state()["gate"]["rules_hash"], hashlib.sha256(self.raw_rules()).hexdigest())
         self.assertEqual(self.state("T-002")["gate"]["rules_hash"], hashlib.sha256(self.raw_rules()).hexdigest())
+
+
+class TestWhatWasAlreadyModifiedAtTheStart(GateCase):
+    """A file already modified when the task begins is somebody's work. If the task planned to
+    change it, it is the task's. Otherwise it is not judged, and finish says how many were not."""
+
+    TOGETHER = {"id": "R-001", "form": "together", "scope": ["src/plan.ts"], "with": ["src/user.ts"], "why": "w"}
+    FORBID = {"id": "R-002", "form": "forbid", "scope": ["src/**"], "pattern": "plan = 7", "why": "never 7"}
+
+    def unjudged(self, out):
+        return [ln for ln in out.splitlines() if "not judged" in ln]
+
+    def test_a_planned_path_edited_before_the_start_call_is_the_tasks_change(self):
+        self.set_rules(rules=[self.TOGETHER, self.FORBID])
+        self.commit("the rules")
+        self.write("src/plan.ts", "export const plan = 7\n")              # edited first, start call second
+        self.write("src/other.ts", "someone else\n")
+        out = self.start(paths="src/plan.ts")
+        tree = [ln for ln in out.splitlines() if ln.startswith("tree:")]
+        self.assertEqual(len(tree), 1, out)
+        self.assertIn("tree: 1 uncommitted path(s) already here that are not this task's", tree[0])
+        self.assertIn("1 planned path(s) already modified count as this task's change", tree[0])
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule R-001 (together): not changed: src/user.ts", out)   # the rules saw the early edit
+        self.assertIn("rule R-002 (forbid): src/plan.ts: export const plan = 7", out)
+        said = self.unjudged(out)
+        self.assertEqual(len(said), 1, out)
+        self.assertEqual(said[0], "1 path(s) already modified before this task began were not judged: src/other.ts")
+
+    def test_a_planned_directory_claims_what_is_under_it_and_a_clean_tree_adds_no_line(self):
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.write("src/fresh.ts", "export {}\n")
+        self.write("src/more1.ts", "export {}\n")
+        self.write("src/more2.ts", "export {}\n")
+        out = self.start(paths="src/")
+        self.assertIn("tree: 4 planned path(s) already modified count as this task's change", out)
+        self.assertNotIn("not this task's", out)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("size: 4 files", out)
+        self.assertEqual(self.unjudged(out), [])
+
+    def test_the_line_counts_only_what_stayed_as_it_was_and_names_three(self):
+        for i in range(5):
+            self.write(f"notes/n{i}.md", "not mine\n")
+        self.write("README.md", "not mine either\n")
+        self.start()
+        self.write("notes/n0.md", "now it is mine\n")                    # changed during the task: judged
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.unjudged(out), ["5 path(s) already modified before this task began were not judged: "
+                                              "README.md, notes/n1.md, notes/n2.md (+2 more)"])
+
+    def test_the_checker_is_told_too_and_once(self):
+        self.write("src/other.ts", "someone else\n")
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.finish()
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertEqual(len(self.unjudged(out)), 1, out)
+
+    def test_a_path_asked_about_later_is_claimed_at_finish_and_the_starting_point_stays(self):
+        self.write("src/plan.ts", "export const plan = 7\n")
+        self.set_rules(rules=[self.FORBID])
+        self.start()
+        was = self.state()["gate"]["baseline"]
+        self.eaos("rules", "T-001", "--paths", "src/plan.ts")
+        self.assertEqual(self.state()["gate"]["baseline"], was)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rule R-002 (forbid): src/plan.ts", out)
+        self.assertEqual(self.unjudged(out), [])
 
 
 class TestUserLevelRulesAreWatched(GateCase):
