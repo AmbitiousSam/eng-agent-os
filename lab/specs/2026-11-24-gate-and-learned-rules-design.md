@@ -116,7 +116,8 @@ errs toward checking. The human is never required to edit the file before work b
 
 **Missing parts.** No `checks` that apply to the changed paths: the gate says so, and the
 existing rule still holds, that a task which changed files needs one executed check before it
-can finish. No `critical` or `checker_when`: the built-in limits apply.
+can finish. A check that fails exactly as it did before the task (Part 3, "A check that fails")
+counts as that executed check. No `critical` or `checker_when`: the built-in limits apply.
 
 **A part that cannot be read.** Never skipped. A rule, a check, a critical entry or a limit the
 reader does not understand is a problem of the file (see "Failure handling"). If one reaches
@@ -170,6 +171,36 @@ unknown").
 It records a hash of `eaos.rules.json` as well, and the id and a hash of every user-level rule in
 force in the repository (Part 4, "Safeguards").
 
+**The checks as they stand before the task.** In a repository whose lint, types or tests are
+already red, a gate that stops on any failing check stops every task, and each one comes back to
+the human. So the call that turns the gate on runs each check that applies to the planned paths
+once: every check when no paths were given, and the command of a learned required-check rule
+that is in scope. They run one at a time, with the time limit `eaos check` has. For each check
+the call keeps its name, its command and its exit code. For one that fails it also keeps the
+lines it printed, as a multiset: from each line the colour codes, the path of the working
+directory, every number (line and column, a count, a duration) and the amount of white space
+are taken out, empty lines are dropped, and what is left is stored as a short hash with a
+count. Two runs that fail the same way give the same multiset, wherever the failures now sit.
+
+A check has no starting result when it timed out, printed nothing, printed more than 5,000
+different lines, or changed files while it ran. Files a check wrote at the start count as
+already there, not as the task's change.
+
+This is kept beside the task in `.eaos/T-nnn/checks-start.json`, not in its state. The result
+of a check is also kept under `.eaos/checks-start/`, named by its command, the starting commit
+and the hashes of the files already modified, so a second task that starts from the same tree
+does not run the check again. The start call therefore takes as long as the checks it has to
+run, once per tree.
+
+**Planned paths that name nothing.** Paths are read from the directory the call runs in. When
+that directory is below the top of the git repository, and a planned path names nothing as
+given but does once the directory's own prefix is taken off (`platform/src/app/page.ts`, given
+from `platform/`), the path without the prefix is used and one line says so. Without this no
+rule could match such a path, and a file already modified could not be taken as the task's. A
+planned path that names nothing at all (no file, no directory, no tracked file it covers, and
+not plainly a file to be created in a directory that exists) stays as given, and one warning
+line lists up to three such paths and how many there are.
+
 Both calls only read git. No git command they run takes the index lock or rewrites the index,
 so another session may stage or commit in the same repository meanwhile.
 
@@ -179,7 +210,9 @@ so another session may stage or commit in the same repository meanwhile.
 2. Creates the task and records the criteria and scenarios. Ids are fixed here, as today, and
    scenarios recorded here count as written before the build.
 3. Reads the working tree.
-4. For the planned paths, looks up what applies: learned rules in scope, files that history says
+4. Runs the checks that apply to the planned paths, unless another task already ran them from
+   this same tree, and keeps what the failing ones printed.
+5. For the planned paths, looks up what applies: learned rules in scope, files that history says
    usually change with them, critical paths they reach, and the checks the gate will run.
 
 **What it prints.** A capped answer. Illustration:
@@ -195,6 +228,11 @@ planned: platform/src/lib/plan-resolver.ts
 gate will run: lint, typecheck, test
 when done: eaos finish T-014
 ```
+
+When every check passes, the answer is exactly this. When one or more already fail, one line is
+added before the last, and no more: `already failing before this task: lint; finish will block
+only on failure lines that are new`. A check that has no starting result is named in that same
+line with the reason, and `finish` will block while it fails.
 
 **The cap.** It limits what is printed, never what is enforced: the gate applies every rule in
 scope whether or not it was shown. The ceiling is the existing lead board budget (1,500 tokens);
@@ -228,12 +266,31 @@ new verb.
    with one line: nothing is learned, waived, run, recorded or closed.
 2. Runs the checks from the rules file that apply to those paths and records each against the
    current code, as `check` does today. This keeps "a check must execute after the last edit"
-   without the lead having to remember it.
+   without the lead having to remember it. A check that fails is held against what it printed
+   at the start call (see "A check that fails").
 3. Applies the learned rules to the change.
 4. Works out the reach: files the rules tie to the change; files history says usually move with
    it; files that use what changed; and whether any of these sit in a critical path.
 5. Decides whether the checker runs.
 6. Records verdicts and closes, or stops and says why.
+
+**A check that fails.** The gate stops on new failures, not on old ones.
+
+| At the start call the check | At `finish`, when it fails |
+|---|---|
+| passed | Not ready, in the one line there always was. |
+| failed, and what it printed was kept | The new lines are those there are more of now than at the start. None: one line says the check is still failing as before the task with no new failure lines, it does not stop the finish, and it counts as the executed check a task that changed files needs. Some: not ready, and only the new lines are printed, as the tool printed them, at most 15 and then a count, with the path of the full log. A different exit code is a new failure even with no new line. |
+| has no starting result: it was not run then (it did not apply to the planned paths, or it was added since), or see Part 2 | Not ready, and the line says there is no starting result to compare with, and why. |
+
+A check that failed at the start and passes now is a pass. The closing line of `finish` and the
+report name every check that was already failing, so the human's walkthrough is honest about it.
+A check found failing as before is not run again by a later `finish` on the same code.
+
+When a planned path was already modified at the start call, or the gate was turned on late for
+a task that is not a goal item, what the check printed "before the task" was taken with this
+task's edits already in the tree, and a failure they added looks old. The comparison is still
+made, but nobody has told old from new: the reach is unknown, the checker runs, and those paths
+are on its list.
 
 **What decides the checker.**
 
@@ -284,7 +341,8 @@ that counts them names that file, and the checker says in its own verdict how it
 **Three outcomes,** each a short capped message.
 
 - **Done.** Verified, or conditional with what is left for the human. The task closes.
-- **Not ready.** A check failed or a learned rule is broken; each is named. The lead fixes it and
+- **Not ready.** A check has a failure it did not have before the task, or a learned rule is
+  broken; each is named. The lead fixes it and
   calls again, or waives a rule with a recorded reason. Waivers are counted (Part 4). Only a
   change-together or a forbidden-pattern rule can be waived. A waiver for any other rule, or for
   one that cannot be applied, is refused in one line and not recorded.
@@ -408,6 +466,16 @@ Known, and left as they are.
   the checker and for the human reading the diff.
 - **Files already modified before the start call, outside the planned paths, are not judged.**
   `finish` says how many there were.
+- **A failure that moves is not seen when the tool's lines do not carry the path.** Failure
+  lines are compared without their numbers. One error fixed in a file and the same error, with
+  the same message text, added in another is the same multiset of lines when the tool prints
+  the path on a line of its own, or not at all. A line that carries its path is seen.
+- **A starting result is as old as its tree, not as its tools.** It is reused by command, commit
+  and modified files. A linter upgraded in an ignored directory meanwhile is not in that name.
+- **Output that differs from run to run in more than numbers** (a random id, a temporary
+  directory name) reads as new failure lines, and blocks.
+- **A check that applies only to paths that were not planned has no starting result.** If it
+  already failed, `finish` blocks on it as it did before this comparison existed.
 
 ## Fitting it in
 
@@ -427,6 +495,7 @@ Known, and left as they are.
 | A rules file is not valid JSON, or holds anything the reader does not understand (a mistyped form, a key given twice, a part of the wrong type) | The start call still creates the task, says what is wrong in one line and carries on with what it understood. No lesson is stored and the file is not written until it is fixed. `finish` stops and names the problem. A broken file must never silently mean "no rules", and the runtime never overwrites a file it did not understand. |
 | Git cannot say what changed | `finish` stops with one line. Nothing is recorded or closed. |
 | A check command cannot run | That check is "could not run". The task can only close conditional, as today. |
+| A check times out at the start call, or the call is stopped while its checks run | The check has no starting result: `finish` blocks while it fails, and says why. The gate is already on by then. |
 | No git history, or history that cannot be read | The start call says so. At the gate the reach is unknown, so the checker runs. Rules and usage lookups still work. |
 | A reach lookup passes its time cap | Treated as unknown, so the checker runs |
 | A `--learn` entry is malformed | Rejected with the reason. The rest of the call still happens. |
@@ -438,6 +507,8 @@ Known, and left as they are.
 - Reach against a throwaway git repository with a written history.
 - The start output: cap, order, and the "+N more" line.
 - All three `finish` outcomes, and the checker's obligation on the list.
+- A check that fails before and after, with and without new lines; the reuse of a starting
+  result; and that a repository whose checks pass prints not one line more.
 - `TestWhatTheLeadSeesAgrees` extended to the start output and the `finish` message.
 - Every existing runtime test keeps passing; `--stakes` is still accepted.
 - Before release: replay on a copy of real `.eaos/` state.
