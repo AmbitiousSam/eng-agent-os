@@ -4109,6 +4109,72 @@ def _failed_check(task_id, R, c, was, said):
         lines.append(f"  (+{len(shown) - NEW_LINES_SHOWN} more new failure line(s))")
     return lines
 
+def _planned_here(R, X, planned):
+    """The planned paths as the directory EAOS runs in spells them. -> (paths, lines to print)
+
+    A lead that runs EAOS below the top of the repository and gives its paths from the top
+    (`platform/src/app/page.ts`, from `platform/`) names nothing: no rule could match, and a
+    file already modified could not be taken as the task's. Such a path is read without the
+    directory's own prefix, and one line says so. A path that names nothing either way (no
+    file, no directory, no tracked file it covers, and not plainly a file to be created in a
+    directory that exists) stays as given, and one warning line lists them. Nothing is asked of
+    git while every path is there on disk."""
+    seen = {}
+
+    def tracked():
+        if "tracked" not in seen:
+            listed = X.git("ls-files", "-z")
+            seen["tracked"] = None if listed is None else [f for f in listed.split("\0") if f]
+        return seen["tracked"]
+
+    def bare(p):
+        while p.startswith("./"):
+            p = p[2:]
+        return p.lstrip("/")
+
+    def names(p):           # True or False; None when it cannot be told
+        if bare(p) and os.path.lexists(bare(p)):
+            return True
+        files = tracked()
+        return None if files is None else any(R.path_match(f, p) for f in files)
+
+    def to_be(p):           # plainly a file to be created in a directory that exists
+        q = bare(p)
+        return (bool(q) and not q.endswith("/") and not any(ch in q for ch in "*?")
+                and os.path.isdir(os.path.dirname(q) or "."))
+
+    out, fixed, nothing, prefix = [], [], [], None
+    for p in planned or []:
+        q = p
+        if isinstance(p, str) and names(p) is False:
+            if prefix is None:
+                prefix = (X.git("rev-parse", "--show-prefix") or "").strip()
+            cut = bare(p)[len(prefix):] if prefix and bare(p).startswith(prefix) else ""
+            if cut and names(cut):
+                q = cut
+            elif to_be(p):
+                pass
+            elif cut and to_be(cut):
+                q = cut
+            else:
+                nothing.append(p)
+        if q == p:
+            out.append(p)
+        else:
+            fixed.append((p, q))
+            if q not in out:
+                out.append(q)
+    lines = []
+    if fixed:
+        lines.append(_one_line(f"{len(fixed)} planned path(s) were given from the top of the repository and are "
+                               f"read from here ({prefix}): {fixed[0][0]} -> {fixed[0][1]}"
+                               + (f" (+{len(fixed) - 1} more)" if len(fixed) > 1 else ""), 400))
+    if nothing:
+        lines.append(_one_line(f"WARNING: {len(nothing)} planned path(s) name nothing here (no file, no directory, "
+                               f"no tracked file matches), so no rule can match them: " + ", ".join(nothing[:3])
+                               + (f" (+{len(nothing) - 3} more)" if len(nothing) > 3 else ""), 400))
+    return out, lines
+
 LATE = {"changed": ("the code changed since this task was created, so the checker will run",
                     "the code changed in this task before its gate was turned on"),
         "unknown": ("this task has no starting snapshot to compare with, so the checker will run",
@@ -4145,6 +4211,7 @@ def gate_begin(task_id, planned, learn=None, created=False):
     R, repo, user, problem = _load_rules(strict=False)
     if problem:
         lines.append(_rules_problem_line(problem))
+    planned, path_lines = _planned_here(R, X, planned)
     fresh, before = None, load_state(task_id)
     if not (before.get("gate") or {}).get("on"):
         fresh = {"on": True, "baseline": X.baseline(), "at": now_iso(), "rules_hash": _rules_hash(X),
@@ -4191,7 +4258,7 @@ def gate_begin(task_id, planned, learn=None, created=False):
         if late:
             tree.append(late[0])
         lines.append("tree: " + ("; ".join(tree) or "clean") + (f" (branch {branch})" if branch else ""))
-    lines += _ignored_lines(R, repo, user)
+    lines += _ignored_lines(R, repo, user) + path_lines
     if planned:
         rules = R.active_rules(repo, user)
         commits = X.recent_commits() if is_git else None

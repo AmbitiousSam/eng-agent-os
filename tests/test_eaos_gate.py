@@ -1683,5 +1683,83 @@ exit 1
         self.assertEqual(err, "")
 
 
+class TestPlannedPathsThatNameNothing(GateCase):
+    """EAOS run from a directory below the top of the repository, with planned paths given from
+    the top: as given they name nothing, so no rule could match them. The start call reads them
+    from where it runs and says so; a path that names nothing either way is warned about."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("platform/src/app/page.ts", "export const page = 1\n")
+        self.write("platform/src/app/billing.ts", "export const bill = 1\n")
+        self.commit("a platform directory")
+        self.sub = os.path.join(self.cwd, "platform")
+        self.eaos_in(self.sub, "init")
+        self.write("platform/eaos.rules.json", json.dumps({
+            "checks": [{"name": "lint", "category": "lint", "cmd": "true"}],
+            "rules": [{"id": "R-001", "form": "together", "scope": ["src/app/page.ts"],
+                       "with": ["src/app/billing.ts"], "why": "w"}]}))
+
+    def start_below(self, paths):
+        rc, out, err = self.eaos_in(self.sub, "task", "new", "a task", "--brief", "--paths", paths,
+                                    "--criterion", "AC-1: it works")
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def corrected(self, out):
+        return [ln for ln in out.splitlines() if "top of the repository" in ln]
+
+    def test_a_path_given_from_the_top_is_read_from_the_directory_eaos_runs_in(self):
+        out = self.start_below("platform/src/app/page.ts")
+        self.assertEqual(self.corrected(out), ["1 planned path(s) were given from the top of the repository and are "
+                                               "read from here (platform/): platform/src/app/page.ts -> src/app/page.ts"])
+        self.assertIn("planned: src/app/page.ts", out.splitlines())
+        self.assertIn("rule R-001 change-together: src/app/billing.ts", out)     # the rule the lead most needs
+        with open(os.path.join(self.sub, ".eaos", "T-001", "state.json")) as f:
+            self.assertEqual(json.load(f)["paths"], ["src/app/page.ts"])
+        self.assertNotIn("WARNING", out)
+
+    def test_the_corrected_path_claims_a_file_already_modified(self):
+        self.write("platform/src/app/page.ts", "export const page = 2\n")
+        out = self.start_below("platform/src/app/page.ts")
+        self.assertIn("1 planned path(s) already modified count as this task's change", out)
+
+    def test_a_file_to_be_created_is_corrected_too_and_a_path_that_is_right_is_left_alone(self):
+        out = self.start_below("platform/src/app/new.ts,src/app/billing.ts")
+        self.assertEqual(len(self.corrected(out)), 1, out)
+        self.assertIn("platform/src/app/new.ts -> src/app/new.ts", out)
+        self.assertIn("planned: src/app/new.ts, src/app/billing.ts", out.splitlines())
+        self.assertNotIn("WARNING", out)
+
+    def test_several_are_said_in_one_line(self):
+        out = self.start_below("platform/src/app/page.ts,platform/src/app/billing.ts,platform/src")
+        self.assertEqual(self.corrected(out), ["3 planned path(s) were given from the top of the repository and are "
+                                               "read from here (platform/): platform/src/app/page.ts -> src/app/page.ts "
+                                               "(+2 more)"])
+        self.assertIn("planned: src/app/page.ts, src/app/billing.ts, src", out.splitlines())
+
+    def test_a_path_that_names_nothing_is_warned_about_in_one_line_with_three_and_a_count(self):
+        out = self.start(paths="src/nothere/a.ts,src/lonely.ts,lib/**/*.go,nope/b.ts,nope/c.ts")
+        self.assertEqual([ln for ln in out.splitlines() if ln.startswith("WARNING")],
+                         ["WARNING: 4 planned path(s) name nothing here (no file, no directory, no tracked file "
+                          "matches), so no rule can match them: src/nothere/a.ts, lib/**/*.go, nope/b.ts (+1 more)"])
+        self.assertIn("planned: src/nothere/a.ts, src/lonely.ts, lib/**/*.go, nope/b.ts, nope/c.ts", out.splitlines())
+        self.assertEqual(self.corrected(out), [])
+
+    def test_below_the_top_a_path_that_names_nothing_either_way_is_warned_about(self):
+        out = self.start_below("platform/lib/zz/a.ts")
+        self.assertEqual([ln for ln in out.splitlines() if ln.startswith("WARNING")],
+                         ["WARNING: 1 planned path(s) name nothing here (no file, no directory, no tracked file "
+                          "matches), so no rule can match them: platform/lib/zz/a.ts"])
+        self.assertEqual(self.corrected(out), [])
+
+    def test_what_names_something_or_is_about_to_is_neither_corrected_nor_warned_about(self):
+        out = self.start(paths="src/lonely.ts,src,src/*.ts,lonely.ts,src/new.ts,newfile.md,/src/plan.ts,./src/user.ts")
+        self.assertNotIn("WARNING", out)
+        self.assertEqual(self.corrected(out), [])
+        self.assertEqual(self.state()["paths"], ["src/lonely.ts", "src", "src/*.ts", "lonely.ts", "src/new.ts",
+                                                 "newfile.md", "/src/plan.ts", "./src/user.ts"])
+
+
 if __name__ == "__main__":
     unittest.main()
