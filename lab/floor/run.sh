@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TASK="${1:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
 ARM="${2:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
 REPLY="${3:-}"
-case "$ARM" in bare|eaos) ;; *) echo "arm must be bare or eaos" >&2; exit 2 ;; esac
+case "$ARM" in bare|eaos*) ;; *) echo "arm must be bare or start with eaos" >&2; exit 2 ;; esac
 MODEL="${FLOOR_MODEL:-sonnet}"
 ROOT="${FLOOR_ROOT:-$HOME/.eaos-floor}"
 RUN="$ROOT/runs/$TASK-$ARM"
@@ -22,7 +22,7 @@ if [ -z "$REPLY" ]; then
   SID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
   echo "$SID" > "$META/session"
   PROMPT="$(cat "$HERE/prompts/$TASK.md")"
-  [ "$ARM" = "eaos" ] && PROMPT="/agentic-os $PROMPT"
+  [ "$ARM" != "bare" ] && PROMPT="/agentic-os $PROMPT"
   OUT="$META/turn-1.json"
   ( cd "$RUN" && claude -p "$PROMPT" --session-id "$SID" --model "$MODEL" \
       --permission-mode bypassPermissions --output-format json < /dev/null > "$OUT" )
