@@ -1045,7 +1045,7 @@ def cmd_task_new(args):
     if scenarios:
         print("scenarios: " + ", ".join(add_scenario(task_id, *p) for p in scenarios))
     if getattr(args, "brief", False):
-        for line in gate_begin(task_id, paths, getattr(args, "learn", None)):
+        for line in gate_begin(task_id, paths, getattr(args, "learn", None), created=True):
             print(line)
     elif getattr(args, "learn", None):
         R, repo, user, problem = _load_rules(strict=False)
@@ -3901,10 +3901,20 @@ def add_scenario(task_id, title, given, when, then, requirement=None):
                               f"the workspace) requirement={requirement or '-'}")
     return sid
 
-def gate_begin(task_id, planned, learn=None):
+LATE = {"changed": ("the code changed since this task was created, so the checker will run",
+                    "the code changed in this task before its gate was turned on"),
+        "unknown": ("this task has no starting snapshot to compare with, so the checker will run",
+                    "edits made before this task's gate was turned on cannot be ruled out (no starting snapshot)")}
+
+def gate_begin(task_id, planned, learn=None, created=False):
     """Turn the gate on for a task and return the start-call lines: what the workspace looks
     like, and what applies to the paths the lead plans to change. On a task whose gate is
-    already on, the starting point stays where it was: only the answer is printed again."""
+    already on, the starting point stays where it was: only the answer is printed again.
+
+    created: the task was created by this very call (`task new --brief`). Otherwise the gate is
+    being turned on for a task that already existed, and what was edited in between was never
+    seen: when the code is not what it was at the task's creation, or that cannot be told, the
+    gate is marked late and its reach is unknown."""
     X = _mod("eaos_reach")
     R0 = _mod("eaos_rules")
     lines = []
@@ -3927,10 +3937,16 @@ def gate_begin(task_id, planned, learn=None):
     R, repo, user, problem = _load_rules(strict=False)
     if problem:
         lines.append(_rules_problem_line(problem))
-    fresh = None
-    if not (load_state(task_id).get("gate") or {}).get("on"):
+    fresh, before = None, load_state(task_id)
+    if not (before.get("gate") or {}).get("on"):
         fresh = {"on": True, "baseline": X.baseline(), "at": now_iso(), "rules_hash": _rules_hash(X),
                  "user_rules": _user_rules_now(R, repo, user)}
+        if not created:
+            now = _safe_start_snapshot()
+            if not before.get("start_snapshot") or not now:
+                fresh["late"] = "unknown"
+            elif now != before["start_snapshot"]:
+                fresh["late"] = "changed"
     with task_lock(task_id):
         state = load_state(task_id)
         if planned:
@@ -3938,6 +3954,7 @@ def gate_begin(task_id, planned, learn=None):
         if fresh and not (state.get("gate") or {}).get("on"):
             state["gate"] = fresh
         base = state["gate"].get("baseline") or {}
+        late = LATE.get(state["gate"].get("late"))
         save_state(task_id, state)
     is_git = base.get("git", base.get("head") is not None)
     if not is_git:
@@ -3945,7 +3962,8 @@ def gate_begin(task_id, planned, learn=None):
                      "checker will run")
     elif base.get("error"):
         lines.append(_one_line(f"tree: WARNING: {base['error']}, so everything that differs from the "
-                               f"starting commit will count as this task's change", 300))
+                               f"starting commit will count as this task's change"
+                               + (f"; {late[0]}" if late else ""), 400))
     else:
         branch = (X.git("branch", "--show-current") or "").strip()
         mine = len(_claimed(R, base, planned or state.get("paths")))
@@ -3954,6 +3972,8 @@ def gate_begin(task_id, planned, learn=None):
                 f"revert them"] if n else []
         if mine:
             tree.append(f"{mine} planned path(s) already modified count as this task's change")
+        if late:
+            tree.append(late[0])
         lines.append("tree: " + ("; ".join(tree) or "clean") + (f" (branch {branch})" if branch else ""))
     lines += _ignored_lines(R, repo, user)
     if planned:
@@ -4251,6 +4271,11 @@ def gate_run(args):
         unknown.append("history unreadable")
         cand += [(W_UNSEEN, f, "changed, and history could not be read: what usually changes with it is not known")
                  for f in files]
+    if gate.get("late"):
+        unknown.append(LATE.get(gate["late"], LATE["unknown"])[1])
+        if not state.get("goal"):   # an item of a goal starts after other items' work: that is not its own
+            cand += [(W_UNSEEN, p, "already modified before the gate was turned on, after the task began: it may "
+                                   "be this task's work, and no rule or check judged it") for p in stale]
     critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
     required, reasons, level = R.decide_checker(
         len(files), ch["lines"], repo.get("checker_when"), critical, coupled_files, bool(unknown),

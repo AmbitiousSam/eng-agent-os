@@ -823,6 +823,90 @@ class TestWhatWasAlreadyModifiedAtTheStart(GateCase):
         self.assertEqual(self.unjudged(out), [])
 
 
+class TestTheGateTurnedOnLate(GateCase):
+    """`eaos rules <task> --paths` turns the gate on for a task that already exists. If the code
+    is not what it was when the task was created, edits were made before the gate could see
+    them: the reach is unknown, and the checker runs."""
+
+    def late(self, out, why):
+        head = [ln for ln in out.splitlines() if ln.startswith("CHECKER REQUIRED")]
+        self.assertEqual(len(head), 1, out)
+        self.assertIn("reach unknown: " + why, head[0])
+
+    def test_edits_made_before_the_gate_was_turned_on_go_to_the_checker_by_name(self):
+        self.eaos("task", "new", "old way")
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/x.ts")
+        self.assertEqual(rc, 0, out + err)
+        tree = [ln for ln in out.splitlines() if ln.startswith("tree:")]
+        self.assertEqual(len(tree), 1, out)
+        self.assertIn("the code changed since this task was created, so the checker will run", tree[0])
+        self.eaos("check", "T-001", "--category", "lint", "--cmd", "true")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.late(out, "the code changed in this task before its gate was turned on")
+        self.assertEqual([p.split()[1] for p in self.places(out)], [f"src/new{i}.ts" for i in range(4)], out)
+        self.assertTrue(all("before the gate was turned on" in p for p in self.places(out)), out)
+        self.assertEqual((self.state()["criteria"], self.state()["status"]), ({}, "active"))
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/x.ts")       # asked again: the same answer
+        self.assertIn("the code changed since this task was created", out)
+
+    def test_edits_committed_before_the_gate_was_turned_on_are_caught_too(self):
+        self.eaos("task", "new", "old way")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.commit("the work, committed before the gate could see it")
+        self.eaos("rules", "T-001", "--paths", "src/x.ts")
+        self.eaos("check", "T-001", "--category", "lint", "--cmd", "true")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.late(out, "the code changed in this task before its gate was turned on")
+
+    def test_a_gate_turned_on_before_any_edit_is_an_ordinary_gate(self):
+        self.eaos("task", "new", "an item made elsewhere")
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/lonely.ts")
+        self.assertNotIn("checker will run", out)
+        self.assertNotIn("late", self.state()["gate"])
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["gate"]["checker"], {"required": False})
+
+    def test_a_task_with_no_starting_snapshot_cannot_rule_it_out(self):
+        self.eaos("task", "new", "made by an older runtime")
+        path = os.path.join(self.cwd, ".eaos", "T-001", "state.json")
+        st = self.state()
+        st.pop("start_snapshot")
+        with open(path, "w") as f:
+            json.dump(st, f)
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/lonely.ts")
+        self.assertIn("so the checker will run", out)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.late(out, "edits made before this task's gate was turned on cannot be ruled out")
+
+    def test_an_item_of_a_goal_is_checked_but_not_handed_the_other_items_files(self):
+        self.eaos("task", "new", "an item of a goal")
+        st = dict(self.state(), goal="T-000")
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json"), "w") as f:
+            json.dump(st, f)
+        self.write("src/other.ts", "the item before this one\n")       # another item's work, not committed
+        self.eaos("rules", "T-001", "--paths", "src/lonely.ts")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.late(out, "the code changed in this task before its gate was turned on")
+        self.assertEqual(self.places(out), [], out)
+        self.assertIn("1 path(s) already modified before this task began were not judged: src/other.ts", out)
+
+    def test_the_start_call_of_a_new_task_is_never_late(self):
+        self.write("src/other.ts", "someone else\n")
+        out = self.start()
+        self.assertNotIn("checker will run", out)
+        self.assertNotIn("late", self.state()["gate"])
+
+
 class TestUserLevelRulesAreWatched(GateCase):
     """~/.eaos/rules.json is outside the repository: no diff shows an edit to it. A user-level rule
     that was in force when the task began and is gone or different at finish, and not by this
