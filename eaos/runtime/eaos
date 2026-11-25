@@ -4059,8 +4059,9 @@ def _place_list(cand, critical_paths=()):
 
 def _write_cut_places(task_id, cut):
     """The places the cap cut from the checker's list, where the checker can read them: one
-    line each in .eaos/<task>/places-cut.txt. -> the path to print, or None when nothing was
-    cut (a file left by an earlier ask is then removed)."""
+    line each in .eaos/<task>/places-cut.txt. -> where to read them, for the "+N more" line;
+    None when nothing was cut (a file left by an earlier ask is then removed). When the file
+    cannot be written the answer points at the task state, which holds the same list."""
     name = os.path.join(".eaos", task_id, "places-cut.txt")
     full = os.path.join(task_dir(task_id), "places-cut.txt")
     if not cut:
@@ -4068,12 +4069,17 @@ def _write_cut_places(task_id, cut):
             os.remove(full)
         return None
     tmp = f"{full}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(f"# {task_id}: {len(cut)} place(s) the cap of {GATE_PLACES_MAX} cut from the checker's list. "
-                f"Say in the CHK-1 evidence how you covered each.\n")
-        for p in cut:
-            f.write(f"{_one_line(p['path'], 400)} ({_one_line(p['why'], 400)})\n")
-    os.replace(tmp, full)
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="replace") as f:
+            f.write(f"# {task_id}: {len(cut)} place(s) the cap of {GATE_PLACES_MAX} cut from the checker's list. "
+                    f"Say in the CHK-1 evidence how you covered each.\n")
+            for p in cut:
+                f.write(f"{_one_line(p['path'], 400)} ({_one_line(p['why'], 400)})\n")
+        os.replace(tmp, full)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        return os.path.join(".eaos", task_id, "state.json") + " (gate.checker.cut)"
     return name
 
 def gate_run(args):
@@ -4121,8 +4127,8 @@ def gate_run(args):
         top[:] = top or [(X.git("rev-parse", "--show-toplevel") or "").rstrip("\n")]
         return os.path.relpath(os.path.join(top[0], t), os.path.realpath(os.getcwd())) if top[0] else t
 
-    stale = sorted([p for p in ((base or {}).get("dirty") or {}) if p not in claimed and p not in files]
-                   + [from_here(t) for t in ((base or {}).get("outside") or {}) if t not in outside])
+    unjudged = sorted([p for p in ((base or {}).get("dirty") or {}) if p not in claimed and p not in files]
+                      + [from_here(t) for t in ((base or {}).get("outside") or {}) if t not in outside])
 
     # the rules file, before the runtime writes to it itself in this call
     now_hash = _rules_hash(X)
@@ -4154,9 +4160,10 @@ def gate_run(args):
     less = []
     notes = _ignored_lines(R, repo, user) + apply_learn(R, X, repo, user, learn, args.id, lessened=less)
     _rules_took_away(args.id, less)
-    if stale:
-        notes.append(_one_line(f"{len(stale)} path(s) already modified before this task began were not judged: "
-                               + ", ".join(stale[:3]) + (f" (+{len(stale) - 3} more)" if len(stale) > 3 else ""), 400))
+    if unjudged:
+        notes.append(_one_line(f"{len(unjudged)} path(s) already modified before this task began were not judged: "
+                               + ", ".join(unjudged[:3])
+                               + (f" (+{len(unjudged) - 3} more)" if len(unjudged) > 3 else ""), 400))
     waived, touched = set(), set()
     for rid, reason in waivers:
         refused = R.unwaivable(repo, user, rid)
@@ -4280,7 +4287,7 @@ def gate_run(args):
         unknown.append(LATE.get(gate["late"], LATE["unknown"])[1])
         if not state.get("goal"):   # an item of a goal starts after other items' work: that is not its own
             cand += [(W_UNSEEN, p, "already modified before the gate was turned on, after the task began: it may "
-                                   "be this task's work, and no rule or check judged it") for p in stale]
+                                   "be this task's work, and no rule or check judged it") for p in unjudged]
     critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
     required, reasons, level = R.decide_checker(
         len(files), ch["lines"], repo.get("checker_when"), critical, coupled_files, bool(unknown),

@@ -650,6 +650,17 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.assertNotIn("more place(s)", out)
         self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "T-001", "places-cut.txt")))   # and no stale file
 
+    def test_when_the_file_of_cut_places_cannot_be_written_the_line_points_at_the_task_state(self):
+        self.start()
+        os.makedirs(os.path.join(self.cwd, ".eaos", "T-001", "places-cut.txt", "in the way"))
+        for i in range(18):
+            self.write(f"tools/t{i:02d}.go", "package main\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("Traceback", out + err)
+        self.assertIn("(+3 more place(s) cut by the cap of 15, listed in .eaos/T-001/state.json (gate.checker.cut)", out)
+        self.assertEqual(len(self.state()["gate"]["checker"]["cut"]), 3)
+
     def test_the_start_call_warns_in_one_line_when_it_cannot_list_what_was_already_modified(self):
         with open(os.path.join(self.cwd, ".git", "index"), "wb") as f:
             f.write(b"this is not an index")

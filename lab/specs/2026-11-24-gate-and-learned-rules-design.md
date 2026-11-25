@@ -142,6 +142,13 @@ which already exists). No new verb for a task: the hook that binds a chat to its
 no gate and behaves as it did before. A goal item, which the runtime creates itself, makes its
 start call with `eaos rules <item> --paths ...`.
 
+`eaos rules <task> --paths ...` turns the gate on for a task that already exists, so the task
+may have been edited before the gate could see it. The call compares the code with the snapshot
+taken when the task was created. If they differ, or the task has no such snapshot, the tree line
+says so, the reach is unknown at `finish` and the checker runs. For a task that is not a goal
+item, the paths already modified at that moment go on the checker's list. A goal item starts
+after other items' work, so for it only the reason is given.
+
 The call also records the starting commit and a content hash of every file that is already
 modified or untracked, in the directory it runs in and in the rest of the git repository. The
 task's existing starting snapshot is a single hash and cannot say which files changed. When git
@@ -149,7 +156,19 @@ cannot list what was already modified, the call says so in one line, and everyth
 from the starting commit will count as the task's change. The starting point is taken once:
 asking again with `eaos rules <task> --paths ...` prints the answer and moves nothing.
 
-It records a hash of `eaos.rules.json` as well (Part 4, "Safeguards").
+**Files already modified at the start.** One that matches a planned path is the task's change,
+and the gate judges all of it: editing first and calling second does not take an edit past the
+rules. The tree line says how many were taken this way. The others are somebody else's work.
+They are not judged while they stay as they were, and `finish` says how many in one line, only
+when there are any.
+
+In the same record the call keeps where the work tree stood: the branch checked out, the tips of
+the other local branches, the stash entries, and a hash of `.git/info/exclude`. The gate uses
+them to tell whether work was moved out of the tree during the task (Part 3, "When reach is
+unknown").
+
+It records a hash of `eaos.rules.json` as well, and the id and a hash of every user-level rule in
+force in the repository (Part 4, "Safeguards").
 
 Both calls only read git. No git command they run takes the index lock or rewrites the index,
 so another session may stage or commit in the same repository meanwhile.
@@ -189,8 +208,10 @@ in one line as a sign the work may be a goal; the lead still decides.
 **Goals.** Unchanged. Each item is its own task and makes its own start call for its own paths.
 
 **Limits.** It answers only for the paths named. Unplanned edits are picked up by the gate. The
-history line needs git history. A lead that edits before calling it still gets the gate, which
-creates the task itself; the lessons then arrive as a catch, not a warning.
+history line needs git history. A lead that edits a planned path before calling it still gets the
+gate on that edit; the lessons then arrive as a catch, not a warning. An edit made before the
+call to a path that was not planned is not judged: it is counted at the start and said at
+`finish` (see "Files already modified at the start").
 
 ## Part 3: the gate
 
@@ -220,6 +241,7 @@ new verb.
 | The change is over the size limits | Runs |
 | History says a file usually moves with a changed file, and it did not | Runs; that file goes on the checker's list |
 | Reach could not be worked out, or the lookup passed its time cap | Runs |
+| The rules file was edited outside the runtime, a user-level rule was removed or changed outside the task, or the task itself removed or weakened a rule (Part 4, "Safeguards") | Runs |
 | A learned rule in scope needs judgment | Runs |
 | The lead recorded scenarios | Runs; scenarios need a checker's verdict, as today |
 | None of the above | Does not run. The executed checks and rules are the evidence. |
@@ -236,16 +258,33 @@ makes the reach unknown; the gate names which, the checker runs, and the paths g
 | A changed file whose added lines were not read or not all read (binary, a new file over 1 MB, unreadable, a repository inside this one, a diff that does not add up): no forbidden pattern was looked for in it | That file, with the reason |
 | A changed file whose users cannot be searched for (a language other than JS/TS and Python, a script with no extension, a name used in more than 200 files, a lookup that failed or ran out of time) | That file |
 | History that cannot be read (no commit yet, git failing) | Every changed file |
+| Another branch is checked out than at the start call | Nothing: the work may be on the other branch |
+| A local branch other than the task's own has a tip that no branch had at the start (work committed aside, and the branch switched back) | Nothing: the branch is named in the reason |
+| The stash holds an entry it did not hold at the start call | Nothing |
+| A `.gitignore` is among the changed files, or `.git/info/exclude` is not what it was | The `.gitignore`: the checker says what it hides now |
+| The branch, the stash or the ignore file could not be compared with the start (git failing, a task started before they were recorded) | Nothing |
+| The gate was turned on after the task's code had changed (Part 2) | The paths already modified then, unless the task is a goal item |
 | Not a git repository | Nothing: the gate cannot see the change at all, and says so |
 
-The list holds at most 15 places. When the cap cuts it, the number cut is printed and the
-checker says in its own verdict how it covered them.
+Commits on the branch the task started on, and a stash entry that was already there, are no
+reason: that work is in plain sight. The check for moved work does not see a commit that was
+made and then dropped from every branch, a new `.gitignore` that ignores itself, or the user's
+global ignore file.
+
+The list holds at most 15 places, the heaviest first: the rules themselves (the rules file
+edited outside the runtime, a rule removed in the task); anything in a critical path; what a
+change-together rule or history ties to the change, a waived rule's places included; files that
+use a changed file; and last what the gate could not look at. When the cap cuts the list, the
+places cut are kept in the task state and written to `.eaos/T-nnn/places-cut.txt`. The line
+that counts them names that file, and the checker says in its own verdict how it covered them.
 
 **Three outcomes,** each a short capped message.
 
 - **Done.** Verified, or conditional with what is left for the human. The task closes.
 - **Not ready.** A check failed or a learned rule is broken; each is named. The lead fixes it and
-  calls again, or waives a rule with a recorded reason. Waivers are counted (Part 4).
+  calls again, or waives a rule with a recorded reason. Waivers are counted (Part 4). Only a
+  change-together or a forbidden-pattern rule can be waived. A waiver for any other rule, or for
+  one that cannot be applied, is refused in one line and not recorded.
 - **Checker required.** The message is the checker's brief: the criteria and scenarios, the list
   of places it must account for, the snapshot and the commands. The lead starts `eaos-checker`
   with it and calls `finish` again when the checker has recorded its verdicts.
@@ -317,6 +356,17 @@ rule in place. "That rule is wrong" removes it. "Keep it", after a flag, marks i
   included, is reported as "rules file edited outside eaos": the checker runs and the file is the
   first place on its list. Once the checker has accounted for it, that edit is settled; a later
   edit is a new one and sends the work back.
+- The user-level file is outside the repository, so no diff shows an edit to it. The start call
+  records each user-level rule in force in the repository: its id and a hash of what it asks.
+  At `finish`, a recorded rule that is gone or different, and that this task's own lessons did
+  not touch, is named in the reason; the checker runs and the file is on its list. A rule added
+  meanwhile is not looked at, because a session in another repository may have learned it. A
+  waiver or a `keep` recorded by another session does not make it another rule.
+- A lesson that removes a rule, or makes an existing rule ask for less, still happens and is
+  still reported. The task it happens in goes to the checker: the rule id is in the reason, what
+  the rule asked is on the checker's list, and a check made before the removal does not answer
+  for it. Removing a rule is the one way past it that is not a waiver. Today only `remove` does
+  this; widening and `keep` take nothing away.
 - A lesson is looked at against the tracked files before it is kept. A place that matches no
   file, or a bare name in `with` that several files carry, is stored with a warning. A pattern
   that cannot be run over the codebase within its time budget is rejected and not stored. The
@@ -332,6 +382,21 @@ script reports where the codebase or recent history already broke the widened ru
 **The weak point.** Recognising that the human just said something worth learning is done by the
 model, from one instruction in the front door. Nothing forces it. Two limits on the damage: the
 human can say it outright ("remember this"); and the floor harness tests it.
+
+## Accepted limits
+
+Known, and left as they are.
+
+- **The gate trusts `.eaos/T-nnn/state.json`.** The starting point, the hashes and the
+  checker's verdicts are all there, and a lead with a shell can edit the file. A signature
+  would not help: the key would sit on the same disk.
+- **Without the session hooks the lead can record the checker's verdicts itself.** The
+  requirement that a subagent was started after the gate asked exists only where the hooks are
+  installed.
+- **`keep` on a flagged rule is permanent.** A rule marked kept is never flagged again, however
+  often it is waived afterwards.
+- **A bare file name in `with` is satisfied by any file of that name.** `usage-job.ts` is met by
+  a change to any `usage-job.ts` in the repository. A warning is given when the rule is learned.
 
 ## Fitting it in
 
