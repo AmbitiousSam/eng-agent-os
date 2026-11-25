@@ -720,6 +720,119 @@ class TestUsers(RepoCase):
         self.assertEqual(X.users_of(["src/a.ts"], self.d), ({"src/a.ts": ["dist/min.js"]}, False))
 
 
+class TestRearranged(RepoCase):
+    """The task's work may sit where change() does not look: on another branch, in the stash,
+    behind an ignore rule. Whatever says the tree was rearranged since the start is a reason."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit("code", ("src/a.ts", "one\n"))
+        self.branch = X.git("branch", "--show-current", cwd=self.d).strip()
+        self.base = X.baseline(self.d)
+
+    def said(self, changed=()):
+        return X.rearranged(self.base, changed, self.d)
+
+    def test_the_start_is_recorded_in_the_same_baseline(self):
+        self.assertEqual((self.base["branch"], self.base["heads"], self.base["stash"]), (self.branch, {}, []))
+        self.assertRegex(self.base["exclude"] or "", r"^[0-9a-f]{64}$|^$")
+
+    def test_work_and_commits_on_the_same_branch_are_not_a_rearrangement(self):
+        self.assertEqual(self.said(), [])
+        self.commit("work", ("src/a.ts", "two\n"))
+        self.write("src/new.ts", "fresh\n")
+        self.assertEqual(self.said(["src/a.ts", "src/new.ts"]), [])
+        self.g("branch", "marker", "HEAD~1")                    # a new name for a commit that was already there
+        self.assertEqual(self.said(), [])
+
+    def test_another_branch_at_finish(self):
+        self.g("checkout", "-q", "-b", "side")
+        self.assertEqual(self.said(), [f"the branch changed during the task ({self.branch} -> side)"])
+        self.g("checkout", "-q", "--detach")
+        self.assertEqual(self.said()[0], f"the branch changed during the task ({self.branch} -> detached HEAD)")
+
+    def test_work_committed_on_a_side_branch_and_the_branch_switched_back(self):
+        self.g("checkout", "-q", "-b", "side")
+        self.commit("the work, put aside", ("src/hidden.ts", "x\n"))
+        self.g("checkout", "-q", self.branch)
+        self.assertEqual(X.change(self.base, self.d)["files"], [])              # the change is not in sight
+        self.assertEqual(self.said(), ["another branch moved during the task (side)"])
+
+    def test_work_put_in_the_stash(self):
+        self.write("src/a.ts", "two\n")
+        self.write("src/hidden.ts", "x\n")
+        self.g("stash", "push", "-u", "-q")
+        self.assertEqual(X.change(self.base, self.d)["files"], [])
+        self.assertEqual(self.said(), ["the stash holds an entry made during the task"])
+        self.g("stash", "pop", "-q")
+        self.assertEqual(self.said(), [])
+
+    def test_a_stash_that_was_already_there_is_not_the_tasks(self):
+        self.write("src/a.ts", "older\n")
+        self.g("stash", "push", "-q")
+        self.write("src/a.ts", "newer\n")
+        self.g("stash", "push", "-q")
+        base = X.baseline(self.d)
+        self.assertEqual(len(base["stash"]), 2)
+        self.assertEqual(X.rearranged(base, (), self.d), [])
+        self.g("stash", "drop", "-q")                           # the older one is on top now: it was there
+        self.assertEqual(X.rearranged(base, (), self.d), [])
+        self.write("src/a.ts", "the task's\n")
+        self.g("stash", "push", "-q")                           # one dropped, one pushed: as many as before
+        self.assertEqual(X.rearranged(base, (), self.d), ["the stash holds an entry made during the task"])
+
+    def test_an_ignore_file_that_changed(self):
+        self.assertEqual(self.said([".gitignore", "src/a.ts", "pkg/.gitignore"]),
+                         ["an ignore file changed during the task (.gitignore, pkg/.gitignore)"])
+        with open(os.path.join(self.d, ".git", "info", "exclude"), "a") as f:
+            f.write("src/hidden.ts\n")
+        self.write("src/hidden.ts", "x\n")
+        self.assertEqual(X.change(self.base, self.d)["files"], [])
+        self.assertEqual(self.said(), [".git/info/exclude changed during the task"])
+
+    def test_could_not_look_is_a_reason_too(self):
+        with self.failing("for-each-ref"):
+            self.assertEqual(self.said(), ["the branch and the stash could not be compared with the start of the task"])
+            lost = X.baseline(self.d)
+        self.assertEqual((lost["branch"], lost["heads"], lost["stash"]), (None, None, None))
+        self.assertEqual(X.rearranged(lost, (), self.d),
+                         ["the branch and the stash could not be compared with the start of the task"])
+        old = {k: v for k, v in self.base.items() if k not in ("branch", "heads", "stash", "exclude")}
+        self.assertEqual(X.rearranged(old, (), self.d),         # a baseline taken before these were recorded
+                         ["the branch, the stash and .git/info/exclude could not be compared with the start of the task"])
+
+    def test_outside_a_repository_there_is_nothing_to_rearrange(self):
+        with tempfile.TemporaryDirectory() as plain:
+            base = X.baseline(plain)
+            self.assertEqual(X.rearranged(base, (), plain), [])
+        self.assertEqual(X.rearranged(None, (), self.d)[0][:10], "the branch")
+
+    def test_a_detached_head_and_a_repository_with_no_commit(self):
+        self.g("checkout", "-q", "--detach")
+        base = X.baseline(self.d)
+        self.assertEqual((base["branch"], sorted(base["heads"])), ("", [self.branch]))
+        self.assertEqual(X.rearranged(base, (), self.d), [])
+        self.commit("work on no branch", ("src/a.ts", "two\n"))
+        self.assertEqual(X.rearranged(base, (), self.d), [])
+        with tempfile.TemporaryDirectory() as fresh:
+            self.g("init", "-q", cwd=fresh)
+            base = X.baseline(fresh)
+            self.assertEqual((bool(base["branch"]), base["heads"], base["stash"]), (True, {}, []))
+            self.assertEqual(X.rearranged(base, (), fresh), [])
+
+    def test_many_branches_are_kept_as_one_hash(self):
+        with mock.patch.object(X, "MAX_HEADS", 2):
+            for name in ("b1", "b2", "b3"):
+                self.g("branch", name)
+            base = X.baseline(self.d)
+            self.assertRegex(base["heads"], r"^[0-9a-f]{64}$")
+            self.assertEqual(X.rearranged(base, (), self.d), [])
+            self.g("checkout", "-q", "b2")
+            self.commit("aside", ("src/hidden.ts", "x\n"))
+            self.g("checkout", "-q", self.branch)
+            self.assertEqual(X.rearranged(base, (), self.d), ["another branch moved during the task"])
+
+
 class TestTrackedText(RepoCase):
     def test_tracked_text_reads_tracked_files_only(self):
         self.commit("code", ("src/a.ts", "tracked\n"), ("src/l.ts", b"// caf\xe9\n"), ("img.png", b"\x89PNG\0\0"))

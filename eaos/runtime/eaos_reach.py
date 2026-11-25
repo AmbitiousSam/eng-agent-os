@@ -12,6 +12,7 @@ carries its own way of saying so, and a caller that wants to be strict must read
                     paths above or beside the directory it ran in) and "unread" (changed files
                     whose added lines are not known, or not all known)
   baseline()        "error" (what was already modified could not be listed)
+  rearranged()      a reason of its own for whatever it could not compare
   recent_commits()  None (history could not be read; [] means it was read and is empty)
   users_of()        its second value, unknown
   tracked_text()    .partial and .skipped on the dict it returns
@@ -48,6 +49,8 @@ MAX_NEW_BYTES = 1_000_000  # how much of a new, untracked file is read for its a
 MAX_LINE = 2000           # a longer line is matched by name alone, not by pattern
 MAX_TEXT_BYTES = 64 * 1024 * 1024   # the most tracked text tracked_text() holds at once
 UNHASHED = "?"            # something is there, and it cannot be hashed: never equal to anything
+MAX_HEADS = 50            # more local branches than this are kept as one hash, not by name
+MAX_STASH = 500           # stash entries remembered from the start of a task
 
 
 def _run(args, cwd=None, timeout=20):
@@ -167,6 +170,64 @@ def _untracked(top):
     return None if out is None else [p for p in out.split("\0") if p]
 
 
+def _refs(top):
+    """(the branch checked out, or "" on a detached HEAD; {local branch: tip}; the tip of the
+    stash, or None when it is empty), or None when git could not list them. One git call, two
+    when no branch with a commit is checked out."""
+    out = git("for-each-ref", "--format=%(HEAD)%00%(refname)%00%(objectname)", "refs/heads", "refs/stash", cwd=top)
+    if out is None:
+        return None
+    branch, heads, stash = "", {}, None
+    for rec in out.split("\n"):
+        star, _, rest = rec.partition("\0")
+        name, _, sha = rest.partition("\0")
+        if name == "refs/stash":
+            stash = sha
+        elif name.startswith("refs/heads/"):
+            heads[name[len("refs/heads/"):]] = sha
+            if star == "*":
+                branch = name[len("refs/heads/"):]
+    if not branch:      # a detached HEAD, or a branch that has no commit yet
+        branch = (git("symbolic-ref", "--short", "-q", "HEAD", cwd=top) or "").strip()
+    return branch, heads, stash
+
+
+def _heads_mark(heads):
+    """The tips of the other local branches, to compare later: by name while they are few."""
+    if len(heads) <= MAX_HEADS:
+        return dict(heads)
+    return hashlib.sha256(repr(sorted(heads.items())).encode("utf-8", "replace")).hexdigest()
+
+
+def _exclude_hash(top):
+    """A hash of the repository's own ignore file, .git/info/exclude: None when there is none."""
+    dot = os.path.join(top, ".git")
+    if os.path.isdir(dot) and not any(k in os.environ for k in ("GIT_DIR", "GIT_COMMON_DIR")):
+        path = os.path.join(dot, "info", "exclude")
+    else:               # a linked work tree or a submodule: git knows where its files are
+        out = git("rev-parse", "--git-path", "info/exclude", cwd=top)
+        if not out:
+            return UNHASHED
+        path = os.path.join(top, out.rstrip("\n"))
+    return file_hash(path)
+
+
+def _standing(top):
+    """Where the work tree stands besides what its files hold, for rearranged() to compare:
+    {"branch", "heads", "stash", "exclude"}. The first three are None when git could not say."""
+    out = {"branch": None, "heads": None, "stash": None, "exclude": _exclude_hash(top)}
+    refs = _refs(top)
+    if refs is not None:
+        branch, heads, tip = refs
+        heads.pop(branch, None)
+        entries = []
+        if tip is not None:
+            listed = git("stash", "list", "--format=%H", cwd=top)
+            entries = None if listed is None else listed.split()[:MAX_STASH]
+        out.update(branch=branch, heads=_heads_mark(heads), stash=entries)
+    return out
+
+
 def baseline(cwd=None):
     """What the workspace looked like when the task began: the commit, and a content hash of
     every path that was already modified or untracked, so their state is not taken for the
@@ -177,7 +238,11 @@ def baseline(cwd=None):
     "head" is None outside a git repository ("git" False) and in a repository with no commit yet
     ("git" True). "outside" is the same as "dirty" for paths that are not below the directory it
     ran in. With "error" set the hashes are missing, and change() will take everything that
-    differs from the starting commit for the task's work: more to check, never less."""
+    differs from the starting commit for the task's work: more to check, never less.
+
+    Inside a repository it also holds where the work tree stood, for rearranged(): "branch" (""
+    on a detached HEAD), "heads" (the tips of the other local branches, or one hash of them when
+    there are many), "stash" (the entries it held) and "exclude" (a hash of .git/info/exclude)."""
     cwd = cwd or os.getcwd()
     out = {"head": None, "dirty": {}, "outside": {}, "git": False, "error": None}
     where = _where(cwd)
@@ -186,6 +251,7 @@ def baseline(cwd=None):
     top, prefix = where
     out["git"] = True
     out["head"] = _commit("HEAD", top)
+    out.update(_standing(top))
     against = out["head"] or _empty_tree(top)
     names = None if against is None else git("diff", "--name-only", "-z", "--no-renames", against, "--", cwd=top)
     others = _untracked(top)
@@ -198,6 +264,67 @@ def baseline(cwd=None):
         elif not _skip(t[len(prefix):]):
             out["dirty"][t[len(prefix):]] = file_hash(os.path.join(top, t))
     return out
+
+
+def _listed(items, n=3):
+    items = list(items)
+    return ", ".join(items[:n]) + (f", +{len(items) - n} more" if len(items) > n else "")
+
+
+def rearranged(base, changed=(), cwd=None):
+    """What says the work tree was rearranged since baseline(). The task's work may then sit
+    where change() does not look: on another branch, in the stash, behind an ignore rule.
+
+    -> [reason, ...], empty when nothing says so. changed: the paths change() found (files and
+    outside), to see ignore files among them.
+
+    A reason is given when: another branch is checked out; a local branch other than the one
+    the task started on has a tip that no branch had at the start (work committed aside, and
+    the branch switched back); the stash holds an entry it did not hold; .git/info/exclude is not
+    what it was; a .gitignore is among the changed paths. Commits on the branch the task started
+    on are its work in plain sight, and no reason. What could not be compared (git failing, a
+    baseline with nothing recorded) is a reason too.
+
+    It does not see: a commit made and then dropped from every branch; a new .gitignore that
+    ignores itself; the user's global ignore file."""
+    cwd = cwd or os.getcwd()
+    where = _where(cwd)
+    base = base if isinstance(base, dict) else None
+    if where is None or (base is not None and not base.get("git", base.get("head") is not None)):
+        return []
+    top, base, reasons, blind = where[0], base or {}, [], []
+    refs = _refs(top)
+    if refs is None or any(base.get(k) is None for k in ("branch", "heads", "stash")):
+        blind += ["the branch", "the stash"]
+    else:
+        (branch, heads, tip), was = refs, base["branch"]
+        if branch != was:
+            reasons.append(f"the branch changed during the task ({was or 'detached HEAD'} -> "
+                           f"{branch or 'detached HEAD'})")
+        heads.pop(was, None)
+        mark = _heads_mark(heads)
+        if isinstance(mark, dict) and isinstance(base["heads"], dict):
+            known = set(base["heads"].values()) | set(base["stash"]) | {base.get("head")}
+            moved = sorted(n for n, sha in mark.items()
+                           if n != branch and base["heads"].get(n) != sha and sha not in known)
+            if moved:
+                reasons.append(f"another branch moved during the task ({_listed(moved)})")
+        elif mark != base["heads"]:
+            reasons.append("another branch moved during the task")
+        if tip is not None and tip not in base["stash"]:
+            reasons.append("the stash holds an entry made during the task")
+    now = _exclude_hash(top)
+    if "exclude" not in base or UNHASHED in (base["exclude"], now):
+        blind.append(".git/info/exclude")
+    elif now != base["exclude"]:
+        reasons.append(".git/info/exclude changed during the task")
+    ignores = [p for p in changed if os.path.basename(p) == ".gitignore"]
+    if ignores:
+        reasons.append(f"an ignore file changed during the task ({_listed(ignores)})")
+    if blind:
+        reasons.append((", ".join(blind[:-1]) + " and " + blind[-1] if len(blind) > 1 else blind[0])
+                       + " could not be compared with the start of the task")
+    return reasons
 
 
 _ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}

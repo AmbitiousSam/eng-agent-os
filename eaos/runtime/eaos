@@ -3965,7 +3965,8 @@ def gate_begin(task_id, planned, learn=None, created=False):
                                f"starting commit will count as this task's change"
                                + (f"; {late[0]}" if late else ""), 400))
     else:
-        branch = (X.git("branch", "--show-current") or "").strip()
+        branch = (base["branch"] if fresh and isinstance(base.get("branch"), str)    # the baseline just asked
+                  else (X.git("branch", "--show-current") or "").strip())
         mine = len(_claimed(R, base, planned or state.get("paths")))
         n = len(base.get("dirty") or {}) - mine + len(base.get("outside") or {})
         tree = [f"{n} uncommitted path(s) already here that are not this task's; never stage, commit or "
@@ -4271,6 +4272,10 @@ def gate_run(args):
         unknown.append("history unreadable")
         cand += [(W_UNSEEN, f, "changed, and history could not be read: what usually changes with it is not known")
                  for f in files]
+    if is_git:      # work moved out of the tree during the task is work the gate did not see
+        unknown += X.rearranged(base, files + outside)
+        cand += [(W_UNSEEN, f, "an ignore file that changed during the task: say what it hides now, and whether "
+                               "files of this task are among them") for f in files if os.path.basename(f) == ".gitignore"]
     if gate.get("late"):
         unknown.append(LATE.get(gate["late"], LATE["unknown"])[1])
         if not state.get("goal"):   # an item of a goal starts after other items' work: that is not its own

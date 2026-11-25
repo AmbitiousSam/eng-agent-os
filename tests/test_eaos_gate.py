@@ -907,6 +907,112 @@ class TestTheGateTurnedOnLate(GateCase):
         self.assertNotIn("late", self.state()["gate"])
 
 
+class TestTheTreeWasRearranged(GateCase):
+    """The gate looks at the work tree. Work moved out of it during the task (to another branch,
+    into the stash, behind an ignore rule) is work it cannot see: the reach is unknown, the
+    reason is named and the checker runs."""
+
+    def work(self):
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+
+    def unknown(self, why, *extra):
+        rc, out, err = self.finish("--verdict", self.OK, *extra)
+        self.assertEqual(rc, 1, out + err)
+        head = [ln for ln in out.splitlines() if ln.startswith("CHECKER REQUIRED")]
+        self.assertEqual(len(head), 1, out)
+        self.assertIn("reach unknown: ", head[0])
+        self.assertIn(why, head[0].split("reach unknown: ")[1])
+        self.assertEqual((self.state()["status"], self.state()["criteria"]), ("active", {}))
+        return out
+
+    def test_work_put_in_the_stash(self):
+        self.start()
+        self.work()
+        self.git("stash", "push", "-u", "-q", "--", "src")
+        self.unknown("the stash holds an entry made during the task")
+        self.git("stash", "pop", "-q")
+        rc, out, err = self.finish()
+        self.assertIn("size: 4 files", out)                     # back in sight: judged as what it is
+        self.assertNotIn("stash", out)
+
+    def test_work_committed_on_a_side_branch_and_the_branch_switched_back(self):
+        out = self.start()
+        branch = re.search(r"\(branch ([^)]+)\)", out).group(1)
+        self.git("checkout", "-q", "-b", "side")
+        self.work()
+        self.git("add", "src")
+        self.git("commit", "-q", "-m", "the work, put aside")
+        self.git("checkout", "-q", branch)
+        self.unknown("another branch moved during the task (side)")
+
+    def test_another_branch_at_finish(self):
+        out = self.start()
+        branch = re.search(r"\(branch ([^)]+)\)", out).group(1)
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.unknown(f"the branch changed during the task ({branch} -> feature)")
+
+    def test_an_ignore_file_written_during_the_task_is_named_and_on_the_list(self):
+        self.start()
+        self.work()
+        self.write(".gitignore", "src/new*.ts\n")
+        out = self.unknown("an ignore file changed during the task (.gitignore)")
+        mine = [p for p in self.places(out) if p.split()[1] == ".gitignore"]
+        self.assertEqual(len(mine), 1, out)
+        self.assertIn("hides", mine[0])
+
+    def test_the_repositorys_own_ignore_file_changed_during_the_task(self):
+        self.start()
+        self.work()
+        with open(os.path.join(self.cwd, ".git", "info", "exclude"), "a") as f:
+            f.write("src/new*.ts\n")
+        self.unknown(".git/info/exclude changed during the task")
+
+    def test_a_start_recorded_before_this_was_watched_cannot_be_compared(self):
+        self.start()
+        st = self.state()
+        for k in ("branch", "heads", "stash", "exclude"):
+            st["gate"]["baseline"].pop(k)
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json"), "w") as f:
+            json.dump(st, f)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.unknown("could not be compared with the start of the task")
+
+    def test_commits_on_the_tasks_own_branch_and_a_stash_from_before_are_no_reason(self):
+        self.write("src/other.ts", "someone else's, stashed before the task\n")
+        self.git("stash", "push", "-q")
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.commit("work, committed where it was started")
+        self.write("src/lonely.ts", "export const alone = 3\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["gate"]["checker"], {"required": False})
+
+    def test_the_two_calls_ask_git_little_more_than_before(self):
+        real, bindir = shutil.which("git"), os.path.join(self.tmp.name, "bin")
+        log = os.path.join(self.tmp.name, "git.log")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "git"), "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec "{real}" "$@"\n')
+        os.chmod(os.path.join(bindir, "git"), 0o755)
+        self.env["PATH"] = bindir + os.pathsep + self.env["PATH"]
+
+        def calls(*words):
+            with open(log) as f:
+                found = [ln for ln in f if any(w in ln for w in words)]
+            os.remove(log)
+            return len(found)
+
+        self.start()
+        self.assertEqual(calls("for-each-ref", "stash", "symbolic-ref", "branch --show-current", "--git-path"), 1)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(calls("for-each-ref", "stash", "symbolic-ref", "branch --show-current", "--git-path"), 1)
+
+
 class TestUserLevelRulesAreWatched(GateCase):
     """~/.eaos/rules.json is outside the repository: no diff shows an edit to it. A user-level rule
     that was in force when the task began and is gone or different at finish, and not by this
