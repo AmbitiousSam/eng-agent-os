@@ -23,6 +23,7 @@ project lock (.eaos/.lock) — always acquired before any task lock to avoid dea
 """
 import argparse
 import contextlib
+import copy
 import datetime
 import fnmatch
 import hashlib
@@ -1044,11 +1045,13 @@ def cmd_task_new(args):
     if scenarios:
         print("scenarios: " + ", ".join(add_scenario(task_id, *p) for p in scenarios))
     if getattr(args, "brief", False):
-        for line in gate_begin(task_id, paths):
+        for line in gate_begin(task_id, paths, getattr(args, "learn", None)):
             print(line)
-    if getattr(args, "learn", None):
-        R, repo, user = _load_rules(strict=False)
-        for line in apply_learn(R, _mod("eaos_reach"), repo, user, args.learn, task_id):
+    elif getattr(args, "learn", None):
+        R, repo, user, problem = _load_rules(strict=False)
+        if problem:
+            print(_rules_problem_line(problem))
+        for line in apply_learn(R, _mod("eaos_reach"), repo, user, args.learn, task_id, problem):
             print(line)
     sys.exit(0)
 
@@ -3678,22 +3681,64 @@ def _mod(name):
 def rules_path():
     return os.path.join(os.getcwd(), "eaos.rules.json")
 
+def _one_line(text, limit):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
 def _load_rules(strict):
-    """-> (R, repo rules, user rules). A broken file stops a strict caller and is only warned
-    about otherwise; it is never read as "no rules" without saying so."""
+    """-> (R, repo rules, user rules, problem). `problem` is None, or one line naming everything
+    the reader did not understand in either file. A strict caller (finish, the listing) is
+    stopped by it. The start call is not: it gets what could be understood, for reading only,
+    and must not learn or write until the file is fixed. A file with problems is never read as
+    "no rules" without saying so, and never written."""
     R = _mod("eaos_rules")
-    loaded = []
+    loaded, errs = [], []
     for p in (rules_path(), R.user_path()):
         data, err = R.load(p)
         if err:
-            if strict:
-                print(f"RULES FILE UNREADABLE: {err}\nFix it or restore it from git. A broken "
-                      f"rules file is never treated as no rules.")
-                sys.exit(1)
-            print(f"WARNING: {err}; continuing without it", file=sys.stderr)
-            data = R.empty()
-        loaded.append(data)
-    return R, loaded[0], loaded[1]
+            errs.append(err.replace(os.getcwd() + os.sep, ""))
+        loaded.append(data if isinstance(data, dict) else R.empty())
+    problem = _one_line("; ".join(errs), 600) if errs else None
+    if problem and strict:
+        print(f"RULES FILE UNREADABLE: {problem}\nFix it or restore it from git. A broken "
+              f"rules file is never treated as no rules.")
+        sys.exit(1)
+    return R, loaded[0], loaded[1], problem
+
+def _rules_problem_line(problem):
+    return "RULES FILE HAS PROBLEMS, and finish will stop until it is fixed: " + _one_line(problem, 360)
+
+def _rules_hash(X):
+    """What the repository's rules file holds now, as one comparable value: None when it is not
+    there. The runtime writes this file itself (draft, learn, waive) and keeps the value with
+    the task; any other change to the file during a task is an edit made outside it."""
+    h = X.file_hash(X.RULES_FILE)
+    if isinstance(h, str) and h.startswith("link:"):    # the reader follows a link: so must this
+        try:
+            with open(rules_path(), "rb") as f:
+                return h + ":" + hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            return X.UNHASHED
+    return h
+
+def _save_rules(R, X, level, data):
+    """The runtime's own write of a rules file. May raise R.RulesError or OSError; nothing is
+    written then. Every open task here whose recorded hash of the repository file is the one it
+    had just before this write is given the new one, so a draft, a lesson or a waiver, from this
+    task or another, is never taken for an edit made outside the runtime."""
+    if level == "user":
+        R.save(R.user_path(), data)
+        return
+    before = _rules_hash(X)
+    R.save(rules_path(), data)
+    after = _rules_hash(X)
+    for tid in active_task_ids():
+        with task_lock(tid):
+            st = load_state(tid)
+            g = st.get("gate") or {}
+            if g.get("on") and "rules_hash" in g and g["rules_hash"] == before and before != X.UNHASHED:
+                g["rules_hash"] = after
+                save_state(tid, st)
 
 def _lead_budget():
     cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
@@ -3709,22 +3754,72 @@ def _capped(lines, budget):
         out.append(line)
     return out
 
-def apply_learn(R, X, repo, user, entries, task_id):
-    """Record --learn entries; save the files that changed. -> the lines to print."""
-    lines, touched, text, commits = [], set(), None, None
-    for raw in entries or []:
+def _ignored_lines(R, repo, user):
+    """What the user-level file holds that would run a command, and so is never used."""
+    ign = R.ignored_rules(repo, user)
+    return ign[:3] + ([f"(+{len(ign) - 3} more IGNORED user-level rule(s))"] if len(ign) > 3 else [])
+
+def apply_learn(R, X, repo, user, entries, task_id, problem=None):
+    """Record --learn entries; save the files that changed. -> the lines to print.
+
+    problem: what _load_rules could not understand, when the caller was not stopped by it. No
+    lesson is stored then, and neither file is written. A new or widened rule is looked at
+    against the codebase before it is kept: a place that matches no tracked file is warned
+    about, and a pattern that cannot be run over the codebase in time is put back out."""
+    entries = entries or []
+    if entries and problem:
+        return [f"LEARN NOT STORED ({len(entries)} lesson(s)): a rules file has problems, and a file the "
+                f"runtime did not understand is never written. Fix it, then pass --learn again."]
+    out, seen = [], {}        # out: (level or None, line)
+
+    def tracked():
+        if "tracked" not in seen:
+            listed = X.git("ls-files", "-z")
+            seen["tracked"] = None if listed is None else [p for p in listed.split("\0") if p]
+        return seen["tracked"]
+
+    def text():
+        if "text" not in seen:
+            seen["text"] = X.tracked_text()
+        return seen["text"]
+
+    def commits():
+        if "commits" not in seen:
+            seen["commits"] = X.recent_commits()
+        return seen["commits"]
+
+    for raw in entries:
         try:
             entry = json.loads(raw)
-        except ValueError as e:
-            lines.append(f"LEARN REJECTED: not valid JSON ({e})")
+        except (ValueError, RecursionError) as e:
+            out.append((None, _one_line(f"LEARN REJECTED: not valid JSON ({e})", 300)))
             continue
-        level, rule, msg = R.learn(repo, user, entry, task=task_id, now=now_iso())
         op = entry.get("op", "add") if isinstance(entry, dict) else "add"
-        if level and op in ("add", "widen") and rule["form"] in ("forbid", "together"):
-            if text is None:
-                text, commits = X.tracked_text(), X.recent_commits()
-            note, n = R.backfill(rule, text, commits)
-            if rule["form"] == "forbid" and op == "add" and n > R.TOO_BROAD:
+        form = None
+        if isinstance(entry, dict) and op == "add":
+            form = entry.get("form")
+        elif isinstance(entry, dict) and op == "widen":
+            form = next((r["form"] for r in R.active_rules(repo, user) if r["id"] == entry.get("id")), None)
+        looks = op in ("add", "widen") and isinstance(entry, dict)
+        was = copy.deepcopy((repo, user))
+        level, rule, msg = R.learn(repo, user, entry, task=task_id, now=now_iso(),
+                                   tracked=tracked() if looks else None,
+                                   text=text() if looks and form == "forbid" else None)
+        form = rule.get("form") if level and isinstance(rule, dict) else None
+        if op in ("add", "widen") and form in ("forbid", "together"):
+            partial = False
+            if form == "forbid":    # partial only when something left unread is in this rule's scope
+                left = getattr(text(), "skipped", None) or ()
+                partial = bool(getattr(text(), "partial", False)) and (
+                    not left or any(not os.path.lexists(p) or R.in_scope(rule, [p]) for p in left))
+            note, n = R.backfill(rule, text() if form == "forbid" else {}, commits(), partial=partial)
+            if n < 0:               # it could not be checked: it must not stay
+                for data, old in zip((repo, user), was):
+                    data.clear()
+                    data.update(old)
+                out.append((None, _one_line(f"LEARN REJECTED: {note}. Nothing was stored.", 380)))
+                continue
+            if form == "forbid" and op == "add" and n > R.TOO_BROAD:
                 rule["text"] = (f"(was a forbidden pattern, too broad: {n} places) "
                                 f"{rule['why']}: {rule.pop('pattern')}")
                 rule["form"] = "note"
@@ -3732,14 +3827,16 @@ def apply_learn(R, X, repo, user, entries, task_id):
                        f"matches {n} places in the codebase. Narrow it and teach it again.")
             else:
                 msg += f"; {note}"
-        if level:
-            touched.add(level)
-        lines.append(msg)
-    if "repo" in touched:
-        R.save(rules_path(), repo)
-    if "user" in touched:
-        R.save(R.user_path(), user)
-    return lines
+        out.append((level, msg))
+    for level, data in (("repo", repo), ("user", user)):
+        if any(lv == level for lv, _ in out):
+            try:
+                _save_rules(R, X, level, data)
+            except (R.RulesError, OSError) as e:
+                n = sum(1 for lv, _ in out if lv == level)
+                out = [(lv, ln) for lv, ln in out if lv != level]
+                out.append((None, _one_line(f"LEARN NOT STORED ({n} lesson(s)): {e}", 380)))
+    return [ln for _, ln in out]
 
 def add_scenario(task_id, title, given, when, then, requirement=None):
     """Record one scenario outside the workspace. -> its id. LATE when the code already changed."""
@@ -3762,13 +3859,14 @@ def add_scenario(task_id, title, given, when, then, requirement=None):
                               f"the workspace) requirement={requirement or '-'}")
     return sid
 
-def gate_begin(task_id, planned):
+def gate_begin(task_id, planned, learn=None):
     """Turn the gate on for a task and return the start-call lines: what the workspace looks
-    like, and what applies to the paths the lead plans to change."""
+    like, and what applies to the paths the lead plans to change. On a task whose gate is
+    already on, the starting point stays where it was: only the answer is printed again."""
     X = _mod("eaos_reach")
+    R0 = _mod("eaos_rules")
     lines = []
-    if not os.path.isfile(rules_path()) and X.is_git():
-        R0 = _mod("eaos_rules")
+    if not os.path.lexists(rules_path()) and X.is_git():
 
         def read(p):
             try:
@@ -3777,38 +3875,55 @@ def gate_begin(task_id, planned):
             except (OSError, UnicodeDecodeError):
                 return None
 
-        data = R0.draft((X.git("ls-files") or "").splitlines(), read)
-        R0.save(rules_path(), data)
-        lines.append(f"drafted eaos.rules.json: {len(data['checks'])} check(s), "
-                     f"{len(data['critical'])} suggested critical path(s). Edit it whenever you like.")
-    R, repo, user = _load_rules(strict=False)
-    base = X.baseline()
+        data = R0.draft([p for p in (X.git("ls-files", "-z") or "").split("\0") if p], read)
+        try:
+            _save_rules(R0, X, "repo", data)
+            lines.append(f"drafted eaos.rules.json: {len(data.get('checks') or [])} check(s), "
+                         f"{len(data.get('critical') or [])} suggested critical path(s). Edit it whenever you like.")
+        except (R0.RulesError, OSError) as e:
+            lines.append(_one_line(f"eaos.rules.json could not be drafted: {e}", 300))
+    R, repo, user, problem = _load_rules(strict=False)
+    if problem:
+        lines.append(_rules_problem_line(problem))
+    fresh = None
+    if not (load_state(task_id).get("gate") or {}).get("on"):
+        fresh = {"on": True, "baseline": X.baseline(), "at": now_iso(), "rules_hash": _rules_hash(X)}
     with task_lock(task_id):
         state = load_state(task_id)
         if planned:
             state["paths"] = planned
-        state["gate"] = {"on": True, "baseline": base, "at": now_iso()}
+        if fresh and not (state.get("gate") or {}).get("on"):
+            state["gate"] = fresh
+        base = state["gate"].get("baseline") or {}
         save_state(task_id, state)
-    if base["head"] is None:
+    is_git = base.get("git", base.get("head") is not None)
+    if not is_git:
         lines.append("tree: not a git repository, so the gate cannot see what changes and the "
                      "checker will run")
+    elif base.get("error"):
+        lines.append(_one_line(f"tree: WARNING: {base['error']}, so everything that differs from the "
+                               f"starting commit will count as this task's change", 300))
     else:
         branch = (X.git("branch", "--show-current") or "").strip()
-        n = len(base["dirty"])
+        n = len(base.get("dirty") or {})
         lines.append((f"tree: {n} uncommitted path(s) already here that are not this task's; "
                       f"never stage, commit or revert them" if n else "tree: clean")
                      + (f" (branch {branch})" if branch else ""))
+    lines += _ignored_lines(R, repo, user)
     if planned:
         rules = R.active_rules(repo, user)
-        commits = X.recent_commits() if base["head"] else []
+        commits = X.recent_commits() if is_git else None
         history = [h for h in X.coupled(planned, commits) if h[1] not in planned][:5]
-        users, _ = X.users_of(planned) if base["head"] else ({}, True)
+        users, _ = X.users_of(planned) if is_git else ({}, True)
         reach = sorted({u for us in users.values() for u in us})
-        shown, hidden = R.brief(rules, repo["critical"], planned, history,
+        shown, hidden = R.brief(rules, repo.get("critical"), planned, history,
                                 R.checks_for(repo, planned), _lead_budget(),
                                 critical_paths=planned + reach)
         lines.append("planned: " + ", ".join(planned[:6])
                      + (f" (+{len(planned) - 6} more)" if len(planned) > 6 else ""))
+        if is_git and commits is None:
+            shown.insert(len(shown) - 1 if shown and shown[-1].startswith("gate will run") else len(shown),
+                         "  history: could not be read, so what usually changes with these paths is not known")
         lines += shown
         if hidden:
             lines.append(f"  +{hidden} more rule(s) apply, all enforced at the gate: eaos rules {task_id}")
@@ -3817,61 +3932,121 @@ def gate_begin(task_id, planned):
     else:
         lines.append("no planned paths given: pass --paths to see what applies before you edit")
     lines.append(f"when done: eaos finish {task_id}")
-    return lines
+    return lines + apply_learn(R, X, repo, user, learn, task_id, problem)
 
-def _place_list(pairs, users, files, critical_paths):
-    """The places a checker must account for: files history ties to the change first, then
-    files that use what changed; critical ones first within each."""
-    places, seen = [], set(files)
+def _users_known(X, files):
+    """-> ({changed file: [files that use it]}, [changed files whose users could not all be
+    found]). The search answers for the whole change at once; when it says it does not know, each
+    file is asked about alone so that only the ones it is blind to go on the checker's list."""
+    users, unknown = X.users_of(files)
+    if not unknown:
+        return users, []
+    if len(files) > GATE_PLACES_MAX:
+        return users, list(files)
+    blind, deadline = [], time.monotonic() + 10
+    for f in files:
+        left = deadline - time.monotonic()
+        if left <= 0 or X.users_of([f], timeout=left)[1]:
+            blind.append(f)
+    return users, blind or list(files)
+
+def _place_list(pairs, users, files, critical_paths, first=(), last=()):
+    """The places a checker must account for -> (places, how many the cap cut). In order: what
+    the gate could not look at and cannot judge (`first`: the rules file edited outside the
+    runtime, paths changed outside this directory, changed files whose added lines were not
+    read); files history ties to the change; files that use what changed, critical ones first;
+    then changed files whose own reach is not known (`last`). first and last: (path, why)."""
+    places, at, changed = [], {}, set(files)
+
+    def add(path, why, merge=False):
+        if path not in at:
+            at[path] = {"path": path, "why": why}
+            places.append(at[path])
+        elif merge and why not in at[path]["why"]:
+            at[path]["why"] += "; " + why
+
+    for path, why in first:
+        add(path, why, True)
     for f, other, k, n in pairs:
-        if other not in seen:
-            seen.add(other)
-            places.append({"path": other, "why": f"usually changes with {os.path.basename(f)} "
-                                                  f"({k} of {n} commits)"})
-    rest = []
-    for f, us in sorted(users.items()):
-        for u in us:
-            if u not in seen:
-                seen.add(u)
-                rest.append({"path": u, "why": f"uses {os.path.basename(f)}"})
-    rest.sort(key=lambda p: (p["path"] not in critical_paths, p["path"]))
-    return (places + rest)[:GATE_PLACES_MAX]
+        if other not in changed:
+            add(other, f"usually changes with {os.path.basename(f)} ({k} of {n} commits)")
+    rest = [(u, f) for f, us in sorted(users.items()) for u in us if u not in changed]
+    for u, f in sorted(rest, key=lambda t: (t[0] not in critical_paths, t[0])):
+        add(u, f"uses {os.path.basename(f)}")
+    for path, why in last:
+        add(path, why, True)
+    return places[:GATE_PLACES_MAX], max(0, len(places) - GATE_PLACES_MAX)
 
 def gate_run(args):
     """The gate, at the start of `finish`. Returns when finish may go on to verify, report and
-    close; exits 1 with a short message when the work is not ready or a checker must run."""
+    close; exits 1 with a short message when the work is not ready, a checker must run, or what
+    changed could not be read at all."""
     state = load_state(args.id)
     gate = state.get("gate") or {}
     learn, waive, verdicts = (getattr(args, k, None) or [] for k in ("learn", "waive", "verdict"))
     if not gate.get("on"):
         if learn:
-            R, repo, user = _load_rules(strict=True)
+            R, repo, user, _ = _load_rules(strict=True)
             for line in apply_learn(R, _mod("eaos_reach"), repo, user, learn, args.id):
                 print(line)
         _record_inline_verdicts(args.id, verdicts)
         return
-    R, repo, user = _load_rules(strict=True)
+    R, repo, user, _ = _load_rules(strict=True)
     X = _mod("eaos_reach")
     cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
     budget = _lead_budget()
-    notes = apply_learn(R, X, repo, user, learn, args.id)
-    waived = set()
+    waivers = []
     for w in waive:
         rid, _, reason = w.partition("=")
         rid, reason = rid.strip(), reason.strip()
         if not rid or not reason:
             die('finish: --waive needs R-nnn="why this rule does not apply here"', 2)
-        if R.waive(repo, user, rid, reason, args.id, now_iso()) is None:
+        waivers.append((rid, reason))
+
+    # 0. what changed. When git cannot say, nothing below can be trusted: stop before anything
+    # is learned, waived, run, recorded or closed.
+    ch = X.change(gate.get("baseline"))
+    if ch.get("error"):
+        print(_one_line(f"GATE STOPPED: {args.id}: {ch['error']}. Nothing was checked, recorded or closed"
+                        + (", and --learn/--waive were not applied" if learn or waivers else "")
+                        + ". Put the repository right (git status) and run finish again.", 420))
+        sys.exit(1)
+    files, outside, unread = ch["files"], list(ch.get("outside") or []), dict(ch.get("unread") or {})
+
+    # the rules file, before the runtime writes to it itself in this call
+    now_hash = _rules_hash(X)
+    if now_hash == X.UNHASHED:
+        print("RULES FILE UNREADABLE: eaos.rules.json could not be read to tell whether it changed. "
+              "Nothing was checked, recorded or closed.")
+        sys.exit(1)
+    if "rules_hash" not in gate or now_hash != gate["rules_hash"]:
+        with task_lock(args.id):
+            state = load_state(args.id)
+            gate = state["gate"]
+            gate["rules_edits"] = gate.get("rules_edits", 0) + 1
+            gate["rules_hash"] = now_hash
+            save_state(args.id, state)
+    edited = gate.get("rules_edits", 0) > gate.get("rules_edits_ok", 0)
+
+    notes = _ignored_lines(R, repo, user) + apply_learn(R, X, repo, user, learn, args.id)
+    waived, touched = set(), set()
+    for rid, reason in waivers:
+        level = next((lv for lv, data in (("repo", repo), ("user", user))
+                      if R.waive(data, None, rid, reason, args.id, now_iso()) is not None), None)
+        if level is None:
             notes.append(f"WAIVE IGNORED: no rule {rid}")
         else:
             waived.add(rid)
-    if waived:
-        R.save(rules_path(), repo)
-        if any(r.get("id") in waived for r in user["rules"]):
-            R.save(R.user_path(), user)
+            touched.add(level)
+    for level, data in (("repo", repo), ("user", user)):
+        if level in touched:
+            try:
+                _save_rules(R, X, level, data)
+            except (R.RulesError, OSError) as e:
+                print(_one_line(f"NOT READY: {args.id}. A waiver could not be recorded ({e}), so it does "
+                                f"not count. Nothing was reported or closed.", 420))
+                sys.exit(1)
     rules = R.active_rules(repo, user)
-    ch = X.change(gate.get("baseline"))
-    files = ch["files"]
     applied = R.apply(rules, files, ch["added"], waived)
 
     # 1. the repository's own checks, and any a learned rule requires
@@ -3905,17 +4080,48 @@ def gate_run(args):
         notes.append("no check in eaos.rules.json applies to these paths; run one yourself "
                      "(`eaos check`) or add it to the file")
 
-    # 2. what the change reaches, and whether the checker runs
-    commits = X.recent_commits() if ch["git"] else []
+    # 2. what the change reaches, and whether the checker runs. Whatever could not be looked at
+    # is named, makes the reach unknown, and goes on the checker's list.
+    is_git = ch["git"]
+    commits = X.recent_commits() if is_git else None
     pairs = [p for p in X.coupled(files, commits) if p[1] not in files]
-    users, unknown = X.users_of(files) if ch["git"] else ({}, True)
+    users, blind = _users_known(X, files) if is_git else ({}, [])
     reach = sorted({u for us in users.values() for u in us} - set(files))
     coupled_files = sorted({p[1] for p in pairs})
-    critical = R.critical_hits(files + reach + coupled_files, repo["critical"])
+    first, last, unknown = [], [], []
+    if edited:
+        first.append((X.RULES_FILE, ("removed" if now_hash is None else "edited") + " outside eaos during this "
+                      "task: say what changed and whether a rule, a check, a critical path or a limit was weakened"))
+    if outside:
+        top = (X.git("rev-parse", "--show-toplevel") or "").rstrip("\n")
+        here = os.path.realpath(os.getcwd())
+        unknown.append(f"{len(outside)} path(s) changed outside this directory")
+        first += [(os.path.relpath(os.path.join(top, t), here) if top else t,
+                   "changed outside the directory eaos runs in: no rule or check saw it") for t in outside]
+    if unread:
+        unknown.append(f"added lines of {len(unread)} changed file(s) not read")
+        first += [(f, _one_line(f"changed, but its added lines were not read ({why}): no forbidden pattern "
+                                f"was looked for in it", 200)) for f, why in sorted(unread.items())]
+    if blind:
+        unknown.append(f"users of {len(blind)} changed file(s) unknown")
+        last += [(f, "changed, and what uses it could not be searched for: find its users") for f in blind]
+    if is_git and files and commits is None:
+        unknown.append("history unreadable")
+        last += [(f, "changed, and history could not be read: what usually changes with it is not known")
+                 for f in files]
+    critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
     required, reasons, level = R.decide_checker(
-        len(files), ch["lines"], repo["checker_when"], critical, coupled_files, unknown,
-        applied["check"], len(state.get("scenarios", [])), ch["git"])
-    places = _place_list(pairs, users, files, {h["path"] for h in critical}) if required else []
+        len(files), ch["lines"], repo.get("checker_when"), critical, coupled_files, bool(unknown),
+        applied["check"], len(state.get("scenarios", [])), is_git)
+    if unknown:     # name what could not be looked at, where the general reason stood
+        named = "reach unknown: " + ", ".join(unknown)
+        reasons = [named if r.startswith("reach could not be worked out") else r for r in reasons]
+        reasons += [] if named in reasons else [named]
+    if edited:
+        required, level = True, level if level != "toy" else "internal"
+        reasons.insert(0, "rules file edited outside eaos")
+    places, cut = (_place_list(pairs, users, files, {h["path"] for h in critical}, first, last)
+                   if required else ([], 0))
 
     with task_lock(args.id):
         state = load_state(args.id)
@@ -3927,6 +4133,7 @@ def gate_run(args):
         ids = [p["id"] for p in prev.get("places", [])] + ["CHK-1"]
         hooked = args.id in all_session_maps().values()
         answered = (required and prev.get("required") and prev.get("snapshot") == current
+                    and prev.get("rules_edits", 0) == gate.get("rules_edits", 0)
                     and all(isinstance((state.get("criteria", {}).get(i) or {}).get("seq"), int)
                             and state["criteria"][i]["seq"] > prev.get("asked_seq", 0) for i in ids)
                     and (not hooked or state["spawns"]["count"] > prev.get("spawns_at_ask", 0)))
@@ -3941,10 +4148,13 @@ def gate_run(args):
             state["criteria_ids"] = [c for c in state.get("criteria_ids", [])
                                      if c != "CHK-1" and not re.match(r"^P-\d+$", c)] + ids
             gate["checker"] = {"required": True, "snapshot": current, "asked_seq": next_seq(state),
-                               "reasons": reasons, "places": places,
+                               "reasons": reasons, "places": places, "places_cut": cut,
+                               "rules_edits": gate.get("rules_edits", 0),
                                "spawns_at_ask": state["spawns"]["count"]}
         elif not required:
             gate["checker"] = {"required": False}
+        elif edited:    # the checker has accounted for the edit: it is not asked about again
+            gate["rules_edits_ok"] = gate.get("rules_edits", 0)
         save_state(args.id, state)
     if ask:
         text = state.get("criteria_text") or {}
@@ -3966,6 +4176,9 @@ def gate_run(args):
                        f"--verdict verified|failed --evidence \"changed | unaffected: why | not relevant: why\"`"
                        f" (failed = it needed a change and did not get one):")
             out += [f"    {p['id']} {p['path']} ({p['why']})" for p in places]
+            if cut:
+                out.append(f"    (+{cut} more place(s) cut by the cap of {GATE_PLACES_MAX}: say in the CHK-1 "
+                           f"evidence how you covered them)")
         out.append(f"  then record the check itself: eaos verify {args.id} --criterion CHK-1 "
                    f"--verdict verified|failed --evidence \"<what you ran and what you saw>\"")
         for line in _capped(notes + out, int((cfg.get("board_view_budget") or {}).get("checker", 2500))):
@@ -3999,26 +4212,34 @@ def _record_inline_verdicts(task_id, verdicts):
             sys.exit(r.returncode)
 
 def cmd_rules(args):
-    """Read-only: the rules that apply to a task's paths, in full. With --paths on a task whose
-    gate is off, it turns the gate on and prints the start-call answer (a goal item's start call)."""
+    """Read-only: the rules that apply to a task's paths, in full. With --paths, or on a task
+    whose gate is off, it prints the start-call answer, turning the gate on if it was off (a
+    goal item's start call)."""
     state = load_state(args.id)
     planned = [p.strip() for p in (args.paths or "").split(",") if p.strip()]
     if planned or not (state.get("gate") or {}).get("on"):
         for line in gate_begin(args.id, planned or state.get("paths") or []):
             print(line)
         sys.exit(0)
-    R, repo, user = _load_rules(strict=True)
+    R, repo, user, _ = _load_rules(strict=True)
     paths = state.get("paths") or []
     rules = [r for r in R.active_rules(repo, user) if not paths or R.in_scope(r, paths)]
     print(f"rules for {args.id}" + (f" ({', '.join(paths[:6])})" if paths else " (no planned paths: all rules)"))
     for r in rules:
-        body = r.get("pattern") or r.get("cmd") or r.get("text") or ", ".join(r.get("with") or [])
+        places = r.get("with") if isinstance(r.get("with"), list) else []
+        body = (f"cannot be applied: {r['_broken']}" if r.get("_broken") else
+                r.get("pattern") or r.get("cmd") or r.get("text") or ", ".join(str(x) for x in places))
+        waivers = r.get("waived") if isinstance(r.get("waived"), list) else []
         print(f"  {r['id']} {r['form']}: {body}. Why: {r.get('why') or '-'}"
-              + (f" [waived {len(r['waived'])}x]" if r.get("waived") else ""))
+              + (f" [waived {len(waivers)}x]" if waivers else ""))
     if not rules:
         print("  (none)")
-    for c in repo["critical"]:
-        print(f"  critical: {', '.join(c.get('paths') or [])} ({c.get('why')})")
+    critical = repo.get("critical")
+    for c in critical if isinstance(critical, list) else []:
+        paths = c.get("paths") if isinstance(c, dict) else None
+        shown = (", ".join(str(x) for x in paths) if isinstance(paths, list) and paths
+                 else "(not understood: every path counts)")
+        print(f"  critical: {shown} ({c.get('why') if isinstance(c, dict) else '-'})")
     sys.exit(0)
 
 def cmd_finish(args):

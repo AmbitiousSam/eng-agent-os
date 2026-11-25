@@ -54,6 +54,18 @@ class GateCase(unittest.TestCase):
                            capture_output=True, text=True)
         return r.returncode, r.stdout, r.stderr
 
+    def eaos_in(self, cwd, *args):
+        r = subprocess.run([sys.executable, EAOS, *args], cwd=cwd, env=self.env, capture_output=True, text=True)
+        return r.returncode, r.stdout, r.stderr
+
+    def raw_rules(self):
+        with open(os.path.join(self.cwd, "eaos.rules.json"), "rb") as f:
+            return f.read()
+
+    def places(self, out):
+        """The lines of a checker brief that name a place: "P-001 path (why)"."""
+        return [ln.strip() for ln in out.splitlines() if re.match(r"^\s+P-\d+ ", ln)]
+
     def start(self, *extra, paths="src/lonely.ts"):
         rc, out, err = self.eaos("task", "new", "a task", "--brief", "--paths", paths,
                                  "--criterion", "AC-1: it works", *extra)
@@ -210,8 +222,8 @@ class TestGateDecides(GateCase):
     def test_a_one_line_change_that_reaches_a_critical_path_needs_the_checker(self):
         self.write("src/payments/charge.ts", "import { plan } from '../plan'\n")
         self.commit("payments")
-        self.start(paths="src/plan.ts")
         self.set_rules(critical=[{"paths": ["**/payments/**"], "why": "money", "level": "production"}])
+        self.start(paths="src/plan.ts")
         self.write("src/plan.ts", "export const plan = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
@@ -223,8 +235,8 @@ class TestGateDecides(GateCase):
     def test_a_place_left_unanswered_or_failed_keeps_the_task_open(self):
         self.write("src/payments/charge.ts", "import { plan } from '../plan'\n")
         self.commit("payments")
-        self.start(paths="src/plan.ts")
         self.set_rules(critical=[{"paths": ["**/payments/**"], "why": "money"}])
+        self.start(paths="src/plan.ts")
         self.write("src/plan.ts", "export const plan = 2\n")
         self.finish()
         self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran tests")
@@ -277,7 +289,7 @@ class TestGateDecides(GateCase):
         self.write("eaos.rules.json", '{"rules": [')
         rc, out, err = self.eaos("task", "new", "second", "--brief", "--paths", "src/other.ts", "--criterion", "AC-1: ok")
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("not valid JSON", err)
+        self.assertIn("not valid JSON", out)
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
@@ -423,6 +435,335 @@ class TestReadingLeavesTheRepositoryAlone(GateCase):
         self.assertTrue(diffs)
         self.assertEqual([d for d in diffs if "diff.autoRefreshIndex=false" not in d], [],
                          "git diff refreshes and rewrites the index unless told not to")
+
+
+class TestCouldNotLookIsNeverNothingFound(GateCase):
+    """What the gate cannot see is said, sent to the checker and put on its list; what it cannot
+    read at all stops it."""
+
+    def test_a_change_git_cannot_read_stops_the_gate_and_records_nothing(self):
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        with open(os.path.join(self.cwd, ".git", "index"), "wb") as f:
+            f.write(b"this is not an index")
+        lesson = json.dumps({"form": "note", "scope": ["src/plan.ts"], "text": "ask first", "why": "w"})
+        rc, out, err = self.finish("--verdict", self.OK, "--learn", lesson)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertIn("GATE STOPPED: T-001", out)
+        self.assertIn("what changed is not known", out)
+        st = self.state()
+        self.assertEqual((st["status"], st["criteria"], st.get("checks", [])), ("active", {}, []))
+        self.assertEqual(self.rules()["rules"], [])
+        self.assertNotIn("checker", st["gate"])
+
+    def test_a_change_outside_the_directory_goes_to_the_checker_with_the_path_on_the_list(self):
+        self.write("platform/src/a.ts", "export const a = 1\n")
+        self.write("README.md", "hello\n")
+        self.commit("a platform directory")
+        sub = os.path.join(self.cwd, "platform")
+        self.eaos_in(sub, "init")
+        rc, out, err = self.eaos_in(sub, "task", "new", "t", "--brief", "--paths", "src/a.ts", "--criterion", "AC-1: ok")
+        self.assertEqual(rc, 0, out + err)
+        self.write("platform/src/a.ts", "export const a = 2\n")
+        self.write("README.md", "changed from below\n")
+        rc, out, err = self.eaos_in(sub, "finish", "T-001", "--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertIn("reach unknown: 1 path(s) changed outside this directory", out)
+        self.assertEqual([p for p in self.places(out) if p.split()[1] == "../README.md"
+                          and "outside" in p][:1], [self.places(out)[0]], out)
+
+    def test_a_changed_file_whose_added_lines_were_not_read_goes_to_the_checker(self):
+        self.start()
+        with open(os.path.join(self.cwd, "src", "logo.bin"), "wb") as f:
+            f.write(b"\x00\x01\x02" * 50)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("reach unknown: added lines of 1 changed file(s) not read", out)
+        self.assertEqual(len([p for p in self.places(out) if " src/logo.bin (" in p and "binary" in p]), 1, out)
+        self.assertEqual(self.state()["criteria"], {})          # the verdict passed inline was not recorded
+
+    def test_a_repository_with_no_commit_is_a_repository_and_its_history_is_unknown(self):
+        fresh = os.path.join(os.path.realpath(self.tmp.name), "fresh")
+        os.makedirs(os.path.join(fresh, "src"))
+        subprocess.run(["git", "init", "-q"], cwd=fresh, check=True, capture_output=True)
+        with open(os.path.join(fresh, "src", "a.ts"), "w") as f:
+            f.write("export const a = 1\n")
+        self.eaos_in(fresh, "init")
+        rc, out, err = self.eaos_in(fresh, "task", "new", "t", "--brief", "--paths", "src/a.ts", "--criterion", "AC-1: ok")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("not a git repository", out)
+        self.assertIn("tree: 1 uncommitted path(s) already here", out)
+        with open(os.path.join(fresh, ".eaos", "T-001", "state.json")) as f:
+            base = json.load(f)["gate"]["baseline"]
+        self.assertEqual((base["git"], base["head"], base["error"], base["outside"], sorted(base["dirty"])),
+                         (True, None, None, {}, ["src/a.ts"]))
+        with open(os.path.join(fresh, "src", "a.ts"), "w") as f:
+            f.write("export const a = 2\n")
+        rc, out, err = self.eaos_in(fresh, "finish", "T-001", "--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(len([ln for ln in out.splitlines() if ln.startswith("CHECKER REQUIRED")
+                              and "reach unknown: history unreadable" in ln]), 1, out)
+        self.assertEqual(len([p for p in self.places(out) if " src/a.ts (" in p and "history" in p]), 1, out)
+
+    def test_a_file_whose_users_cannot_be_searched_for_is_on_the_list_and_others_are_not(self):
+        self.write("tools/build.go", "package main\n")
+        self.commit("go")
+        self.start(paths="tools/build.go")
+        self.write("tools/build.go", "package main\n// changed\n")
+        self.write("src/lonely.ts", "export const alone = 3\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("reach unknown: users of 1 changed file(s) unknown", out)
+        self.assertEqual([p.split()[1] for p in self.places(out)], ["tools/build.go"], out)
+
+    def test_places_cut_by_the_cap_are_counted(self):
+        self.start()
+        for i in range(18):
+            self.write(f"tools/t{i:02d}.go", "package main\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(len(self.places(out)), 15, out)
+        self.assertIn("(+3 more place(s) cut by the cap of 15", out)
+
+    def test_the_start_call_warns_in_one_line_when_it_cannot_list_what_was_already_modified(self):
+        with open(os.path.join(self.cwd, ".git", "index"), "wb") as f:
+            f.write(b"this is not an index")
+        rc, out, err = self.eaos("task", "new", "t", "--brief", "--paths", "src/lonely.ts", "--criterion", "AC-1: ok")
+        self.assertEqual(rc, 0, out + err)
+        tree = [ln for ln in out.splitlines() if ln.startswith("tree:")]
+        self.assertEqual(len(tree), 1, out)
+        self.assertIn("could not list what was already modified", tree[0])
+        self.assertTrue(self.state()["gate"]["baseline"]["error"])
+
+    def test_asking_for_the_rules_again_never_moves_the_starting_point(self):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        was = self.state()["gate"]["baseline"]
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/other.ts")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["gate"]["baseline"], was)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("size: 4 files", out)
+
+
+class TestTheRulesFileIsWatched(GateCase):
+    """The runtime writes eaos.rules.json itself (draft, learn, waive). Any other change to it
+    during a task is said, sends the work to the checker and puts the file on its list."""
+
+    def edit(self):
+        self.set_rules(checker_when={"files": 99, "lines": 9999})      # a direct edit that loosens the gate
+
+    def test_a_direct_edit_is_reported_and_the_checker_accounts_for_it_once(self):
+        self.start()
+        self.edit()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED: T-001 (level internal). rules file edited outside eaos", out)
+        self.assertEqual(self.places(out)[0].split()[:2], ["P-001", "eaos.rules.json"], out)
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)                      # accounted for: it does not come back
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_an_edit_made_after_the_checker_answered_sends_it_back(self):
+        self.start()
+        self.edit()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.finish()
+        self.answer_checker()
+        self.set_rules(checker_when={"files": 50, "lines": 5000})      # a second edit, after the check
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rules file edited outside eaos", out)
+        self.assertNotIn("CHK-1", self.state()["criteria"])
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+
+    def test_an_accounted_edit_stays_accounted_when_finish_stops_for_another_reason(self):
+        self.start()
+        self.edit()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.finish()
+        for p in self.state()["gate"]["checker"]["places"]:
+            self.eaos("verify", "T-001", "--criterion", p["id"], "--verdict", "verified", "--evidence", "unaffected: x")
+        self.eaos("verify", "T-001", "--criterion", "CHK-1", "--verdict", "verified", "--evidence", "ran lint and test")
+        rc, out, err = self.finish()                            # AC-1 has no verdict yet
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertNotIn("CHECKER REQUIRED", out)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertNotIn("CHECKER REQUIRED", out)
+
+    def test_removing_the_file_is_an_edit(self):
+        self.start()
+        os.remove(os.path.join(self.cwd, "eaos.rules.json"))
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rules file edited outside eaos", out)
+
+    def test_what_the_runtime_writes_itself_is_never_taken_for_an_edit(self):
+        together = json.loads(TestLearnedRules.TOGETHER)
+        self.set_rules(rules=[dict(together, id="R-001", scope=["src/lonely.ts"])])
+        note = json.dumps({"form": "note", "scope": ["src/plan.ts"], "text": "ask first", "why": "w"})
+        self.start("--learn", note)                                             # learn at the start
+        rc, out, err = self.eaos("task", "new", "another", "--brief", "--paths", "src/other.ts",
+                                 "--criterion", "AC-1: ok", "--learn", note)    # another task learns
+        self.assertEqual(rc, 0, out + err)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK, "--waive", "R-001=a comment-only change",
+                                   "--learn", note)                             # waive and learn at finish
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("edited outside", out)
+        import hashlib
+        self.assertEqual(self.state()["gate"]["rules_hash"], hashlib.sha256(self.raw_rules()).hexdigest())
+        self.assertEqual(self.state("T-002")["gate"]["rules_hash"], hashlib.sha256(self.raw_rules()).hexdigest())
+
+
+class TestARulesFileWithProblems(GateCase):
+    """Rules are partly written by a model. A file the runtime did not understand is never
+    written, never read as "no rules", and never stops a task from being created."""
+
+    NOTE = json.dumps({"form": "note", "scope": ["src/plan.ts"], "text": "ask first", "why": "w", "level": "repo"})
+    MISTYPED = json.dumps({"version": 1, "rules": [
+        {"id": "R-001", "form": "forbidden", "scope": ["src/**"], "pattern": "debugger", "why": "w"},
+        {"id": "R-002", "form": "together", "scope": ["src/plan.ts"], "with": ["src/user.ts"], "why": "kept"}]})
+
+    def broken(self, text, says):
+        self.write("eaos.rules.json", text)
+        before = self.raw_rules()
+        rc, out, err = self.eaos("task", "new", "a task", "--brief", "--paths", "src/lonely.ts",
+                                 "--criterion", "AC-1: ok", "--learn", self.NOTE, "--learn", self.NOTE)
+        self.assertEqual(rc, 0, out + err)                      # the task exists and the hook can bind it
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(out.splitlines()[0], "T-001")
+        self.assertEqual([ln for ln in out.splitlines() if re.fullmatch(r"T-\d+", ln)], ["T-001"])
+        said = [ln for ln in out.splitlines() if "RULES FILE HAS PROBLEMS" in ln]
+        self.assertEqual(len(said), 1, out)
+        self.assertIn(says, said[0])
+        self.assertLessEqual(len(said[0]), 500)
+        self.assertEqual(len([ln for ln in out.splitlines() if ln.startswith("LEARN NOT STORED (2 lesson(s))")]), 1, out)
+        self.assertNotIn("LEARNED", out)
+        self.assertEqual(self.raw_rules(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "userhome", "rules.json")))
+        self.assertTrue(self.state()["gate"]["on"])
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK, "--learn", self.NOTE)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("RULES FILE UNREADABLE", out)
+        self.assertIn(says, out)
+        self.assertEqual((self.state()["status"], self.state()["criteria"]), ("active", {}))
+        self.assertEqual(self.raw_rules(), before)
+
+    def test_not_json(self):
+        self.broken('{"rules": [', "not valid JSON")
+
+    def test_a_key_given_twice(self):
+        self.broken('{"version": 1, "rules": [], "checks": [], "rules": []}', "`rules` appears twice")
+
+    def test_a_mistyped_rule_form(self):
+        self.broken(self.MISTYPED, "rules[0] (R-001): form must be one of")
+
+    def test_a_lesson_without_the_start_call_is_not_stored_either(self):
+        self.write("eaos.rules.json", self.MISTYPED)
+        before = self.raw_rules()
+        rc, out, err = self.eaos("task", "new", "old way", "--learn", self.NOTE)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("LEARN NOT STORED (1 lesson(s))", out)
+        self.assertEqual(self.raw_rules(), before)
+
+    def test_a_broken_user_level_file_blocks_learning_and_stops_finish_too(self):
+        os.makedirs(os.path.join(self.tmp.name, "userhome"))
+        with open(os.path.join(self.tmp.name, "userhome", "rules.json"), "w") as f:
+            f.write('{"rules": {"G-001": {}}}')
+        out = self.start("--learn", self.NOTE)
+        self.assertIn("RULES FILE HAS PROBLEMS", out)
+        self.assertIn("LEARN NOT STORED", out)
+        self.assertEqual(self.rules()["rules"], [])
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("RULES FILE UNREADABLE", out)
+
+    def test_entries_of_the_wrong_shape_never_raise(self):
+        self.write("eaos.rules.json", json.dumps({
+            "version": 1, "off": [3, None],
+            "rules": [7, "x", None, {"id": "R-1"}, {"id": "R-2", "form": "together", "scope": ["src/**"], "with": "a.ts",
+                                                   "waived": 3}],
+            "critical": [5, {"paths": "src"}, {"paths": [1]}], "checks": ["x", {"name": "n"}, None]}))
+        os.makedirs(os.path.join(self.tmp.name, "userhome"))
+        with open(os.path.join(self.tmp.name, "userhome", "rules.json"), "w") as f:
+            json.dump({"version": 1, "rules": [9, None, [1]], "checks": "x"}, f)
+        calls = [("task", "new", "t", "--brief", "--paths", "src/plan.ts", "--criterion", "AC-1: ok", "--learn", self.NOTE),
+                 ("task", "new", "an item made elsewhere"),
+                 ("rules", "T-002", "--paths", "src/plan.ts"),
+                 ("rules", "T-001"),
+                 ("finish", "T-001", "--verdict", self.OK, "--waive", "R-2=because"),
+                 ("finish", "T-002", "--learn", self.NOTE)]
+        for call in calls:
+            rc, out, err = self.eaos(*call)
+            self.assertNotIn("Traceback", out + err, f"{call}: {err}")
+            self.assertIn(rc, (0, 1), f"{call}: {out}{err}")
+        self.assertIn("cannot be applied and will stop finish", self.eaos("rules", "T-002", "--paths", "src/plan.ts")[1])
+
+    def test_the_gate_reads_rules_only_through_the_rules_module(self):
+        with open(EAOS, encoding="utf-8") as f:
+            src = f.read()
+        block = src[src.index("def _mod(name):"):src.index("def cmd_finish(args):")]
+        direct = re.findall(r"""\w+\[["'](?:rules|checks|critical|off)["']\]""", block)
+        self.assertEqual(direct, [], "a non-dict entry in one of these lists would raise here")
+
+
+class TestCommandsRunOnlyFromTheRepositoryFile(GateCase):
+    def test_user_level_commands_never_run_and_are_said_once_at_both_calls(self):
+        os.makedirs(os.path.join(self.tmp.name, "userhome"))
+        with open(os.path.join(self.tmp.name, "userhome", "rules.json"), "w") as f:
+            json.dump({"version": 1, "checks": [{"name": "x", "cmd": "touch PWNED-check"}], "rules": [
+                {"id": "G-001", "form": "require", "scope": ["**"], "cmd": "touch PWNED-rule", "why": "w"}]}, f)
+        out = self.start()
+        self.assertEqual(out.count("IGNORED user-level require rule G-001"), 1, out)
+        self.assertEqual(out.count("IGNORED user-level checks (1)"), 1, out)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(out.count("IGNORED user-level require rule G-001"), 1, out)
+        self.assertEqual(out.count("IGNORED user-level checks (1)"), 1, out)
+        self.assertEqual([n for n in os.listdir(self.cwd) if n.startswith("PWNED")], [])
+
+
+class TestLearningLooksAtTheCodebase(GateCase):
+    def lesson(self, **parts):
+        return json.dumps(dict({"form": "forbid", "pattern": "debugger", "why": "no debugger", "level": "repo"}, **parts))
+
+    def test_a_place_that_matches_no_file_is_warned_about(self):
+        out = self.start("--learn", json.dumps({"form": "together", "scope": ["src/plan.ts"],
+                                                "with": ["src/nothere.ts"], "why": "w"}))
+        self.assertIn("LEARNED: R-001 (together, repo); WARNING: `src/nothere.ts` in with matches no tracked file", out)
+
+    def test_a_pattern_too_slow_for_the_codebase_is_rejected_and_not_stored(self):
+        self.write("src/big.min.js", "a" * 100_000)       # one long line: `a.*a.*a.*b` never gets through it
+        self.commit("a minified bundle")
+        out = self.start("--learn", self.lesson(scope=["src/**"], pattern="a.*a.*a.*b"))
+        rejected = [ln for ln in out.splitlines() if ln.startswith("LEARN REJECTED")]
+        self.assertEqual(len(rejected), 1, out)
+        self.assertIn("pattern too slow", rejected[0])
+        self.assertNotIn("LEARNED", out)
+        self.assertEqual(self.rules()["rules"], [])
+
+    def test_a_skipped_file_makes_the_answer_partial_only_for_a_rule_that_covers_it(self):
+        self.write("package-lock.json", "{" + " " * 450_000 + "}\n")
+        self.commit("a lockfile too large to read")
+        out = self.start("--learn", self.lesson(scope=["src/**"]),
+                         "--learn", self.lesson(scope=["package-lock.json"], pattern="integrity-x"))
+        learned = [ln for ln in out.splitlines() if ln.startswith("LEARNED")]
+        self.assertEqual(len(learned), 2, out)
+        self.assertIn("the codebase is clean of it", learned[0])
+        self.assertIn("not all of it could be read", learned[1])
 
 
 if __name__ == "__main__":
