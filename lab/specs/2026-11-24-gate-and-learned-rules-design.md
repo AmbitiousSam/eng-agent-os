@@ -401,6 +401,13 @@ Known, and left as they are.
 - **A bare file name in `with` is satisfied by any file of that name.** `usage-job.ts` is met by
   a change to any `usage-job.ts` in the repository. A warning is given when the rule is learned
   and several files carry the name.
+- **Work hidden on purpose stays hidden.** A commit that is then reset away, a side branch that
+  is deleted after switching back, an ignore file that hides itself and its directory, a file
+  marked `skip-worktree`, and the user's global ignore file are not seen. The gate is built for
+  a lead that looks through a pipe, not for one that hides its work; the second is a matter for
+  the checker and for the human reading the diff.
+- **Files already modified before the start call, outside the planned paths, are not judged.**
+  `finish` says how many there were.
 
 ## Fitting it in
 
