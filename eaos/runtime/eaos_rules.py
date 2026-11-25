@@ -674,8 +674,9 @@ def _failure_rows(text, roots):
     of the same failure: colour codes, the directory it ran in (`roots`: absolute paths), every
     number (line and column, a count: digits, and the `.`, `,` or `:` between them), a
     duration with its unit and its brackets (a test runner prints `(12 ms)` only after a test
-    that was slow, and `950ms` or `1.02 s` at the end), the plural of the word a count stands before (`1 problem` where `2 problems` stood
-    is no new line) and the amount of white space. A line with nothing left is not a line."""
+    that was slow, and `950ms` or `1.02 s` at the end), the plural of the word a count stands
+    before (`1 problem` where `2 problems` stood is no new line) and the amount of white space.
+    A line with nothing left is not a line."""
     roots = sorted({r.rstrip("/") for r in roots or () if isinstance(r, str) and r.strip("/")},
                    key=len, reverse=True)
     rows = []

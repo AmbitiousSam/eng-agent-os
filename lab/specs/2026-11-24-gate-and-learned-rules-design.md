@@ -187,8 +187,9 @@ a count. Two runs that fail the same way give the same multiset, wherever the fa
 A check has no starting result when it timed out, did not run to its end (it could not be
 executed, was not found, or a signal ended it), printed nothing, printed more than 5,000
 different lines, or changed files while it ran. A check that cannot run is not a check that
-fails as before: `finish` blocks on it, as it always did. Files a check wrote at the start count as
-already there, not as the task's change.
+fails as before: `finish` blocks on it, as it always did. Files a check wrote at the start
+count as already there, not as the task's change. A check named for files that lie under a
+planned directory or pattern (`src/**/*.ts`, with `src` planned) is run at the start too.
 
 This is kept beside the task in `.eaos/T-nnn/checks-start.json`, not in its state. The result
 of a check is also kept under `.eaos/checks-start/`, named by its command, the starting commit
@@ -471,9 +472,10 @@ Known, and left as they are.
 - **Files already modified before the start call, outside the planned paths, are not judged.**
   `finish` says how many there were.
 - **A failure that moves is not seen when the tool's lines do not carry the path.** Failure
-  lines are compared without their numbers. One error fixed in a file and the same error, with
-  the same message text, added in another is the same multiset of lines when the tool prints
-  the path on a line of its own, or not at all. A line that carries its path is seen.
+  lines are compared without their numbers. One error fixed and the same error, with the same
+  message text, added elsewhere in that file, or in another file that already had failures, is
+  the same multiset of lines when the tool prints the path on a line of its own, or not at all.
+  A line that carries its path is seen, and so is the first failure in a file that had none.
 - **A starting result is as old as its tree, not as its tools.** It is reused by command, commit
   and modified files. A linter upgraded in an ignored directory meanwhile is not in that name.
 - **Output that differs from run to run in more than numbers** (a random id, a temporary

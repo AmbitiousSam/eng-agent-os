@@ -34,17 +34,18 @@ Explore read-only first. **Immediately before your first edit**, one call:
 It answers for those paths: work already in the tree that is not yours (never stage, commit or
 revert it; new branch unless told otherwise), rules this repository has learned (places that
 must change together, patterns not to use), files history says move with yours, critical paths
-you reach, and the checks the gate will run (it runs them once now: allow it their time). **Act on it before you edit: it is how you learn the
-change belongs in three places, not one.** Criterion ids are fixed here: the spec's own when it
-has them, else `AC-1..AC-n`; nobody invents others. Add scenarios (end-to-end expectations from
-the disclosed requirements) when behaviour changes; builders never read them.
+you reach, and the checks the gate will run (it runs them once now: allow it their time). **Act
+on it before you edit: it is how you learn the change belongs in three places, not one.**
+Criterion ids are fixed here: the spec's own when it has them, else `AC-1..AC-n`; nobody invents
+others. Add scenarios (end-to-end expectations from the disclosed requirements) when behaviour
+changes; builders never read them.
 
 When the work is done, one call:
 `$E finish <task> --verdict "AC-1=verified: <what ran, what happened>"`
 The script works out what changed, runs the repository's checks, applies the learned rules,
 looks at what the change reaches, and decides by rule whether an independent checker runs:
-- `NOT READY` (1): a check has failures it did not have before the task, or a learned rule is broken. Fix and call again; a rule that
-  truly does not apply here: `--waive R-nnn="why"`.
+- `NOT READY` (1): a check has failures it did not have before the task, or a learned rule is
+  broken. Fix and call again; a rule that truly does not apply here: `--waive R-nnn="why"`.
 - `CHECKER REQUIRED` (1): start `eaos-checker` with exactly the brief printed plus
   `checklists/verdict.md`, **never your transcript or claims**, then call `finish` again.
 - closed: 0 verified, 3 conditional. Nothing to do after all?
