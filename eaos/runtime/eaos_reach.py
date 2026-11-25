@@ -53,11 +53,19 @@ def _run(args, cwd=None, timeout=20):
     """(exit code, stdout) of a git command; (None, "") when git is absent or timed out.
 
     Output is decoded here, by hand: text mode would turn a lone carriage return into a line
-    break, and bytes that are not UTF-8 must not raise. Paths are never octal-quoted, git is
-    told not to take the index lock for a read, and the locale is C so that `git grep` compares
-    bytes: in a UTF-8 locale it silently passes over a line that is not valid UTF-8."""
+    break, and bytes that are not UTF-8 must not raise. Paths are never octal-quoted, and the
+    locale is C so that `git grep` compares bytes: in a UTF-8 locale it silently passes over a
+    line that is not valid UTF-8.
+
+    Reading must leave the repository as it was: another session may be staging or committing
+    in it. GIT_OPTIONAL_LOCKS=0 keeps `git status` and its kind from taking the index lock, but
+    `git diff` does not obey it: it refreshes the index and writes it back unless
+    diff.autoRefreshIndex is off. With that off, `diff --name-only` may name a file whose
+    content is unchanged and only its time differs (baseline() then hashes one path too many,
+    which costs nothing); `--numstat` and the patch compare content and stay exact."""
     try:
-        r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=cwd or os.getcwd(),
+        r = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "diff.autoRefreshIndex=false",
+                            *args], cwd=cwd or os.getcwd(),
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C"))
     except (OSError, ValueError, subprocess.SubprocessError):

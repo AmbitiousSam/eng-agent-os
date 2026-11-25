@@ -6,6 +6,8 @@ pointed at a temp directory so the developer's own ~/.eaos is never read or writ
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -375,6 +377,52 @@ class TestLearnedRules(GateCase):
         self.assertTrue(self.state()["gate"]["on"])
         rc, out, err = self.eaos("rules", "T-001")
         self.assertIn("R-001 together: src/user.ts. Why: the user view reads the plan", out)
+
+
+class TestReadingLeavesTheRepositoryAlone(GateCase):
+    """Both calls only read git. Another session may be staging or committing meanwhile, so no
+    git call may take the index lock or rewrite the index, not even to refresh it."""
+
+    def stale(self, path):
+        """Same content, another time: git must look at the file again to know it is unchanged."""
+        full = os.path.join(self.cwd, path)
+        st = os.stat(full)
+        os.utime(full, (st.st_atime - 500, st.st_mtime - 500))
+
+    def index(self):
+        with open(os.path.join(self.cwd, ".git", "index"), "rb") as f:
+            return f.read()
+
+    def test_the_start_call_and_the_gate_never_rewrite_the_index(self):
+        self.stale("src/other.ts")
+        before = self.index()
+        self.start()
+        self.assertEqual(self.index(), before, "the start call rewrote .git/index")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.stale("src/user.ts")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.index(), before, "finish rewrote .git/index")
+
+    def test_every_git_call_is_told_not_to_lock_or_refresh(self):
+        real, bindir = shutil.which("git"), os.path.join(self.tmp.name, "bin")
+        log = os.path.join(self.tmp.name, "git.log")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "git"), "w") as f:
+            f.write(f'#!/bin/sh\nprintf "%s|%s\\n" "${{GIT_OPTIONAL_LOCKS-unset}}" "$*" >> "{log}"\nexec "{real}" "$@"\n')
+        os.chmod(os.path.join(bindir, "git"), 0o755)
+        self.env["PATH"] = bindir + os.pathsep + self.env["PATH"]
+        self.start(paths="src/plan.ts")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.finish()
+        with open(log) as f:
+            calls = [ln.rstrip("\n").split("|", 1) for ln in f if "|" in ln]
+        self.assertGreater(len(calls), 10)
+        self.assertEqual([c for c in calls if c[0] != "0"], [], "a git call may take the index lock")
+        diffs = [c[1] for c in calls if re.search(r"(^| )diff( |$)", c[1])]
+        self.assertTrue(diffs)
+        self.assertEqual([d for d in diffs if "diff.autoRefreshIndex=false" not in d], [],
+                         "git diff refreshes and rewrites the index unless told not to")
 
 
 if __name__ == "__main__":

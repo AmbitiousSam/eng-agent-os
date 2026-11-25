@@ -2487,8 +2487,13 @@ def _run(cmd, cwd=None, timeout=None, shell=False):
                           text=True, timeout=timeout)
 
 def _git(*args):
+    """A read of the repository. It must not take the index lock or rewrite the index: another
+    session may be working here. `git diff` refreshes and writes the index unless
+    diff.autoRefreshIndex is off; what it prints is the same either way."""
     try:
-        r = _run(["git", *args])
+        r = subprocess.run(["git", "-c", "diff.autoRefreshIndex=false", *args], cwd=os.getcwd(),
+                           capture_output=True, text=True,
+                           env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None
