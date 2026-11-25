@@ -178,9 +178,11 @@ once: every check when no paths were given, and the command of a learned require
 that is in scope. They run one at a time, with the time limit `eaos check` has. For each check
 the call keeps its name, its command and its exit code. For one that fails it also keeps the
 lines it printed, as a multiset: from each line the colour codes, the path of the working
-directory, every number (line and column, a count, a duration) and the amount of white space
-are taken out, empty lines are dropped, and what is left is stored as a short hash with a
-count. Two runs that fail the same way give the same multiset, wherever the failures now sit.
+directory, every number (line and column, a count), a duration with its unit and its brackets
+(`(12 ms)` after a test, printed only when it was slow), the plural of the word a count
+stands before (`1 problem` where `2 problems` stood is no new line) and the amount of white
+space are taken out, empty lines are dropped, and what is left is stored as a short hash with
+a count. Two runs that fail the same way give the same multiset, wherever the failures now sit.
 
 A check has no starting result when it timed out, did not run to its end (it could not be
 executed, was not found, or a signal ended it), printed nothing, printed more than 5,000
@@ -475,7 +477,9 @@ Known, and left as they are.
 - **A starting result is as old as its tree, not as its tools.** It is reused by command, commit
   and modified files. A linter upgraded in an ignored directory meanwhile is not in that name.
 - **Output that differs from run to run in more than numbers** (a random id, a temporary
-  directory name) reads as new failure lines, and blocks.
+  directory name, the name of the day) reads as new failure lines, and blocks. So does a total
+  line that changes its wording with the count, beyond a plural: `tsc` says "Found 1 error in
+  src/a.ts:3" where it said "Found 2 errors in 2 files".
 - **A check that applies only to paths that were not planned has no starting result.** If it
   already failed, `finish` blocks on it as it did before this comparison existed.
 

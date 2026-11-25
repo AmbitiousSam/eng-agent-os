@@ -994,6 +994,21 @@ class TestFailureLines(unittest.TestCase):
         self.assertEqual(self.lines(a), self.lines(b))
         self.assertEqual(sum(self.lines(a).values()), 4)        # empty lines are not lines
 
+    def test_a_count_that_falls_to_one_does_not_make_its_total_line_a_new_line(self):
+        # a task that fixes all but one failure must not be stopped by "1 problem" where "2 problems" stood
+        self.assertEqual(self.lines("\u2716 2 problems (2 errors, 0 warnings)\n"),
+                         self.lines("\u2716 1 problem (1 error, 0 warnings)\n"))
+        self.assertEqual(self.lines("3 failed, 1 passed in 0.12s\n2 errors\n"),
+                         self.lines("1 failed, 12 passed in 3s\n1 error\n"))
+        self.assertNotEqual(self.lines("2 errors\n"), self.lines("2 warnings\n"))
+
+    def test_a_duration_is_taken_out_with_its_unit_and_its_brackets(self):
+        # test runners print "(12 ms)" after a test only when it was slow enough, and "950ms" or "1.02 s"
+        self.assertEqual(self.lines("  \u2713 adds (12 ms)\n  \u2715 subtracts\nDone in 950ms\n"),
+                         self.lines("  \u2713 adds\n  \u2715 subtracts (3 ms)\nDone in 1.02 s\n"))
+        self.assertNotEqual(self.lines("  \u2713 adds (12 ms)\n"), self.lines("  \u2713 multiplies (12 ms)\n"))
+        self.assertNotEqual(self.lines("took 5 steps\n"), self.lines("took 5 stops\n"))
+
     def test_it_is_a_multiset_so_one_more_of_the_same_line_is_seen(self):
         one, two = "  3:1  error  Unexpected var\n", "  3:1  error  Unexpected var\n  9:1  error  Unexpected var\n"
         self.assertEqual(list(self.lines(one).values()), [1])

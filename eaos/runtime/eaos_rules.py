@@ -661,6 +661,9 @@ def checks_for(data, changed):
 MAX_FAILURE_LINES = 5000  # a failing check that prints more different lines than this is not compared
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 _NUMBERS = re.compile(r"\d+(?:[.,:]\d+)*")
+_UNIT = r"(?:ms|s|secs?|seconds?|mins?|minutes?)"
+_DURATION = re.compile(r"\(\s*\d+(?:[.,]\d+)?\s*" + _UNIT + r"\s*\)|\d+(?:[.,]\d+)?\s*" + _UNIT + r"\b")
+_COUNTED = re.compile(r"(\d\s+[A-Za-z]+?)s\b")      # `2 problems`: the word a count stands before
 
 
 def _failure_rows(text, roots):
@@ -669,15 +672,17 @@ def _failure_rows(text, roots):
 
     The key is a short hash of the line with everything taken out that differs between two runs
     of the same failure: colour codes, the directory it ran in (`roots`: absolute paths), every
-    number (line and column, a count, a duration: digits, and the `.`, `,` or `:` between
-    them) and the amount of white space. A line with nothing left is not a line."""
+    number (line and column, a count: digits, and the `.`, `,` or `:` between them), a
+    duration with its unit and its brackets (a test runner prints `(12 ms)` only after a test
+    that was slow, and `950ms` or `1.02 s` at the end), the plural of the word a count stands before (`1 problem` where `2 problems` stood
+    is no new line) and the amount of white space. A line with nothing left is not a line."""
     roots = sorted({r.rstrip("/") for r in roots or () if isinstance(r, str) and r.strip("/")},
                    key=len, reverse=True)
     rows = []
     for line in _ANSI.sub("", text or "").splitlines():
         for r in roots:
             line = line.replace(r + "/", "").replace(r, "")
-        plain = " ".join(_NUMBERS.sub("", line).split())
+        plain = " ".join(_NUMBERS.sub("", _COUNTED.sub(r"\1", _DURATION.sub("", line))).split())
         if plain:
             rows.append((hashlib.sha256(plain.encode("utf-8", "surrogatepass")).hexdigest()[:16],
                          " ".join(line.split())))
