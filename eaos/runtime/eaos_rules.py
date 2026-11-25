@@ -664,7 +664,8 @@ _NUMBERS = re.compile(r"\d+(?:[.,:]\d+)*")
 
 
 def _failure_rows(text, roots):
-    """[(key, the line as printed)] for every line of a check's output that says something.
+    """[(key, the line as printed, without colours and with paths from the directory it ran
+    in)] for every line of a check's output that says something.
 
     The key is a short hash of the line with everything taken out that differs between two runs
     of the same failure: colour codes, the directory it ran in (`roots`: absolute paths), every
@@ -673,14 +674,13 @@ def _failure_rows(text, roots):
     roots = sorted({r.rstrip("/") for r in roots or () if isinstance(r, str) and r.strip("/")},
                    key=len, reverse=True)
     rows = []
-    for raw in _ANSI.sub("", text or "").splitlines():
-        plain = raw
+    for line in _ANSI.sub("", text or "").splitlines():
         for r in roots:
-            plain = plain.replace(r + "/", "").replace(r, "")
-        plain = " ".join(_NUMBERS.sub("", plain).split())
+            line = line.replace(r + "/", "").replace(r, "")
+        plain = " ".join(_NUMBERS.sub("", line).split())
         if plain:
             rows.append((hashlib.sha256(plain.encode("utf-8", "surrogatepass")).hexdigest()[:16],
-                         " ".join(raw.split())))
+                         " ".join(line.split())))
     return rows
 
 

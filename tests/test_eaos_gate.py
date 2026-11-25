@@ -1371,5 +1371,317 @@ class TestLearningLooksAtTheCodebase(GateCase):
         self.assertIn("not all of it could be read", learned[1])
 
 
+class TestOnlyNewFailuresBlock(GateCase):
+    """A check that already failed when the task began does not stop its finish: only failure
+    lines that are new do. The start call runs each check once and keeps what a failing one
+    printed, with line numbers, counts and durations taken out."""
+
+    # A stand-in for a linter: a path line and one line per `var` in each file that has any,
+    # then a coloured total with the run number and a duration. Exit 1 when it found any.
+    LINT = r"""#!/bin/sh
+echo x >> "$RUNS"
+n=0
+for f in src/*.ts; do
+  c=$(grep -c "^var " "$f")
+  [ "$c" -gt 0 ] || continue
+  printf '\n%s\n' "$PWD/$f"
+  grep -n "^var " "$f" | sed 's/^\([0-9]*\):.*/  \1:1  error  Unexpected var  no-var/'
+  n=$((n + c))
+done
+[ "$n" -gt 0 ] || exit 0
+printf '\n\033[31m✖ %s problems\033[0m (run %s, 0.%ss)\n' "$n" "$(wc -l < "$RUNS" | tr -d ' ')" "$n"
+exit 1
+"""
+    CHECKS = [{"name": "lint", "category": "lint", "cmd": "sh tools/lint.sh"},
+              {"name": "test", "category": "test", "cmd": "true"}]
+    ALREADY = "already failing before this task: lint; finish will block only on failure lines that are new"
+    SAME = "check lint: still failing as before the task, no new failure lines"
+    CLOSED = "OK: T-001 closed (verdict=verified, close_revision=1)"
+
+    def setUp(self):
+        super().setUp()
+        self.runs = os.path.join(self.tmp.name, "runs")
+        self.env["RUNS"] = self.runs
+        self.write("tools/lint.sh", self.LINT)
+        self.write("src/legacy.ts", "var a = 1\nexport const b = 2\nvar c = 3\n")
+        self.commit("a linter, and code that already fails it")
+        self.set_rules(checks=self.CHECKS)
+
+    def ran(self):
+        """How many times the linter has run."""
+        if not os.path.isfile(self.runs):
+            return 0
+        with open(self.runs) as f:
+            return len(f.read().splitlines())
+
+    def kept(self, tid="T-001"):
+        with open(os.path.join(self.cwd, ".eaos", tid, "checks-start.json")) as f:
+            return json.load(f)["checks"]
+
+    def new_task(self, title, paths="src/lonely.ts"):
+        rc, out, err = self.eaos("task", "new", title, "--brief", "--paths", paths, "--criterion", "AC-1: ok")
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def make_it_clean(self):
+        self.write("src/legacy.ts", "export const b = 2\n")
+        self.git("commit", "-q", "-m", "no var left", "src/legacy.ts")
+
+    def test_the_start_call_runs_each_check_once_and_says_it_in_one_line(self):
+        out = self.start()
+        lines = out.splitlines()
+        self.assertEqual(lines[-3:], ["gate will run: lint, test", self.ALREADY, "when done: eaos finish T-001"])
+        self.assertEqual(len(lines), 6, out)       # the five of a repository whose checks pass, and that one
+        self.assertEqual(self.ran(), 1)
+        lint = self.kept()["sh tools/lint.sh"]
+        self.assertEqual((lint["name"], lint["exit"]), ("lint", 1))
+        self.assertEqual(sorted(lint["lines"].values()), [1, 1, 2])    # the path, the total, two errors alike
+        self.assertEqual(self.kept()["true"]["exit"], 0)
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json")) as f:
+            state = f.read()
+        for key in lint["lines"]:
+            self.assertNotIn(key, state)            # kept beside the task, not in its state
+
+    def test_failing_before_and_the_same_after_does_not_block(self):
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], self.SAME)
+        self.assertEqual(len(lines), 7, out)        # the six of a task whose checks pass, and that one
+        self.assertEqual(lines[-1], self.CLOSED + "; already failing before the task and still failing, "
+                                                  "with no new failure lines: lint")
+        self.assertEqual(self.state()["status"], "closed")
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "artifacts", "final-report.md")) as f:
+            self.assertIn("already failing before the task and still failing, with no new failure lines: lint",
+                          f.read())
+
+    def test_it_counts_as_the_executed_check_when_no_other_check_ran(self):
+        self.set_rules(checks=self.CHECKS[:1])
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", "AC-1=verified: lint ran through the gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(self.SAME, out)
+
+    def test_only_line_numbers_and_durations_differ(self):
+        self.start(paths="src/legacy.ts")
+        self.write("src/legacy.ts", "// both moved down\n\nvar a = 1\nexport const b = 22\n\n\n\n\n\n\n\nvar c = 3\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(self.SAME, out)
+        self.assertEqual(self.ran(), 2)             # run 1 at the start, run 2 at finish: the total line differs
+
+    def test_one_new_failure_line_blocks_and_only_what_is_new_is_printed(self):
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\nvar d = 4\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "NOT READY: T-001. Nothing was reported or closed.")
+        self.assertRegex(lines[1], r"^check lint failed with 2 new failure line\(s\) since the start call "
+                                   r"\(all it printed: \.eaos/T-001/checks/\d+-lint\.log\):$")
+        self.assertEqual(lines[2:4], ["  src/lonely.ts",
+                                      "  2:1 error Unexpected var no-var (3 like it now, 2 at the start call)"])
+        self.assertEqual(len(lines), 5, out)
+        self.assertNotIn("legacy", out)
+        self.assertEqual(self.state()["status"], "active")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(self.SAME, out)
+
+    def test_one_more_of_a_line_that_was_already_there_is_new(self):
+        self.start(paths="src/legacy.ts")
+        self.write("src/legacy.ts", "var a = 1\nexport const b = 2\nvar c = 3\nvar e = 5\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("check lint failed with 1 new failure line(s) since the start call", out)
+        self.assertIn("  4:1 error Unexpected var no-var (3 like it now, 2 at the start call)", out.splitlines())
+
+    def test_more_new_lines_than_fifteen_are_counted(self):
+        self.start()
+        self.write("src/lonely.ts", "".join(f"var v{i} = {i}\n" for i in range(30)))
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        lines = out.splitlines()
+        self.assertIn("check lint failed with 31 new failure line(s) since the start call", lines[1])
+        self.assertEqual(len([ln for ln in lines if "Unexpected var" in ln]), 14)       # and the path line
+        self.assertEqual(lines[17], "  (+16 more new failure line(s))")
+        self.assertEqual(len(lines), 19, out)
+
+    def test_passing_before_and_failing_after_blocks_as_it_always_did(self):
+        self.make_it_clean()
+        out = self.start()
+        self.assertEqual(len(out.splitlines()), 5, out)
+        self.assertNotIn("already failing", out)
+        self.write("src/lonely.ts", "var d = 4\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3, out)
+        self.assertRegex(lines[1], r"^check lint failed: CHECK FAILED: lint exit=1 snapshot=[0-9a-f]{12} "
+                                   r"log=\.eaos/T-001/checks/\d+-lint\.log$")
+
+    def test_failing_before_and_passing_after_is_simply_a_pass(self):
+        self.start(paths="src/legacy.ts")
+        self.write("src/legacy.ts", "export const b = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        lines = out.splitlines()
+        self.assertEqual((len(lines), lines[-1]), (6, self.CLOSED), out)
+        self.assertNotIn("failing", out)
+
+    def test_a_check_that_was_not_run_at_the_start_blocks_and_says_there_is_nothing_to_compare_with(self):
+        self.set_rules(checks=[dict(self.CHECKS[0], when=["docs/**"]), self.CHECKS[1]])
+        out = self.start()
+        self.assertNotIn("already failing", out)
+        self.assertEqual(self.ran(), 0)             # it does not apply to the planned path
+        self.write("docs/a.md", "a page\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("check lint failed, and there is no starting result to compare with (it was not run at "
+                      "the start call): CHECK FAILED: lint exit=1", out)
+        self.assertEqual(len(out.splitlines()), 3, out)
+
+    def test_a_check_that_fails_without_a_word_cannot_be_compared(self):
+        self.set_rules(checks=[{"name": "quiet", "category": "lint", "cmd": "false"}])
+        out = self.start()
+        why = "it failed without printing anything at the start call"
+        self.assertEqual(out.splitlines()[-2], f"no starting result to compare with for quiet ({why}): "
+                                               f"finish will block while it fails")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"check quiet failed, and there is no starting result to compare with ({why}): CHECK FAILED", out)
+
+    def test_a_check_that_prints_more_different_lines_than_the_cap_cannot_be_compared(self):
+        many = ("awk 'BEGIN{for(i=0;i<5001;i++){s=\"\";n=i;do{s=s sprintf(\"%c\",97+n%26);n=int(n/26)}"
+                "while(n>0);print s};exit 1}'")
+        self.set_rules(checks=[{"name": "noisy", "category": "lint", "cmd": many}, self.CHECKS[0]])
+        out = self.start()
+        why = "it printed more than 5000 different lines at the start call"
+        self.assertEqual(out.splitlines()[-2], self.ALREADY + f"; no starting result to compare with for noisy "
+                                               f"({why}): finish will block while it fails")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"check noisy failed, and there is no starting result to compare with ({why}): CHECK FAILED", out)
+        self.assertIn(self.SAME, out)
+
+    def test_a_check_that_times_out_at_the_start_has_no_starting_result(self):
+        self.set_rules(checks=[{"name": "slow", "category": "test", "cmd": "sleep 3; exit 1"}])
+        self.eaos("task", "new", "started the old way")
+        rt = runtime()
+        rt.GATE_CHECK_TIMEOUT = 1
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.cwd)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            lines = rt.gate_begin("T-001", ["src/lonely.ts"])
+        self.assertIn("no starting result to compare with for slow (it timed out at the start call): "
+                      "finish will block while it fails", lines)
+        self.assertEqual(self.kept()["sleep 3; exit 1"].get("lines"), None)
+        self.assertEqual(os.listdir(os.path.join(self.cwd, ".eaos", "checks-start"))
+                         if os.path.isdir(os.path.join(self.cwd, ".eaos", "checks-start")) else [], [])   # not cached
+
+    def test_a_different_exit_code_is_a_new_failure_even_with_no_new_line(self):
+        self.set_rules(checks=[{"name": "tool", "category": "lint",
+                                "cmd": "echo broken; grep -q crash src/lonely.ts && exit 2; exit 1"}])
+        self.start()
+        self.write("src/lonely.ts", "// crash\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("check tool failed with 1 new failure line(s) since the start call", out)
+        self.assertIn("  exit code 2 (it was 1 at the start call)", out.splitlines())
+
+    def test_a_second_task_from_the_same_tree_does_not_run_the_check_again(self):
+        self.assertIn(self.ALREADY, self.new_task("one"))
+        self.assertEqual(self.ran(), 1)
+        self.assertIn(self.ALREADY, self.new_task("two"))
+        self.assertEqual(self.ran(), 1)
+        self.assertEqual(self.kept("T-002"), self.kept("T-001"))
+
+    def test_another_commit_or_another_modified_file_is_another_tree(self):
+        self.new_task("one")
+        self.assertEqual(self.ran(), 1)
+        self.write("src/other.ts", "export const other = 2\n")           # a modified file
+        self.new_task("two")
+        self.assertEqual(self.ran(), 2)
+        self.new_task("three")                                          # the same modified tree
+        self.assertEqual(self.ran(), 2)
+        self.write("src/other.ts", "export const other = 3\n")           # the same file, modified differently
+        self.new_task("four")
+        self.assertEqual(self.ran(), 3)
+        self.git("commit", "-q", "-m", "other", "src/other.ts")          # a clean tree at another commit
+        self.new_task("five")
+        self.assertEqual(self.ran(), 4)
+
+    def test_a_task_started_the_old_way_runs_nothing_at_the_start(self):
+        rc, out, err = self.eaos("task", "new", "old way")
+        self.assertEqual((rc, out.strip()), (0, "T-001"))
+        self.assertEqual(self.ran(), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "T-001", "checks-start.json")))
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)          # as before: no check ran through the runtime
+        self.assertIn("no check has passed through the runtime", out + err)
+        self.assertEqual(self.ran(), 0)
+
+    def test_turning_the_gate_on_later_takes_the_starting_results_and_asking_again_moves_nothing(self):
+        self.eaos("task", "new", "started the old way")
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/lonely.ts")
+        self.assertIn(self.ALREADY, out.splitlines())
+        self.assertEqual(self.ran(), 1)
+        self.write("src/lonely.ts", "export const alone = 2\nvar d = 4\n")     # another tree now
+        rc, out, err = self.eaos("rules", "T-001", "--paths", "src/lonely.ts")
+        self.assertIn(self.ALREADY, out.splitlines())
+        self.assertEqual(self.ran(), 1)
+        self.assertEqual(sorted(self.kept()["sh tools/lint.sh"]["lines"].values()), [1, 1, 2])
+
+    def test_a_planned_path_edited_before_the_start_call_sends_the_check_to_the_checker(self):
+        self.write("src/lonely.ts", "export const alone = 2\nvar d = 4\n")     # its failure is in the starting result
+        out = self.start()
+        self.assertIn("1 planned path(s) already modified count as this task's change", out)
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertIn("check lint already failed at a start call made after 1 path(s) of this task were modified", out)
+        self.assertEqual(len([p for p in self.places(out) if p.split()[1] == "src/lonely.ts"]), 1, out)
+        self.assertIn("  checks the gate already ran and passed: test; still failing as before the task, with no "
+                      "new failure lines: lint", out.splitlines())
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.ran(), 2)             # the same code: the answer is kept, the check is not run again
+
+    def test_a_check_that_writes_files_at_the_start_has_no_starting_result_and_its_files_are_not_the_tasks(self):
+        self.set_rules(checks=[{"name": "messy", "category": "test", "cmd": "echo made > report.txt; echo bad; exit 1"}])
+        out = self.start()
+        self.assertIn("no starting result to compare with for messy (it changed files while it ran at the start "
+                      "call): finish will block while it fails", out.splitlines())
+        self.assertIn("tree: 1 uncommitted path(s) already here that are not this task's", out)
+        self.assertIn("report.txt", self.state()["gate"]["baseline"]["dirty"])
+
+    def test_a_repository_whose_checks_pass_prints_what_it_printed_before(self):
+        """Counted on the commit before the starting results existed (cd9b3e8): five lines from
+        the start call, six from finish. Not one more."""
+        self.make_it_clean()
+        out = self.start()
+        self.assertEqual([re.sub(r"\(branch \S+\)$", "(branch B)", ln) for ln in out.splitlines()],
+                         ["T-001", "tree: clean (branch B)", "planned: src/lonely.ts", "gate will run: lint, test",
+                          "when done: eaos finish T-001"])
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        lines = out.splitlines()
+        self.assertEqual(lines[:4], ["| Criterion | Verdict | Evidence |", "|---|---|---|",
+                                     "| AC-1 | verified | lint and test ran through the gate |",
+                                     "OK: all recorded criteria pass"])
+        self.assertTrue(lines[4].startswith("OK: report skeleton written to "), out)
+        self.assertEqual(lines[5:], [self.CLOSED])
+        self.assertEqual(err, "")
+
+
 if __name__ == "__main__":
     unittest.main()

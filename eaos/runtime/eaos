@@ -1612,8 +1612,10 @@ def require_status(state):
         # is now. A sentence in --evidence is a claim; an exit code bound to a snapshot is not.
         cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
         current = compute_snapshot(cfg)
-        if current != state["start_snapshot"] and not any(
-                evidence_status(state, cat, current)[0] == "pass" for cat in CHECK_CATEGORIES):
+        def executed(cat):      # it passed, or the gate found it failing exactly as before the task
+            status, rec = evidence_status(state, cat, current)
+            return status == "pass" or (status == "fail" and bool(rec.get("as_before")))
+        if current != state["start_snapshot"] and not any(executed(cat) for cat in CHECK_CATEGORIES):
             return (False, "the code changed since this task began and no check has passed through "
                     "the runtime against the current code — run one, e.g. `eaos check <task> "
                     "--category lint --cmd \"<the project's command>\"` (any category; "
@@ -1849,6 +1851,13 @@ def cmd_report(args):
                              f"({w['at']}) — {w['reason']}")
             lines.append("")
 
+        as_before = (state.get("gate") or {}).get("as_before")
+        if as_before:
+            lines.append("## Checks that fail, as they did before the task")
+            lines.append(f"- already failing before the task and still failing, with no new failure lines: "
+                         f"{', '.join(as_before)}")
+            lines.append("")
+
         lines.append("## Decisions")
         decisions = [m for m in state["messages"] if m["type"] == "DECISION"]
         if decisions:
@@ -2047,6 +2056,10 @@ def cmd_episode_close(args):
 
             state["status"] = "closed"
             out = f"OK: {args.id} closed (verdict={verdict}, close_revision={close_revision})"
+            as_before = (state.get("gate") or {}).get("as_before")
+            if as_before:
+                out += ("; already failing before the task and still failing, with no new failure lines: "
+                        + ", ".join(as_before))
             idempotency_record(state, args.idempotency_key, fp, out)
             save_state(args.id, state)
             clear_current_if_matches(args.id)  # M-007: release the global pointer
@@ -3670,6 +3683,7 @@ def cmd_goal(args):
 # eaos_reach.py beside this file, imported only by these functions.
 
 GATE_PLACES_MAX = 15
+ALREADY_FAILING = "still failing as before the task, with no new failure lines"
 STAKES_ORDER = ("toy", "internal", "production")
 
 def _mod(name):
@@ -3901,6 +3915,200 @@ def add_scenario(task_id, title, given, when, then, requirement=None):
                               f"the workspace) requirement={requirement or '-'}")
     return sid
 
+# ---- the checks as they stood when the task began
+#
+# In a repository whose lint, types or tests are already red, a gate that stops on any failing
+# check stops every task, and the lead has to hand the task back. So the start call runs each
+# check once and keeps what a failing one printed, as a multiset of comparable lines
+# (eaos_rules.failure_lines). finish then stops only on failure lines that are new. What is kept
+# lies beside the task (.eaos/T-nnn/checks-start.json), never in its state, and under
+# .eaos/checks-start/ for any other task that starts from the same tree.
+
+GATE_CHECK_TIMEOUT = 1800       # seconds one check may run: what `eaos check` allows by default
+START_CHECKS = "checks-start.json"
+START_CACHE = "checks-start"    # in .eaos/: one file per (command, commit, files already modified)
+START_CACHE_KEEP = 40
+NEW_LINES_SHOWN = 15            # new failure lines of one check that finish prints; the rest are counted
+
+def _check_roots():
+    """The directory a check runs in, as its output may spell it."""
+    return [os.getcwd(), os.path.realpath(os.getcwd())]
+
+def _write_json(path, data):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        return False
+
+def _read_start_checks(task_id):
+    """{command: {"name", "exit", and "lines" or "none"}} as the start call kept it. {} when it
+    kept nothing or the file cannot be read: then no check has a starting result."""
+    try:
+        with open(os.path.join(task_dir(task_id), START_CHECKS), encoding="utf-8") as f:
+            checks = json.load(f).get("checks")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return checks if isinstance(checks, dict) else {}
+
+def _start_key(X, base, cmd):
+    """The name a check's starting result is kept under for other tasks: its command, the
+    commit, and the hash of every file already modified or untracked. None when the tree cannot
+    be named that way (no commit, git could not list, a file that cannot be hashed)."""
+    if not base.get("git") or not base.get("head") or base.get("error"):
+        return None
+    files = [sorted((base.get(k) or {}).items()) for k in ("dirty", "outside")]
+    if any(h == X.UNHASHED for part in files for _, h in part):
+        return None
+    return hashlib.sha256(json.dumps([cmd, base["head"], files]).encode("utf-8")).hexdigest()[:40]
+
+def _cached_start(key, cmd):
+    try:
+        with open(os.path.join(eaos_dir(), START_CACHE, key + ".json"), encoding="utf-8") as f:
+            kept = json.load(f)
+        res = kept["result"] if kept["cmd"] == cmd else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return res if isinstance(res, dict) and "exit" in res else None
+
+def _cache_start(key, cmd, res):
+    d = os.path.join(eaos_dir(), START_CACHE)
+    try:
+        os.makedirs(d, exist_ok=True)
+        _write_json(os.path.join(d, key + ".json"), {"cmd": cmd, "at": now_iso(), "result": res})
+        names = sorted((n for n in os.listdir(d) if n.endswith(".json")),
+                       key=lambda n: os.path.getmtime(os.path.join(d, n)))
+        for n in names[:max(0, len(names) - START_CACHE_KEEP)]:
+            os.remove(os.path.join(d, n))
+    except OSError:
+        pass
+
+def _run_start_check(R, cmd):
+    """One check, run the way `eaos check` runs it, for what it says before the task.
+    -> (result, whether it may be reused). result: {"exit": 0}; {"exit": n, "lines": {...}};
+    or {"exit": n or None, "none": why there is nothing to compare with}."""
+    try:
+        r = _run(cmd, shell=True, timeout=GATE_CHECK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {"exit": None, "none": "it timed out at the start call"}, False
+    except UnicodeDecodeError:
+        return {"exit": None, "none": "what it printed at the start call could not be read"}, False
+    except (OSError, ValueError):
+        return {"exit": None, "none": "it could not be run at the start call"}, False
+    if r.returncode == 0:
+        return {"exit": 0}, True
+    out = (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr else "")
+    lines = R.failure_lines(out, _check_roots())
+    if lines is None:
+        return {"exit": r.returncode, "none": f"it printed more than {R.MAX_FAILURE_LINES} different lines "
+                                              f"at the start call"}, True
+    if not lines:
+        return {"exit": r.returncode, "none": "it failed without printing anything at the start call"}, True
+    return {"exit": r.returncode, "lines": lines}, True
+
+def _start_checks(task_id, R, X, repo, user, planned, base):
+    """Run, one at a time, each check that applies to the planned paths (every check when none
+    were given) and keep what each said beside the task. A check another task already ran from
+    this same tree is not run again. -> True when a check changed files while it ran: the
+    caller then takes the task's starting point again, so those files are not the task's."""
+    named = R.checks_for(repo, planned or None) + [
+        {"name": r["id"], "cmd": r["cmd"]} for r in R.active_rules(repo, user)
+        if isinstance(r, dict) and r.get("form") == "require" and r.get("origin") != "user"
+        and not R.rule_problems(r) and (not planned or R.in_scope(r, planned))]
+    results, moved, snap = {}, False, None
+    for c in named:
+        if c["cmd"] in results:
+            continue
+        key = None if moved else _start_key(X, base, c["cmd"])
+        res = _cached_start(key, c["cmd"]) if key else None
+        if res is None:
+            if snap is None:
+                sys.stdout.flush()      # the task id is out before the first command runs
+                snap = _safe_start_snapshot()
+            res, reuse = _run_start_check(R, c["cmd"])
+            after = _safe_start_snapshot()
+            if not after or after != snap:
+                moved, snap = True, after
+                if res.get("exit") != 0:
+                    res = {"exit": res.get("exit"), "none": "it changed files while it ran at the start call"}
+            elif key and reuse:
+                _cache_start(key, c["cmd"], res)
+        results[c["cmd"]] = dict(res, name=c["name"])
+    if results:
+        _write_json(os.path.join(task_dir(task_id), START_CHECKS), {"at": now_iso(), "checks": results})
+    return moved
+
+def _already_failing_line(task_id):
+    """The one line the start call adds when a check does not pass before the task; None when
+    every check passes."""
+    kept = [r for r in _read_start_checks(task_id).values() if isinstance(r, dict) and r.get("exit") != 0]
+    same = [str(r.get("name")) for r in kept if isinstance(r.get("lines"), dict)]
+    odd = [f"{r.get('name')} ({r.get('none')})" for r in kept if not isinstance(r.get("lines"), dict)]
+    parts = []
+    if same:
+        parts.append("already failing before this task: " + ", ".join(same)
+                     + "; finish will block only on failure lines that are new")
+    if odd:
+        parts.append("no starting result to compare with for " + ", ".join(odd)
+                     + ": finish will block while " + ("it fails" if len(odd) == 1 else "they fail"))
+    return _one_line("; ".join(parts), 400) if parts else None
+
+def _check_output(rec):
+    """What a recorded check printed, read back from its log. None when it cannot be."""
+    try:
+        with open(rec["output_ref"], encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    head = f"$ {rec.get('cmd')}\n# cwd="
+    at = text.find("\n\n", len(head)) if text.startswith(head) else -1
+    return text[at + 2:] if at >= 0 else None
+
+def _failed_check(task_id, R, c, was, said):
+    """What finish says of a check that failed just now, held against what it said when the task
+    began (`was`, from the start call). -> None when it fails exactly as it did then: its record
+    is marked `as_before`, and it does not stop the finish. Otherwise the lines to print: only
+    the failure lines that are new; or, when it passed at the start or there is nothing to
+    compare with, the one line finish always printed (`said`: what `eaos check` answered)."""
+    asis = [f"check {c['name']} failed: {said}"]
+    if isinstance(was, dict) and was.get("exit") == 0:
+        return asis             # it passed when the task began: the task broke it
+    if not isinstance(was, dict):
+        why = "it was not run at the start call"
+    elif not isinstance(was.get("lines"), dict) or not all(isinstance(n, int) for n in was["lines"].values()):
+        why = str(was.get("none") or "what the start call kept of it cannot be read")
+    else:
+        why = None
+    if why:
+        return [_one_line(f"check {c['name']} failed, and there is no starting result to compare with "
+                          f"({why}): {said}", 600)]
+    with task_lock(task_id):
+        state = load_state(task_id)
+        rec = next((r for r in reversed(state.get("checks", [])) if r.get("cmd") == c["cmd"]), None)
+        out = _check_output(rec) if rec and rec.get("stable") and rec.get("exit") not in (0, None) else None
+        if out is None:
+            return asis         # it changed files, or what it printed is not there to read
+        total, shown = R.new_failures(was["lines"], out, _check_roots())
+        if rec["exit"] != was.get("exit"):
+            total += 1
+            shown.insert(0, (f"exit code {rec['exit']} (it was {was.get('exit')} at the start call)", 1, 0))
+        if not total:
+            rec["as_before"] = True
+            save_state(task_id, state)
+            return None
+    lines = [f"check {c['name']} failed with {total} new failure line(s) since the start call "
+             f"(all it printed: {rec.get('output_ref')}):"]
+    lines += ["  " + _one_line(text, 200) + (f" ({now} like it now, {before} at the start call)" if before else "")
+              for text, now, before in shown[:NEW_LINES_SHOWN]]
+    if len(shown) > NEW_LINES_SHOWN:
+        lines.append(f"  (+{len(shown) - NEW_LINES_SHOWN} more new failure line(s))")
+    return lines
+
 LATE = {"changed": ("the code changed since this task was created, so the checker will run",
                     "the code changed in this task before its gate was turned on"),
         "unknown": ("this task has no starting snapshot to compare with, so the checker will run",
@@ -3951,11 +4159,18 @@ def gate_begin(task_id, planned, learn=None, created=False):
         state = load_state(task_id)
         if planned:
             state["paths"] = planned
-        if fresh and not (state.get("gate") or {}).get("on"):
+        turned_on = bool(fresh) and not (state.get("gate") or {}).get("on")
+        if turned_on:
             state["gate"] = fresh
         base = state["gate"].get("baseline") or {}
         late = LATE.get(state["gate"].get("late"))
         save_state(task_id, state)
+    # The checks as they stand before the task, taken once, by the call that turns the gate on.
+    if turned_on and _start_checks(task_id, R, X, repo, user, planned, base):
+        with task_lock(task_id):
+            state = load_state(task_id)
+            base = state["gate"]["baseline"] = X.baseline()
+            save_state(task_id, state)
     is_git = base.get("git", base.get("head") is not None)
     if not is_git:
         lines.append("tree: not a git repository, so the gate cannot see what changes and the "
@@ -3998,6 +4213,9 @@ def gate_begin(task_id, planned, learn=None, created=False):
             lines.append("that is many paths for one task: consider a goal (checklists/goal.md)")
     else:
         lines.append("no planned paths given: pass --paths to see what applies before you edit")
+    already = _already_failing_line(task_id)
+    if already:
+        lines.append(already)
     lines.append(f"when done: eaos finish {task_id}")
     less = []
     lines += apply_learn(R, X, repo, user, learn, task_id, problem, lessened=less)
@@ -4212,16 +4430,28 @@ def gate_run(args):
             for r in applied["require"]]
     me = [sys.executable, os.path.abspath(__file__)]
     current = compute_snapshot(cfg)
-    failed = []
+    failed, same = [], []       # same: checks that fail exactly as they did when the task began
+    start = _read_start_checks(args.id)
     for c in to_run:
-        if any(rec.get("cmd") == c["cmd"] and rec.get("exit") == 0 and rec.get("stable")
-               and rec.get("snapshot_after") == current for rec in state.get("checks", [])):
+        here = [rec for rec in state.get("checks", []) if rec.get("cmd") == c["cmd"] and rec.get("stable")
+                and rec.get("snapshot_after") == current]
+        if any(rec.get("exit") == 0 for rec in here):
             continue    # this exact command already passed against this exact code
+        if any(rec.get("as_before") for rec in here):
+            same.append(c["name"])      # and this one already failed as before against it
+            continue
         cat = c["category"] if c["category"] in CHECK_CATEGORIES else "other"
-        r = subprocess.run(me + ["check", args.id, "--category", cat, "--cmd", c["cmd"]],
-                           capture_output=True, text=True)
+        r = subprocess.run(me + ["check", args.id, "--category", cat, "--timeout", str(GATE_CHECK_TIMEOUT),
+                                 "--cmd", c["cmd"]], capture_output=True, text=True)
         if r.returncode != 0:
-            failed.append(f"check {c['name']} failed: {(r.stdout.strip().splitlines() or ['no output'])[-1]}")
+            said = _failed_check(args.id, R, c, start.get(c["cmd"]),
+                                 (r.stdout.strip().splitlines() or ["no output"])[-1])
+            if said is None:
+                same.append(c["name"])
+            else:
+                failed += said
+    if same:
+        notes.append(f"check {', '.join(same)}: still failing as before the task, no new failure lines")
     problems = failed + [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. "
                          f"Why: {v['rule'].get('why') or '-'}" for v in applied["violations"]]
     if problems:
@@ -4288,6 +4518,14 @@ def gate_run(args):
         if not state.get("goal"):   # an item of a goal starts after other items' work: that is not its own
             cand += [(W_UNSEEN, p, "already modified before the gate was turned on, after the task began: it may "
                                    "be this task's work, and no rule or check judged it") for p in unjudged]
+    if same and (claimed or (gate.get("late") and not state.get("goal"))):
+        # What the check said "before the task" was taken with edits of this task already in the
+        # tree: a failure they added looks old. Nobody compared it, so the checker looks.
+        unknown.append(f"check {', '.join(same)} already failed at a start call made after "
+                       + (f"{len(claimed)} path(s) of this task were modified" if claimed else "this task began"))
+        cand += [(W_UNSEEN, p, _one_line(f"already modified at the start call, where check {', '.join(same)} "
+                                         f"already failed: say whether what it held then added failures", 200))
+                 for p in claimed]
     critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
     required, reasons, level = R.decide_checker(
         len(files), ch["lines"], repo.get("checker_when"), critical, coupled_files, bool(unknown),
@@ -4343,6 +4581,9 @@ def gate_run(args):
             gate["rules_edits_ok"] = gate.get("rules_edits", 0)
             for k in ("rules_file_edited", "lessened", "user_rules_lost"):
                 gate.pop(k, None)
+        gate.pop("as_before", None)
+        if same:            # for the report and the closing line: the walkthrough is honest about it
+            gate["as_before"] = same
         save_state(args.id, state)
     if ask:
         cut_file = _write_cut_places(args.id, cut)
@@ -4357,7 +4598,9 @@ def gate_run(args):
         out += [f"  board: eaos board view {args.id} --for checker",
                 f"  code: snapshot {snapshot_short(current)}; changed: " + ", ".join(files[:12])
                 + (f" (+{len(files) - 12} more)" if len(files) > 12 else ""),
-                "  checks the gate already ran and passed: " + (", ".join(c["name"] for c in to_run) or "none")]
+                "  checks the gate already ran and passed: "
+                + (", ".join(c["name"] for c in to_run if c["name"] not in same) or "none")
+                + (f"; {ALREADY_FAILING}: {', '.join(same)}" if same else "")]
         for r in applied["check"]:
             out.append(f"  judge also ({r['id']}): {r.get('text')}")
         if places:

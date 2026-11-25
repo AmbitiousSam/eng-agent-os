@@ -1012,6 +1012,7 @@ class TestFailureLines(unittest.TestCase):
         total, shown = R.new_failures(before, now, [self.ROOT])
         self.assertEqual(total, 3)
         self.assertEqual(shown, [("src/b.ts", 1, 0), ("8:2 error Unexpected var", 2, 1), ("9:2 error No debugger", 1, 0)])
+        self.assertEqual(R.new_failures(before, self.ROOT + "/src/c.ts\n", [self.ROOT]), (1, [("src/c.ts", 1, 0)]))
 
     def test_the_same_output_or_less_of_it_has_no_new_failure(self):
         text = "src/a.ts\n  3:1  error  Unexpected var\n  5:1  error  Unexpected var\n"
