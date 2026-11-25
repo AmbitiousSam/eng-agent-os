@@ -670,14 +670,17 @@ def apply(rules, files, added, waived=(), budget=None):
 
     files: changed paths. added: {path: [added line, ...]}. waived: rule ids waived for this run.
     budget: seconds one forbid pattern may run (PATTERN_BUDGET).
-    -> {"violations": [{"rule", "detail"}], "require": [rule], "check": [rule], "ignored": [rule]}
+    -> {"violations": [{"rule", "detail"}], "require": [rule], "check": [rule], "ignored": [rule],
+        "waived": [{"rule", "missing": [places]}]}
 
     A violation is also what a rule becomes when it cannot be applied: it is malformed (whatever
     changed, and no waiver lifts it), its pattern ran out of time, or it shares its id with
     another rule. `require` holds only rules with a command, and never one tagged as the user's:
-    those are in `ignored`.
+    those are in `ignored`. `waived` holds each change-together rule in scope that a waiver let
+    through, with the places that did not change: a waiver lifts the block, and the places are
+    still what the change reaches.
     """
-    out = {"violations": [], "require": [], "check": [], "ignored": []}
+    out = {"violations": [], "require": [], "check": [], "ignored": [], "waived": []}
     budget = PATTERN_BUDGET if budget is None else budget
     waived = set(waived or ())
     count = {}
@@ -707,6 +710,8 @@ def apply(rules, files, added, waived=(), budget=None):
             missing = [w for w in r["with"] if not any(path_match(p, w) for p in files)]
             if missing and r["id"] not in waived:
                 out["violations"].append({"rule": r, "detail": _short("not changed: " + ", ".join(missing), 400)})
+            elif missing:
+                out["waived"].append({"rule": r, "missing": missing})
         elif form == "forbid":
             if r["id"] in waived:
                 continue

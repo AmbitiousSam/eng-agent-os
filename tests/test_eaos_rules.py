@@ -369,6 +369,15 @@ class TestApply(unittest.TestCase):
         r = rule("together", **{"with": ["b.ts"]})
         self.assertEqual(R.apply([r], ["src/plan.ts"], {}, waived=("R-001",))["violations"], [])
 
+    def test_the_places_a_waiver_let_go_are_handed_back_for_the_checkers_list(self):
+        rs = [rule("together", "R-001", **{"with": ["b.ts", "c.ts"]}), rule("together", "R-002", **{"with": ["d.ts"]}),
+              rule("together", "R-003", scope=["src/none.ts"], **{"with": ["e.ts"]}), rule("forbid", "R-004", pattern="x")]
+        out = R.apply(rs, ["src/plan.ts", "c.ts"], {"src/plan.ts": ["x"]}, waived=("R-001", "R-003", "R-004"))
+        self.assertEqual([(w["rule"]["id"], w["missing"]) for w in out["waived"]], [("R-001", ["b.ts"])])
+        self.assertEqual([v["rule"]["id"] for v in out["violations"]], ["R-002"])
+        self.assertEqual(R.apply(rs, ["src/plan.ts", "b.ts", "c.ts", "d.ts"], {}, waived=("R-001",))["waived"], [])
+        self.assertEqual(R.apply(rs, ["src/plan.ts"], {})["waived"], [])
+
     def test_require_and_check_rules_in_scope_are_returned_for_the_gate(self):
         rs = [rule("require", "R-001", cmd="make t"), rule("check", "R-002", text="look for gaming"),
               rule("note", "R-003", text="fyi"), rule("check", "R-004", scope=["other/**"], text="no")]

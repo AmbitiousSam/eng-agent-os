@@ -608,6 +608,48 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.assertEqual(len(self.places(out)), 15, out)
         self.assertIn("(+3 more place(s) cut by the cap of 15", out)
 
+    def test_when_the_cap_cuts_the_list_the_places_that_matter_most_stay_on_it(self):
+        self.write("src/payments/charge.ts", "import { plan } from '../plan'\n")
+        for i in range(6):
+            self.write("src/plan.ts", f"export const plan = {i + 10}\n")
+            self.write("src/other.ts", f"export const other = {i + 10}\n")
+            self.commit(f"together {i}")
+        self.set_rules(critical=[{"paths": ["**/payments/**"], "why": "money"}], rules=[
+            {"id": "R-001", "form": "together", "scope": ["src/plan.ts"], "with": ["src/export-job.ts"], "why": "w"}])
+        self.start(paths="src/plan.ts")
+        self.write("src/plan.ts", "export const plan = 99\n")
+        for i in range(20):
+            with open(os.path.join(self.cwd, "src", f"blob{i:02d}.bin"), "wb") as f:
+                f.write(b"\x00\x01\x02" * 50)
+        rc, out, err = self.finish("--waive", "R-001=the export job is being retired")
+        self.assertEqual(rc, 1, out + err)
+        shown = [p.split()[1] for p in self.places(out)]
+        self.assertEqual(len(shown), 15, out)
+        # a critical path first; then what a rule or history ties to the change; then a file that
+        # uses what changed; only then the files the gate could not read
+        self.assertEqual(shown[:4], ["src/payments/charge.ts", "src/export-job.ts", "src/other.ts", "src/user.ts"], out)
+        self.assertEqual(shown[4:], [f"src/blob{i:02d}.bin" for i in range(11)], out)
+        self.assertIn("R-001", self.places(out)[1])
+        more = [ln for ln in out.splitlines() if "more place(s)" in ln]
+        self.assertEqual(len(more), 1, out)
+        self.assertIn("(+9 more place(s) cut by the cap of 15, listed in .eaos/T-001/places-cut.txt", more[0])
+        lines = out.splitlines()
+        self.assertEqual(lines.index(more[0]), len(lines) - 2, out)         # the same line as before: none added
+        checker = self.state()["gate"]["checker"]
+        cut = [f"src/blob{i:02d}.bin" for i in range(11, 20)]
+        self.assertEqual((checker["places_cut"], [c["path"] for c in checker["cut"]]), (9, cut))
+        self.assertEqual([p["path"] for p in checker["places"]], shown)
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "places-cut.txt")) as f:
+            listed = [ln for ln in f.read().splitlines() if ln.startswith("src/")]
+        self.assertEqual([ln.split()[0] for ln in listed], cut)
+        self.assertTrue(all("binary" in ln for ln in listed), listed)
+        for i in range(8, 20):                                  # fewer places now: nothing is cut,
+            os.remove(os.path.join(self.cwd, "src", f"blob{i:02d}.bin"))
+        rc, out, err = self.finish("--waive", "R-001=the export job is being retired")
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("more place(s)", out)
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "T-001", "places-cut.txt")))   # and no stale file
+
     def test_the_start_call_warns_in_one_line_when_it_cannot_list_what_was_already_modified(self):
         with open(os.path.join(self.cwd, ".git", "index"), "wb") as f:
             f.write(b"this is not an index")

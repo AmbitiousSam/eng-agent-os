@@ -4002,32 +4002,49 @@ def _users_known(X, files):
             blind.append(f)
     return users, blind or list(files)
 
-def _place_list(pairs, users, files, critical_paths, first=(), last=()):
-    """The places a checker must account for -> (places, how many the cap cut). In order: what
-    the gate could not look at and cannot judge (`first`: the rules file edited outside the
-    runtime, paths changed outside this directory, changed files whose added lines were not
-    read); files history ties to the change; files that use what changed, critical ones first;
-    then changed files whose own reach is not known (`last`). first and last: (path, why)."""
-    places, at, changed = [], {}, set(files)
+# How much a place on the checker's list weighs. When the cap cuts the list, the lightest go.
+W_RULES, W_CRITICAL, W_TIED, W_USES, W_UNSEEN = range(5)
 
-    def add(path, why, merge=False):
+def _place_list(cand, critical_paths=()):
+    """The places a checker must account for, heaviest first -> every place, as {"path", "why"}.
+    The caller shows the first GATE_PLACES_MAX and keeps the rest where the checker can read them.
+
+    cand: (weight, path, why) in the order found. By weight: the rules themselves (the file
+    edited outside the runtime, a rule taken away in the task); anything in a critical path;
+    what a change-together rule or history ties to the change; files that use what changed; then
+    what the gate could not look at (changed outside this directory, added lines not read, users
+    or history not known). One line per path: a second reason for it is joined to the first,
+    and it keeps the heavier weight."""
+    at = {}
+    for i, (weight, path, why) in enumerate(cand):
+        if path in critical_paths and weight > W_CRITICAL:
+            weight = W_CRITICAL
         if path not in at:
-            at[path] = {"path": path, "why": why}
-            places.append(at[path])
-        elif merge and why not in at[path]["why"]:
-            at[path]["why"] += "; " + why
+            at[path] = [weight, i, {"path": path, "why": why}]
+        else:
+            at[path][0] = min(at[path][0], weight)
+            if why not in at[path][2]["why"]:
+                at[path][2]["why"] += "; " + why
+    return [place for _, _, place in sorted(at.values(), key=lambda t: (t[0], t[1]))]
 
-    for path, why in first:
-        add(path, why, True)
-    for f, other, k, n in pairs:
-        if other not in changed:
-            add(other, f"usually changes with {os.path.basename(f)} ({k} of {n} commits)")
-    rest = [(u, f) for f, us in sorted(users.items()) for u in us if u not in changed]
-    for u, f in sorted(rest, key=lambda t: (t[0] not in critical_paths, t[0])):
-        add(u, f"uses {os.path.basename(f)}")
-    for path, why in last:
-        add(path, why, True)
-    return places[:GATE_PLACES_MAX], max(0, len(places) - GATE_PLACES_MAX)
+def _write_cut_places(task_id, cut):
+    """The places the cap cut from the checker's list, where the checker can read them: one
+    line each in .eaos/<task>/places-cut.txt. -> the path to print, or None when nothing was
+    cut (a file left by an earlier ask is then removed)."""
+    name = os.path.join(".eaos", task_id, "places-cut.txt")
+    full = os.path.join(task_dir(task_id), "places-cut.txt")
+    if not cut:
+        with contextlib.suppress(OSError):
+            os.remove(full)
+        return None
+    tmp = f"{full}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(f"# {task_id}: {len(cut)} place(s) the cap of {GATE_PLACES_MAX} cut from the checker's list. "
+                f"Say in the CHK-1 evidence how you covered each.\n")
+        for p in cut:
+            f.write(f"{_one_line(p['path'], 400)} ({_one_line(p['why'], 400)})\n")
+    os.replace(tmp, full)
+    return name
 
 def gate_run(args):
     """The gate, at the start of `finish`. Returns when finish may go on to verify, report and
@@ -4174,34 +4191,43 @@ def gate_run(args):
     users, blind = _users_known(X, files) if is_git else ({}, [])
     reach = sorted({u for us in users.values() for u in us} - set(files))
     coupled_files = sorted({p[1] for p in pairs})
-    first, last, unknown = [], [], []
+    cand, unknown = [], []      # cand: (weight, path, why) for the checker's list
     if edited:
-        first.append((X.RULES_FILE, ("removed" if now_hash is None else "edited") + " outside eaos during this "
-                      "task: say what changed and whether a rule, a check, a critical path or a limit was weakened"))
+        cand.append((W_RULES, X.RULES_FILE, ("removed" if now_hash is None else "edited") + " outside eaos during "
+                     "this task: say what changed and whether a rule, a check, a critical path or a limit was weakened"))
     if gone:
-        first.append((_user_rules_name(R), _one_line(
+        cand.append((W_RULES, _user_rules_name(R), _one_line(
             f"user-level rule(s) {', '.join(gone)} were removed or changed during this task, and not by it: "
             f"say whether the change still keeps to them", 320)))
     for t in took:
-        first.append((X.RULES_FILE if t.get("level") != "user" else _user_rules_name(R),
-                      _one_line(f"rule {t.get('id')} was {t.get('what')} by this task: say whether the change "
-                                f"still does what the rule asked", 320)))
+        cand.append((W_RULES, X.RULES_FILE if t.get("level") != "user" else _user_rules_name(R),
+                     _one_line(f"rule {t.get('id')} was {t.get('what')} by this task: say whether the change "
+                               f"still does what the rule asked", 320)))
+    changed = set(files)
+    for w in applied["waived"]:
+        cand += [(W_TIED, place, _one_line(f"rule {w['rule']['id']} says it changes with this change; waived here, "
+                                           f"and it did not change", 200)) for place in w["missing"]]
+    cand += [(W_TIED, other, f"usually changes with {os.path.basename(f)} ({k} of {n} commits)")
+             for f, other, k, n in pairs if other not in changed]
+    cand += sorted((W_USES, u, f"uses {os.path.basename(f)}") for f, us in users.items() for u in us if u not in changed)
+    outside_shown = {}
     if outside:
         top = (X.git("rev-parse", "--show-toplevel") or "").rstrip("\n")
         here = os.path.realpath(os.getcwd())
         unknown.append(f"{len(outside)} path(s) changed outside this directory")
-        first += [(os.path.relpath(os.path.join(top, t), here) if top else t,
-                   "changed outside the directory eaos runs in: no rule or check saw it") for t in outside]
+        outside_shown = {t: os.path.relpath(os.path.join(top, t), here) if top else t for t in outside}
+        cand += [(W_UNSEEN, shown, "changed outside the directory eaos runs in: no rule or check saw it")
+                 for shown in outside_shown.values()]
     if unread:
         unknown.append(f"added lines of {len(unread)} changed file(s) not read")
-        first += [(f, _one_line(f"changed, but its added lines were not read ({why}): no forbidden pattern "
-                                f"was looked for in it", 200)) for f, why in sorted(unread.items())]
+        cand += [(W_UNSEEN, f, _one_line(f"changed, but its added lines were not read ({why}): no forbidden pattern "
+                                         f"was looked for in it", 200)) for f, why in sorted(unread.items())]
     if blind:
         unknown.append(f"users of {len(blind)} changed file(s) unknown")
-        last += [(f, "changed, and what uses it could not be searched for: find its users") for f in blind]
+        cand += [(W_UNSEEN, f, "changed, and what uses it could not be searched for: find its users") for f in blind]
     if is_git and files and commits is None:
         unknown.append("history unreadable")
-        last += [(f, "changed, and history could not be read: what usually changes with it is not known")
+        cand += [(W_UNSEEN, f, "changed, and history could not be read: what usually changes with it is not known")
                  for f in files]
     critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
     required, reasons, level = R.decide_checker(
@@ -4221,8 +4247,8 @@ def gate_run(args):
         reasons.insert(0, "rules file edited outside eaos")
     if edited or took or gone:
         required, level = True, level if level != "toy" else "internal"
-    places, cut = (_place_list(pairs, users, files, {h["path"] for h in critical}, first, last)
-                   if required else ([], 0))
+    every = _place_list(cand, {outside_shown.get(h["path"], h["path"]) for h in critical}) if required else []
+    places, cut = every[:GATE_PLACES_MAX], every[GATE_PLACES_MAX:]
 
     with task_lock(args.id):
         state = load_state(args.id)
@@ -4249,7 +4275,7 @@ def gate_run(args):
             state["criteria_ids"] = [c for c in state.get("criteria_ids", [])
                                      if c != "CHK-1" and not re.match(r"^P-\d+$", c)] + ids
             gate["checker"] = {"required": True, "snapshot": current, "asked_seq": next_seq(state),
-                               "reasons": reasons, "places": places, "places_cut": cut,
+                               "reasons": reasons, "places": places, "places_cut": len(cut), "cut": cut,
                                "rules_edits": gate.get("rules_edits", 0),
                                "spawns_at_ask": state["spawns"]["count"]}
         elif not required:
@@ -4260,6 +4286,7 @@ def gate_run(args):
                 gate.pop(k, None)
         save_state(args.id, state)
     if ask:
+        cut_file = _write_cut_places(args.id, cut)
         text = state.get("criteria_text") or {}
         own = [c for c in state.get("criteria_ids", []) if c not in ids]
         out = [f"CHECKER REQUIRED: {args.id} (level {state['stakes']}). " + "; ".join(reasons),
@@ -4280,8 +4307,8 @@ def gate_run(args):
                        f" (failed = it needed a change and did not get one):")
             out += [f"    {p['id']} {p['path']} ({p['why']})" for p in places]
             if cut:
-                out.append(f"    (+{cut} more place(s) cut by the cap of {GATE_PLACES_MAX}: say in the CHK-1 "
-                           f"evidence how you covered them)")
+                out.append(f"    (+{len(cut)} more place(s) cut by the cap of {GATE_PLACES_MAX}, listed in {cut_file}: "
+                           f"say in the CHK-1 evidence how you covered them)")
         out.append(f"  then record the check itself: eaos verify {args.id} --criterion CHK-1 "
                    f"--verdict verified|failed --evidence \"<what you ran and what you saw>\"")
         for line in _capped(notes + out, int((cfg.get("board_view_budget") or {}).get("checker", 2500))):
