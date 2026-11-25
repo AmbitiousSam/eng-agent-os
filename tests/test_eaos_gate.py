@@ -1545,6 +1545,16 @@ exit 1
                       "the start call): CHECK FAILED: lint exit=1", out)
         self.assertEqual(len(out.splitlines()), 3, out)
 
+    def test_a_check_named_for_files_under_a_planned_directory_is_run_at_the_start(self):
+        self.set_rules(checks=[dict(self.CHECKS[0], when=["src/*.ts"]), self.CHECKS[1]])
+        out = self.start(paths="src/")
+        self.assertIn(self.ALREADY, out.splitlines())
+        self.assertEqual(self.ran(), 1)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(self.SAME, out)
+
     def test_a_check_that_fails_without_a_word_cannot_be_compared(self):
         self.set_rules(checks=[{"name": "quiet", "category": "lint", "cmd": "false"}])
         out = self.start()

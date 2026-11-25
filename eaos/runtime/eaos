@@ -4016,10 +4016,21 @@ def _start_checks(task_id, R, X, repo, user, planned, base):
     were given) and keep what each said beside the task. A check another task already ran from
     this same tree is not run again. -> True when a check changed files while it ran: the
     caller then takes the task's starting point again, so those files are not the task's."""
-    named = R.checks_for(repo, planned or None) + [
-        {"name": r["id"], "cmd": r["cmd"]} for r in R.active_rules(repo, user)
-        if isinstance(r, dict) and r.get("form") == "require" and r.get("origin") != "user"
-        and not R.rule_problems(r) and (not planned or R.in_scope(r, planned))]
+    required = [r for r in R.active_rules(repo, user)
+                if isinstance(r, dict) and r.get("form") == "require" and r.get("origin") != "user"
+                and not R.rule_problems(r)]
+
+    def that_apply(paths):
+        return R.checks_for(repo, paths) + [{"name": r["id"], "cmd": r["cmd"]} for r in required
+                                            if paths is None or R.in_scope(r, paths)]
+
+    named = that_apply(planned or None)
+    if planned and len(named) < len(that_apply(None)):
+        # A planned directory or pattern: a check named for `src/**/*.ts` applies to what lies
+        # under a planned `src`, though not to the word `src` itself.
+        under = [f for f in (X.git("ls-files", "-z") or "").split("\0")
+                 if f and any(R.path_match(f, pl) for pl in planned)]
+        named = that_apply(planned + under) if under else named
     results, moved, snap = {}, False, None
     for c in named:
         if c["cmd"] in results:
@@ -4039,7 +4050,7 @@ def _start_checks(task_id, R, X, repo, user, planned, base):
             elif key and reuse:
                 _cache_start(key, c["cmd"], res)
         results[c["cmd"]] = dict(res, name=c["name"])
-    if results:
+        # written after each check: a call stopped half way keeps what it had
         _write_json(os.path.join(task_dir(task_id), START_CHECKS), {"at": now_iso(), "checks": results})
     return moved
 
