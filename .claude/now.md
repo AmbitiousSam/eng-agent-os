@@ -1,6 +1,6 @@
 # Now — EAOS
 
-_Last updated: 2026-11-25_
+_Last updated: 2026-11-28_
 
 ## State
 - **Installed on this machine: branch `feat/gate-and-learned-rules` at `ad80895`** (over v4.5.8), doctor Healthy.
@@ -34,10 +34,31 @@ Gate and learned rules. Spec `lab/specs/2026-11-24-gate-and-learned-rules-design
 ## Waiting on Siva
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
-3. Should a mechanical 12-file fix draw the checker (default limit 3 files, 150 lines)?
+3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own
+   `eaos.rules.json` at the repo top (untracked there): limits 15 files, 250 lines; critical paths are
+   named money, credits and access files (57 tracked files) instead of the folder-name guess. Not yet
+   exercised by a live task.
 4. Merge or push decisions for both feature branches.
 5. Then discuss, as he asked: queue and PR flow, report shape, seeing the screen, the automatic meta loop,
    semantic search.
+
+## Builder first (2026-11-27 and 28)
+Siva's target: EAOS must beat the bare host on ordinary single tasks, in fewer turns and at lower cost.
+Spec `lab/specs/2026-11-27-builder-first-design.md`: the lead hands the whole task to one builder unit.
+- **Step 0 proof run failed its stop rule.** `lab/floor/run.sh F1 delegate` (bare host plus one builder
+  unit, no EAOS): 580,950 tokens against bare's 652,277 (89%); the line was 520,000. Score 5/5, lead 2
+  turns (104,760), unit 21 turns (476,190). A unit turn costs a third of a lead turn, but the unit took
+  twice the turns the bare lead did. One run. The design is not built. Result is in the spec.
+- Not tried: telling the unit to work in few large calls; a cheaper model for the unit. Each needs a run
+  and Siva's yes.
+
+## Uncommitted in the working tree (2026-11-28), not installed
+- **Lookup fix**: `project_root` in `eaos/runtime/eaos` and `eaos_home` in `eaos-hook.sh`. The project's
+  directory is where EAOS is called if that holds `.eaos/` or `eaos.rules.json`, else the nearest
+  directory above that does, else the top of the git repository. Paths given from below are read from
+  where the caller stands; `check --cmd` still runs where the caller stands. Outside git nothing changes.
+- `lab/floor/run.sh` has a `delegate` arm; `lab/floor/agents/delegate.json` is its unit.
+- Installing needs `./setup.sh` and Siva's yes.
 
 ## Open defects and limits (from the acceptance record)
 - Files tied by convention are missed: `loading.tsx` beside a page (F2, both EAOS versions). Not found by
