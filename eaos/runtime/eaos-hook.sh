@@ -254,6 +254,24 @@ eval "$parsed" || exit 0
 cwd="${CWD:-}"
 [ -n "$cwd" ] || cwd="$PWD"
 
+# eaos_home <dir>: the directory that holds .eaos for a directory at or below it: the directory
+# itself, or the nearest one above it, no higher than the top of its git repository. The
+# runtime moves to its project's directory by the same walk (project_root), so a session
+# whose shell has moved into a subdirectory still finds its task. Outside a git repository
+# nothing above is looked at. The user-level directory (~/.eaos) is never a project's state.
+# Nothing found: the directory as given.
+eaos_home() {
+  local d="$1" found="" user="${EAOS_USER_HOME:-$HOME/.eaos}"
+  if [ -d "$d/.eaos" ]; then printf '%s\n' "$d"; return 0; fi
+  while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
+    if [ -z "$found" ] && [ -d "$d/.eaos" ] && ! [ "$d/.eaos" -ef "$user" ]; then found="$d"; fi
+    if [ -e "$d/.git" ]; then printf '%s\n' "${found:-$1}"; return 0; fi
+    d="$(dirname "$d")"
+  done
+  printf '%s\n' "$1"
+}
+cwd="$(eaos_home "$cwd")"
+
 # Session -> workspace pointer (run 12). Written by the binder when the task lives in a
 # directory other than the payload cwd (a git worktree); read by pretool/stop so they act
 # on the workspace this session is really working in. A pointer whose workspace no longer
@@ -276,7 +294,9 @@ fi
 bind_in() {
   local task="$1" flag="$2" d IFS=:
   for d in ${CMD_DIRS:-} "$cwd"; do
-    [ -n "$d" ] && [ -f "$d/.eaos/$task/state.json" ] || continue
+    [ -n "$d" ] || continue
+    d="$(eaos_home "$d")"
+    [ -f "$d/.eaos/$task/state.json" ] || continue
     if (cd "$d" 2>/dev/null && python3 "$EAOS_BIN" session bind "$task" \
           --session "$SESSION_ID" "$flag" >/dev/null 2>&1); then
       if [ "$d" != "$cwd" ]; then
@@ -319,7 +339,9 @@ posttool)
     (
       IFS=:
       for d in ${CMD_DIRS:-} "$mk_ws" "$cwd"; do
-        [ -n "$d" ] && [ -f "$d/.eaos/sessions-closed/$SESSION_ID" ] || continue
+        [ -n "$d" ] || continue
+        d="$(eaos_home "$d")"
+        [ -f "$d/.eaos/sessions-closed/$SESSION_ID" ] || continue
         cd "$d" 2>/dev/null && python3 "$EAOS_BIN" ledger record --to-last \
           --session "$SESSION_ID" --transcript "$TRANSCRIPT_PATH" >/dev/null 2>&1
         break

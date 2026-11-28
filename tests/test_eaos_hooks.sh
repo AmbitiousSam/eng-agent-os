@@ -630,6 +630,34 @@ assert_eq "(v) the hook went on past the failed ledger call" "170100" "$recorded
 if [ -e "$PROJ/.eaos/ledger.jsonl" ]; then bad "(v) a ledger was written without the module"; else ok "(v) nothing was written"; fi
 rm -rf "$PROJ"
 
+echo "=== (x) a session whose shell stands below the project still finds its task ==="
+new_project 5
+git -C "$PROJ" init -q
+mkdir -p "$PROJ/platform/src"
+TW="$(cd "$PROJ/platform" && python3 "$EAOS" task new "from below" 2>/dev/null)"
+if [ -f "$PROJ/.eaos/$TW/state.json" ] && [ ! -e "$PROJ/platform/.eaos" ]; then
+  ok "(x) the task called from platform/ lives at the top"
+else
+  bad "(x) the task called from platform/ lives at the top (got: $TW)"
+fi
+below_json="$(python3 -c '
+import json, sys
+print(json.dumps({"tool_name": "Bash", "session_id": "sw", "cwd": sys.argv[1],
+  "tool_use_id": "tu-w", "tool_input": {"command": "E=~/.claude/eaos/bin/eaos; $E task new \"from below\" --brief"},
+  "tool_response": {"stdout": sys.argv[2] + "\n", "stderr": "", "exit_code": 0}}))
+' "$PROJ/platform" "$TW")"
+run_hook posttool "$below_json"
+assert_eq "(x) posttool from platform/ binds the session at the top" "$TW" "$(cat "$PROJ/.eaos/sessions/sw" 2>/dev/null)"
+run_hook pretool "$(printf '{"tool_name":"Agent","session_id":"sw","tool_input":{"subagent_type":"eaos-checker"},"cwd":"%s","tool_use_id":"tu-w2"}' "$PROJ/platform/src")"
+assert_eq "(x) pretool from two levels below exits 0" "0" "$HOOK_RC"
+assert_eq "(x) the spawn is counted on the task at the top" "1" "$(spawns_of "$PROJ" "$TW")"
+# outside a git repository nothing above is looked at
+PLAIN="$(mktemp -d)"; mkdir -p "$PLAIN/.eaos" "$PLAIN/below"
+run_hook pretool "$(printf '{"tool_name":"Agent","session_id":"sw","tool_input":{"subagent_type":"x"},"cwd":"%s","tool_use_id":"tu-w3"}' "$PLAIN/below")"
+assert_eq "(x) not a git repository: the hook stands aside" "0" "$HOOK_RC"
+assert_empty "(x) and says nothing" "$HOOK_ERR$HOOK_OUT"
+rm -rf "$PROJ" "$PLAIN"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"

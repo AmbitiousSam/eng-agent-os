@@ -543,6 +543,10 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.write("README.md", "hello\n")
         self.commit("a platform directory")
         sub = os.path.join(self.cwd, "platform")
+        # its own rules file makes platform/ a project of its own, below the top of the repository
+        self.write("platform/eaos.rules.json", json.dumps({
+            "checks": [{"name": "lint", "category": "lint", "cmd": "true"},
+                       {"name": "test", "category": "test", "cmd": "true"}]}))
         self.eaos_in(sub, "init")
         rc, out, err = self.eaos_in(sub, "task", "new", "t", "--brief", "--paths", "src/a.ts", "--criterion", "AC-1: ok")
         self.assertEqual(rc, 0, out + err)
@@ -1746,11 +1750,12 @@ class TestPlannedPathsThatNameNothing(GateCase):
         self.write("platform/src/app/billing.ts", "export const bill = 1\n")
         self.commit("a platform directory")
         self.sub = os.path.join(self.cwd, "platform")
-        self.eaos_in(self.sub, "init")
+        # its own rules file makes platform/ a project of its own: state is kept there too
         self.write("platform/eaos.rules.json", json.dumps({
             "checks": [{"name": "lint", "category": "lint", "cmd": "true"}],
             "rules": [{"id": "R-001", "form": "together", "scope": ["src/app/page.ts"],
                        "with": ["src/app/billing.ts"], "why": "w"}]}))
+        self.eaos_in(self.sub, "init")
 
     def start_below(self, paths):
         rc, out, err = self.eaos_in(self.sub, "task", "new", "a task", "--brief", "--paths", paths,
@@ -1811,6 +1816,121 @@ class TestPlannedPathsThatNameNothing(GateCase):
         self.assertEqual(self.corrected(out), [])
         self.assertEqual(self.state()["paths"], ["src/lonely.ts", "src", "src/*.ts", "lonely.ts", "src/new.ts",
                                                  "newfile.md", "/src/plan.ts", "./src/user.ts"])
+
+
+class TestCalledFromBelowTheProject(GateCase):
+    """A lead whose shell has moved into a subdirectory (`cd platform`) calls EAOS from there.
+    The project's state and rules file are the ones above it, at the top of the repository:
+    no second .eaos/ and no second drafted rules file appear where the lead happens to stand."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("platform/src/app/page.ts", "export const page = 1\n")
+        self.write("platform/src/app/billing.ts", "export const bill = 1\n")
+        self.commit("a platform directory")
+        self.sub = os.path.join(self.cwd, "platform")
+        self.set_rules(rules=[{"id": "R-001", "form": "together", "scope": ["platform/src/app/page.ts"],
+                               "with": ["platform/src/app/billing.ts"], "why": "w"}],
+                       critical=[{"paths": ["platform/src/app/billing.ts"], "why": "money", "level": "production"}])
+
+    def start_below(self, paths, where=None):
+        rc, out, err = self.eaos_in(where or self.sub, "task", "new", "a task", "--brief", "--paths", paths,
+                                    "--criterion", "AC-1: it works")
+        self.assertEqual(rc, 0, out + err)
+        return out, err
+
+    def nothing_below(self):
+        self.assertFalse(os.path.lexists(os.path.join(self.sub, ".eaos")))
+        self.assertFalse(os.path.lexists(os.path.join(self.sub, "eaos.rules.json")))
+
+    def test_the_state_and_the_rules_file_at_the_top_are_the_ones_used(self):
+        out, err = self.start_below("src/app/page.ts")
+        self.assertIn("planned: platform/src/app/page.ts", out.splitlines())
+        self.assertIn("rule R-001 change-together: platform/src/app/billing.ts", out)
+        self.assertNotIn("drafted eaos.rules.json", out)
+        self.assertNotIn("WARNING", out)
+        self.assertEqual(self.state()["paths"], ["platform/src/app/page.ts"])
+        self.nothing_below()
+        self.assertEqual(err.strip(), f"eaos: this project's directory is {self.cwd}; every path here is read "
+                                      f"from there (you are in platform/)")
+
+    def test_called_at_the_top_nothing_is_said(self):
+        rc, out, err = self.eaos("task", "new", "a task", "--brief", "--paths", "platform/src/app/page.ts",
+                                 "--criterion", "AC-1: it works")
+        self.assertEqual((rc, err), (0, ""), out)
+
+    def test_a_path_given_from_the_top_is_left_as_given(self):
+        out, _ = self.start_below("platform/src/app/page.ts,src/lonely.ts,package.json")
+        self.assertIn("planned: platform/src/app/page.ts, src/lonely.ts, package.json", out.splitlines())
+        self.assertNotIn("WARNING", out)
+
+    def test_a_file_to_be_created_is_read_from_where_the_caller_stands(self):
+        out, _ = self.start_below("src/app/new.ts")
+        self.assertIn("planned: platform/src/app/new.ts", out.splitlines())
+        self.assertNotIn("WARNING", out)
+
+    def test_a_glob_is_read_from_where_the_caller_stands(self):
+        out, _ = self.start_below("src/app/**")
+        self.assertIn("planned: platform/src/app/**", out.splitlines())
+
+    def test_two_levels_below(self):
+        out, _ = self.start_below("page.ts", where=os.path.join(self.sub, "src", "app"))
+        self.assertIn("planned: platform/src/app/page.ts", out.splitlines())
+        self.assertFalse(os.path.lexists(os.path.join(self.sub, "src", "app", ".eaos")))
+
+    def test_a_check_the_caller_names_runs_where_the_caller_stands(self):
+        self.start_below("src/app/page.ts")
+        rc, out, err = self.eaos_in(self.sub, "check", "T-001", "--category", "test", "--cmd", "test -f src/app/page.ts")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["checks"][-1]["cwd"], self.sub)
+
+    def test_the_task_finishes_from_below_and_the_critical_path_of_the_top_file_is_seen(self):
+        self.start_below("src/app/page.ts")
+        self.write("platform/src/app/page.ts", "export const page = 2\n")
+        self.write("platform/src/app/billing.ts", "export const bill = 2\n")
+        rc, out, err = self.eaos_in(self.sub, "finish", "T-001", "--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertIn("changed: platform/src/app/billing.ts, platform/src/app/page.ts", out)
+        self.assertEqual(self.state()["gate"]["checker"]["reasons"], ["critical path: money"])
+        self.nothing_below()
+
+    def test_a_project_with_nothing_yet_begins_at_the_top_of_the_repository(self):
+        shutil.rmtree(os.path.join(self.cwd, ".eaos"))
+        os.remove(os.path.join(self.cwd, "eaos.rules.json"))
+        rc, out, err = self.eaos_in(self.sub, "init")
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(os.path.isfile(os.path.join(self.cwd, ".eaos", "config.json")))
+        out, _ = self.start_below("src/app/page.ts")
+        self.assertIn("drafted eaos.rules.json", out)
+        self.assertTrue(os.path.isfile(os.path.join(self.cwd, "eaos.rules.json")))
+        self.nothing_below()
+
+    def test_the_nearest_directory_that_holds_one_wins(self):
+        self.write("platform/eaos.rules.json", json.dumps({"checks": [{"name": "lint", "category": "lint", "cmd": "true"}]}))
+        rc, out, err = self.eaos_in(os.path.join(self.sub, "src"), "init")
+        self.assertEqual((rc, os.path.isfile(os.path.join(self.sub, ".eaos", "config.json"))), (0, True), out + err)
+        self.assertIn(f"this project's directory is {self.sub};", err)
+
+    def test_the_user_level_directory_above_is_not_a_projects_state(self):
+        shutil.rmtree(os.path.join(self.cwd, ".eaos"))
+        os.remove(os.path.join(self.cwd, "eaos.rules.json"))
+        home = os.path.join(self.sub, ".eaos")
+        os.makedirs(home)
+        r = subprocess.run([sys.executable, EAOS, "init"], cwd=os.path.join(self.sub, "src"),
+                           env=dict(self.env, EAOS_USER_HOME=home), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.cwd, ".eaos", "config.json")))
+        self.assertEqual(os.listdir(home), [])
+
+    def test_outside_a_git_repository_nothing_is_looked_for_above(self):
+        plain = os.path.join(self.tmp.name, "plain")
+        below = os.path.join(plain, "below")
+        os.makedirs(below)
+        for d in (plain, below):
+            r = subprocess.run([sys.executable, EAOS, "init"], cwd=d, env=self.env, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+            self.assertTrue(os.path.isfile(os.path.join(d, ".eaos", "config.json")))
 
 
 if __name__ == "__main__":

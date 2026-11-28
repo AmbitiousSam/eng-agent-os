@@ -4,7 +4,9 @@ eaos — deterministic bookkeeping runtime for the Engineering Agentic OS.
 
 Moves the kernel's mechanical rules (task ids, war-room appends, loop ceilings, spawn
 budget, gates, DoD verification, final-report assembly) from prompt-enforcement to code.
-State lives under ./.eaos/ in the target project (cwd). Two files per task:
+State lives under .eaos/ in the project's directory: where EAOS is called, or the nearest
+directory above it that already holds .eaos/ or eaos.rules.json, or else the top of the git
+repository (project_root). Two files per task:
   warroom.md   — human-readable, append-only log (byproduct, not parsed back)
   state.json   — machine state: source of truth for every command below
 
@@ -155,6 +157,102 @@ def die(msg, code=2):
 
 def eaos_dir():
     return os.path.join(os.getcwd(), ".eaos")
+
+# ---- where the project is
+#
+# State (.eaos/) and the rules file (eaos.rules.json) live in ONE directory per project, and
+# every path the runtime takes, keeps or prints is read from there. main() moves to that
+# directory before any verb runs, so everything below it may go on saying os.getcwd().
+
+CALLER = {"dir": None, "sub": ""}   # filled when EAOS was called from below the project's directory
+
+def _user_home_dir():
+    return os.path.realpath(os.path.expanduser(os.environ.get("EAOS_USER_HOME") or "~/.eaos"))
+
+def _holds_project(d, own=False):
+    """True when `d` holds a project's state or its rules file. Above the caller (own=False) a
+    .eaos that is the user-level directory (~/.eaos) is not a project's state."""
+    state = os.path.join(d, ".eaos")
+    if os.path.isdir(state) and (own or os.path.realpath(state) != _user_home_dir()):
+        return True
+    return os.path.lexists(os.path.join(d, "eaos.rules.json"))
+
+def project_root(cwd):
+    """The project's directory for a caller standing in `cwd`.
+
+    1. `cwd` itself, when it holds .eaos/ or eaos.rules.json. Nothing is asked of git.
+    2. Otherwise the nearest directory above it that holds one, no higher than the top of the
+       git repository `cwd` is in.
+    3. Otherwise that top: a project that has neither yet gets them at the top of its
+       repository, wherever the caller happens to stand.
+    Outside a git repository it is always `cwd`: there is no top to stop at, and a walk to the
+    root of the disk would find other people's directories."""
+    here = os.path.realpath(cwd)
+    if _holds_project(here, own=True):
+        return here
+    top = (_git("rev-parse", "--show-toplevel") or "").rstrip("\n")
+    top = os.path.realpath(top) if top else ""
+    if not top or top == here or not here.startswith(top.rstrip(os.sep) + os.sep):
+        return here
+    d = os.path.dirname(here)
+    while len(d) >= len(top):
+        if _holds_project(d):
+            return d
+        if d == top:
+            break
+        d = os.path.dirname(d)
+    return top
+
+def _seen_from_project(p, sub):
+    """A path or glob as a caller standing in `sub/` below the project's directory gave it ->
+    the same place as read from the project's directory.
+
+    It is read from where the caller stands, as a shell would, unless more of it is there when
+    read from the project's directory: a lead standing in platform/ writes both
+    `src/app/page.ts` and `platform/src/app/page.ts` for the same file. "More of it" counts the
+    leading directories that exist, up to the first glob character."""
+    if not p or os.path.isabs(p) or p.startswith("~"):
+        return p
+    there = os.path.normpath(os.path.join(sub, p))
+    if there == ".." or there.startswith(".." + os.sep):
+        return p
+
+    def depth(q, skip=0):
+        cur, n = "", 0
+        for i, seg in enumerate(s for s in q.split("/") if s not in ("", ".")):
+            if any(ch in seg for ch in "*?["):
+                break
+            cur = os.path.join(cur, seg)
+            if not os.path.lexists(cur):
+                break
+            n += i >= skip
+        return n
+
+    below = depth(there, len([s for s in sub.split("/") if s]))
+    if below > 0 and below >= depth(p):
+        return there + ("/" if p.endswith("/") and not there.endswith("/") else "")
+    return p
+
+def enter_project(args):
+    """Move to the project's directory and read what the caller gave from where it stood."""
+    start = os.path.realpath(os.getcwd())
+    root = project_root(start)
+    if root == start:
+        return
+    sub = os.path.relpath(start, root).replace(os.sep, "/")
+    os.chdir(root)
+    CALLER["dir"], CALLER["sub"] = start, sub
+    for name in ("paths", "scope"):
+        given = getattr(args, name, None)
+        if isinstance(given, str) and given.strip():
+            setattr(args, name, ",".join(_seen_from_project(x.strip(), sub) for x in given.split(",") if x.strip()))
+    for name in ("file", "transcript"):
+        given = getattr(args, name, None)
+        if isinstance(given, str) and given not in ("", "-") and not os.path.isabs(os.path.expanduser(given)):
+            setattr(args, name, os.path.join(start, given))
+    # stderr: some verbs print one value that a script reads from stdout
+    print(f"eaos: this project's directory is {root}; every path here is read from there "
+          f"(you are in {sub}/)", file=sys.stderr)
 
 def config_path():
     return os.path.join(eaos_dir(), "config.json")
@@ -2617,8 +2715,9 @@ def cmd_check(args):
             ensure_not_blocked(state, args.id)
         ts = now_iso()
         seq = next_seq(state)
+        where = CALLER["dir"] or os.getcwd()     # the command is the caller's: it runs where they stand
         rec = {"seq": seq, "category": args.category, "unit": args.unit, "at": ts,
-               "cwd": os.getcwd()}
+               "cwd": where}
         if args.unavailable:
             rec.update({"unavailable": True, "reason": args.reason, "exit": None,
                         "snapshot_before": compute_snapshot(cfg), "snapshot_after": None,
@@ -2627,7 +2726,7 @@ def cmd_check(args):
         else:
             before = compute_snapshot(cfg)
             try:
-                r = _run(args.cmd, shell=True, timeout=args.timeout)
+                r = _run(args.cmd, cwd=where, shell=True, timeout=args.timeout)
                 out = (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr else "")
                 code = r.returncode
             except subprocess.TimeoutExpired:
@@ -2637,7 +2736,7 @@ def cmd_check(args):
             os.makedirs(cdir, exist_ok=True)
             ref = os.path.join(cdir, f"{seq:04d}-{args.category}.log")
             with open(ref, "w", encoding="utf-8") as f:
-                f.write(f"$ {args.cmd}\n# cwd={os.getcwd()} exit={code} "
+                f.write(f"$ {args.cmd}\n# cwd={where} exit={code} "
                         f"snapshot_before={before} snapshot_after={after}\n\n{out}")
             rec.update({"cmd": args.cmd, "exit": code, "snapshot_before": before,
                         "snapshot_after": after, "stable": before == after,
@@ -5156,6 +5255,7 @@ def main():
     if args.cmd == "episode" and args.episode_cmd != "close":
         die("usage: eaos episode close <task-id> [--amend]", 2)
     try:
+        enter_project(args)
         args.func(args)
     except SystemExit:
         raise
