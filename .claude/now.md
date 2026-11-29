@@ -3,7 +3,7 @@
 _Last updated: 2026-11-29_
 
 ## State
-- **Installed on this machine: branch `feat/gate-and-learned-rules` at `e05f5b5`** (over v4.5.8), installed
+- **Installed on this machine: branch `feat/gate-and-learned-rules` at `bb962f7`** (over v4.5.8), installed
   2026-11-29 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
@@ -81,7 +81,7 @@ worse work has failed. Value lines come before the token line in every design an
   A refusal on wording is answered by rewording. What has worked is specific and early (a `forbid` rule
   shown at the start).
 - **Reverted 2026-11-29 (Siva's yes): the strict paragraph and the waiver refusal are gone; "beside"
-  stays.** Installed build is the commit after `8a42f9c` that says so.
+  stays.** Installed build is `bb962f7`, doctor Healthy.
 - **F2 scenario 4, read with Siva's yes:** the section headed "Recent activity" showed only counts and no
   events. The lead's criterion was about arrangement, the checker verified three headings. The checker
   never sees the human's own words: `task new` keeps only the lead's title and criteria.
