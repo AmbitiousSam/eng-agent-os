@@ -7,8 +7,8 @@ _Last updated: 2026-11-29_
   2026-11-29 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
-- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (runtime 216, gate 124, rules 108, reach 82, hooks 120,
-  installer 37, validator 140). Takes about 6 minutes.
+- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 146, hooks 127, installer 37, validator 140).
+  Takes 5 to 6 minutes with the lid open.
 
 ## What was built (2026-11-24 and 25)
 Gate and learned rules. Spec `lab/specs/2026-11-24-gate-and-learned-rules-design.md`, plan
@@ -65,8 +65,18 @@ worse work has failed. Value lines come before the token line in every design an
   warning left by own edit (0 vs 1), tests run (yes vs never), independent check. Worse on F1 tokens (2.2 times). One run a cell.
 - **F2: no arm updated the loading skeleton (`user/loading.tsx`), bare included.** Bare only ran `wc -l`
   on it; "files missed 0/3" was a false comfort. This is the first task found where bare fails outright.
-- Next, in this order: (1) files tied by convention (`loading.tsx`), (2) a checker that approves a
-  workaround, (3) a floor task the bare host gets wrong (needs Siva's real corrections). Cost last.
+- **Built 2026-11-29, committed, NOT installed** (`feat(gate): the checker answers for files beside a
+  change...`): (a) `finish` lists files beside a changed file as places for the checker (lightest, cap 8
+  per directory, only when the checker runs anyway); (b) "You do not waive" in `eaos-checker.md` and
+  `verdict.md`, and `verify` refuses `verified` with waiver-shaped evidence. Gate: ALL GATES PASSED.
+- Proof so far is three checker-only replays (`lab/evals/results/2026-11-beside-checker-test.md`): list
+  alone = looked, saw, approved; list + strict = REJECT with the defect named; strict on F1 = still missed
+  the deferral workaround. The checker rules on what it is made to account for and does not go hunting.
+- Not yet shown: a full F2 run where the lead fixes the skeleton after the REJECT, and what that round
+  costs (checker replays cost 227k and 264k against 101k to 165k before). Needs Siva's yes (about 1.3M+).
+- Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
+  lines that defer or switch off a check on the checker's list, as files are.
+- Still wanted from Siva: real corrections from synergina work, for floor tasks the bare host gets wrong.
 
 ## Lookup fix (2026-11-28 and 29), committed `7b64663` and `4550b99`, installed
 - `project_root` in `eaos/runtime/eaos` and `eaos_home` in `eaos-hook.sh`. The project's directory is where
