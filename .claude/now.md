@@ -3,7 +3,7 @@
 _Last updated: 2026-11-29_
 
 ## State
-- **Installed on this machine: branch `feat/gate-and-learned-rules` at `4550b99`** (over v4.5.8), installed
+- **Installed on this machine: branch `feat/gate-and-learned-rules` at `e05f5b5`** (over v4.5.8), installed
   2026-11-29 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
@@ -65,15 +65,24 @@ worse work has failed. Value lines come before the token line in every design an
   warning left by own edit (0 vs 1), tests run (yes vs never), independent check. Worse on F1 tokens (2.2 times). One run a cell.
 - **F2: no arm updated the loading skeleton (`user/loading.tsx`), bare included.** Bare only ran `wc -l`
   on it; "files missed 0/3" was a false comfort. This is the first task found where bare fails outright.
-- **Built 2026-11-29, committed, NOT installed** (`feat(gate): the checker answers for files beside a
+- **Built 2026-11-29, committed and installed** (`feat(gate): the checker answers for files beside a
   change...`): (a) `finish` lists files beside a changed file as places for the checker (lightest, cap 8
   per directory, only when the checker runs anyway); (b) "You do not waive" in `eaos-checker.md` and
   `verdict.md`, and `verify` refuses `verified` with waiver-shaped evidence. Gate: ALL GATES PASSED.
 - Proof so far is three checker-only replays (`lab/evals/results/2026-11-beside-checker-test.md`): list
   alone = looked, saw, approved; list + strict = REJECT with the defect named; strict on F1 = still missed
   the deferral workaround. The checker rules on what it is made to account for and does not go hunting.
-- Not yet shown: a full F2 run where the lead fixes the skeleton after the REJECT, and what that round
-  costs (checker replays cost 227k and 264k against 101k to 165k before). Needs Siva's yes (about 1.3M+).
+- **Installed 2026-11-29 (`e05f5b5`) and run in full on F1 and F2: no better, and dearer.** Record:
+  `lab/evals/results/2026-11-eaos5-runs.md`. F2 1,253,617, **7/8** (scenario 4 failed, two graders agree;
+  not read which), skeleton on the checker's list, read, passed as "generic". F1 2,304,605, 5/5, two
+  deferrals left in; the checker wrote "deferred via setTimeout", was refused the word, reworded and
+  approved; it cost 824k (120k to 165k before).
+- Lesson so far: a list gets a file read, not judged. General strictness changes effort, not conclusions.
+  A refusal on wording is answered by rewording. What has worked is specific and early (a `forbid` rule
+  shown at the start).
+- Waiting on Siva: keep or revert the strict paragraph and the waiver refusal (my advice: revert both,
+  keep "beside"); rerun F2 for both arms per the floor spec's rule (about 2.4M); whether I may read which
+  scenario failed.
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.
 - Still wanted from Siva: real corrections from synergina work, for floor tasks the bare host gets wrong.
