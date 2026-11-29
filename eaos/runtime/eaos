@@ -169,18 +169,27 @@ CALLER = {"dir": None, "sub": ""}   # filled when EAOS was called from below the
 def _user_home_dir():
     return os.path.realpath(os.path.expanduser(os.environ.get("EAOS_USER_HOME") or "~/.eaos"))
 
+def _has_state(state):
+    """A .eaos/ with something in it. An empty one is a leftover, not a project's state: it
+    holds nothing to lose, and taking it for a project hides the rules file above it."""
+    try:
+        return any(n != ".DS_Store" for n in os.listdir(state))
+    except OSError:
+        return False
+
 def _holds_project(d, own=False):
     """True when `d` holds a project's state or its rules file. Above the caller (own=False) a
     .eaos that is the user-level directory (~/.eaos) is not a project's state."""
     state = os.path.join(d, ".eaos")
-    if os.path.isdir(state) and (own or os.path.realpath(state) != _user_home_dir()):
+    if _has_state(state) and (own or os.path.realpath(state) != _user_home_dir()):
         return True
     return os.path.lexists(os.path.join(d, "eaos.rules.json"))
 
 def project_root(cwd):
     """The project's directory for a caller standing in `cwd`.
 
-    1. `cwd` itself, when it holds .eaos/ or eaos.rules.json. Nothing is asked of git.
+    1. `cwd` itself, when it holds eaos.rules.json or a .eaos/ with something in it. Nothing
+       is asked of git.
     2. Otherwise the nearest directory above it that holds one, no higher than the top of the
        git repository `cwd` is in.
     3. Otherwise that top: a project that has neither yet gets them at the top of its

@@ -1912,6 +1912,26 @@ class TestCalledFromBelowTheProject(GateCase):
         self.assertEqual((rc, os.path.isfile(os.path.join(self.sub, ".eaos", "config.json"))), (0, True), out + err)
         self.assertIn(f"this project's directory is {self.sub};", err)
 
+    def test_an_empty_state_directory_below_is_not_a_project(self):
+        # an earlier call left platform/.eaos/ behind with nothing in it; the rules file at the
+        # top must still be the one read (seen in a real repository, 2026-11-28)
+        left = os.path.join(self.sub, ".eaos")
+        os.makedirs(left)
+        open(os.path.join(left, ".DS_Store"), "w").close()
+        out, err = self.start_below("src/app/page.ts")
+        self.assertIn("rule R-001 change-together: platform/src/app/billing.ts", out)
+        self.assertNotIn("drafted eaos.rules.json", out)
+        self.assertEqual(self.state()["paths"], ["platform/src/app/page.ts"])
+        self.assertEqual(os.listdir(left), [".DS_Store"])
+        self.assertFalse(os.path.lexists(os.path.join(self.sub, "eaos.rules.json")))
+        self.assertIn(f"this project's directory is {self.cwd};", err)
+
+    def test_a_state_directory_below_with_something_in_it_is_still_its_own_project(self):
+        self.write("platform/.eaos/heads.jsonl", "")
+        rc, out, err = self.eaos_in(self.sub, "init")
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertTrue(os.path.isfile(os.path.join(self.sub, ".eaos", "config.json")))
+
     def test_the_user_level_directory_above_is_not_a_projects_state(self):
         shutil.rmtree(os.path.join(self.cwd, ".eaos"))
         os.remove(os.path.join(self.cwd, "eaos.rules.json"))

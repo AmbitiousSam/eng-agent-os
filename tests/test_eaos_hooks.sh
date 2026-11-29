@@ -651,6 +651,10 @@ assert_eq "(x) posttool from platform/ binds the session at the top" "$TW" "$(ca
 run_hook pretool "$(printf '{"tool_name":"Agent","session_id":"sw","tool_input":{"subagent_type":"eaos-checker"},"cwd":"%s","tool_use_id":"tu-w2"}' "$PROJ/platform/src")"
 assert_eq "(x) pretool from two levels below exits 0" "0" "$HOOK_RC"
 assert_eq "(x) the spawn is counted on the task at the top" "1" "$(spawns_of "$PROJ" "$TW")"
+# an empty .eaos/ left where the shell stands is not the project's state
+mkdir "$PROJ/platform/.eaos"
+run_hook pretool "$(printf '{"tool_name":"Agent","session_id":"sw","tool_input":{"subagent_type":"eaos-checker"},"cwd":"%s","tool_use_id":"tu-w4"}' "$PROJ/platform")"
+assert_eq "(x) an empty .eaos where the shell stands: the spawn is still counted at the top" "2" "$(spawns_of "$PROJ" "$TW")"
 # outside a git repository nothing above is looked at
 PLAIN="$(mktemp -d)"; mkdir -p "$PLAIN/.eaos" "$PLAIN/below"
 run_hook pretool "$(printf '{"tool_name":"Agent","session_id":"sw","tool_input":{"subagent_type":"x"},"cwd":"%s","tool_use_id":"tu-w3"}' "$PLAIN/below")"

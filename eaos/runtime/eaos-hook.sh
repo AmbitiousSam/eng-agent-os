@@ -259,12 +259,13 @@ cwd="${CWD:-}"
 # runtime moves to its project's directory by the same walk (project_root), so a session
 # whose shell has moved into a subdirectory still finds its task. Outside a git repository
 # nothing above is looked at. The user-level directory (~/.eaos) is never a project's state.
-# Nothing found: the directory as given.
+# An empty .eaos is a leftover and marks nothing. Nothing found: the directory as given.
+has_state() { [ -d "$1/.eaos" ] && [ -n "$(ls -A "$1/.eaos" 2>/dev/null | grep -v '^\.DS_Store$')" ]; }
 eaos_home() {
   local d="$1" found="" user="${EAOS_USER_HOME:-$HOME/.eaos}"
-  if [ -d "$d/.eaos" ]; then printf '%s\n' "$d"; return 0; fi
+  if has_state "$d"; then printf '%s\n' "$d"; return 0; fi
   while [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
-    if [ -z "$found" ] && [ -d "$d/.eaos" ] && ! [ "$d/.eaos" -ef "$user" ]; then found="$d"; fi
+    if [ -z "$found" ] && has_state "$d" && ! [ "$d/.eaos" -ef "$user" ]; then found="$d"; fi
     if [ -e "$d/.git" ]; then printf '%s\n' "${found:-$1}"; return 0; fi
     d="$(dirname "$d")"
   done
