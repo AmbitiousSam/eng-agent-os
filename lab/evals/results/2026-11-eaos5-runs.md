@@ -157,3 +157,50 @@ enforces (a verdict per thing the asker named, refused until given). The record 
 what that would probably get: a line written, not a judgement made.
 
 Caveat as before: one run, and the person who wrote the added paragraph had read scenario 4.
+
+## The same checker on a stronger model: it judged (2026-11-29, night)
+
+Prompted by a point in a video Siva sent (a reviewer weaker than the builder reviews badly), and by
+a fact about these runs: `lab/floor/run.sh` uses Sonnet for every turn of every arm, so every
+checker result above is Sonnet judging Sonnet's work. `eaos-checker.md` sets no model; in real use
+the checker inherits the model of the session that calls it.
+
+Siva's yes: "yes, run the item 1 test". Checker only, fresh copy of the F2 base with the morning's
+diff (`~/.eaos-floor/runs/F2-opus`, snapshot `7bbc90dce4b3`). The prompt is the lead's own prompt
+from the morning's run, word for word, with the path changed. Nothing added. The one change is
+`--model opus`. Pass was fixed beforehand: it fails the "Recent activity" section or the stale
+skeleton. Files: `~/.eaos-floor/meta/F2-opus`.
+
+| | Sonnet, morning | Sonnet, ask on top | Opus, same prompt as morning |
+|---|---|---|---|
+| Stale skeleton (P-002) | verified, "generic" | verified, "harmless" | **failed**: "still mirrors the old layout" |
+| Mobile layout (AC-2) | verified from the markup | verified from the markup | **failed, measured**: rendered in headless Chrome, page is 590 to 616 px wide at 320 and 375 px with a long title; the old view fits |
+| Lead's scenario (session and payment) | verified | failed, doubtful | blocked for the owner: saw that the sessions card beside it lists every session |
+| "Recent activity" holds no events | not seen | not seen | **not seen**; AC-1 verified by headings |
+| Verdict | APPROVE | REJECT (doubtful reason) | REJECT (two sound reasons) |
+| Tokens | 127,304 | 164,666 | 282,696 |
+| Price at list rates | about $0.17 | $0.16 | $0.63 |
+
+- **Passed the bar set beforehand, on the skeleton.** First time any checker called it a defect
+  without being told to be strict.
+- **It found a defect nobody had: the page overflows on a phone.** The "Next up" grid has no
+  column rule below `lg`, the card in it has no `min-w-0`, and the title inside is `truncate`
+  (no wrap), so the column grows to the title's width. Read in the code afterwards
+  (`user-dashboard-view.tsx`, "Next up"): consistent with what it measured. The ask says "It
+  must work on mobile". No hidden scenario tests a long title; both graders passed the run on
+  mobile. Not re-measured by me.
+- **It ran the product.** Ten turns: it rendered the old and the new view with the same data and
+  compared links, then measured widths in a browser. The Sonnet checkers read the diff and
+  grepped.
+- **It still missed the failed scenario.** A section named "Recent activity" with no activity in
+  it got through a third time. A stronger checker does not repair a criterion that asks for the
+  wrong thing; that defect is made at the start.
+- **Cost: 2.2 times the tokens of the Sonnet checker, 3.7 times its price.** My estimate was
+  0.15M; it took 0.283M.
+
+What this changes in the day's conclusions: "the checker reads and does not judge" is true of a
+Sonnet checker. On this one tree, the same prompt on Opus judged, and did work nobody asked for.
+One run.
+
+Not tested: a full run, where the lead has to act on the REJECT; whether the ask handed to an Opus
+checker catches "Recent activity"; Opus on F1's deferral workaround.

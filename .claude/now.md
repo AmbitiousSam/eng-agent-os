@@ -91,6 +91,15 @@ worse work has failed. Value lines come before the token line in every design an
   "harmless", and rejected on a doubtful point (a session over a day away missing from next actions,
   though the same section lists all sessions). Nothing was built or installed for it.
 - Four checker ideas now, same shape each time: it reads what it is pointed at and rules as before.
+- **But all of that was Sonnet judging Sonnet** (`FLOOR_MODEL` defaults to sonnet; the checker agent sets
+  no model and inherits the caller's). **Tried 2026-11-29 night: the morning's exact prompt on Opus**
+  (`~/.eaos-floor/meta/F2-opus`, 282,696 tokens, $0.63 against $0.17). REJECT with two sound reasons:
+  the stale skeleton, and a mobile overflow it measured in headless Chrome (590 to 616 px at 320 px with
+  a long title) that no one had seen. It still verified AC-1 by the headings; "Recent activity" with no
+  events got through a third time. One run. Nothing changed in EAOS yet.
+- Open for Siva: which model real work runs on (the checker inherits it); pin the checker's model or not.
+- Next by plan: a short design for an early step (the ask kept verbatim, what the user will see per
+  thing named, before building), for Siva's review. That is where "Recent activity" went wrong.
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.
