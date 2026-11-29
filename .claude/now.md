@@ -85,8 +85,12 @@ worse work has failed. Value lines come before the token line in every design an
 - **F2 scenario 4, read with Siva's yes:** the section headed "Recent activity" showed only counts and no
   events. The lead's criterion was about arrangement, the checker verified three headings. The checker
   never sees the human's own words: `task new` keeps only the lead's title and criteria.
-- Idea not tried: keep the ask verbatim and hand it to the checker, who says what the asker would expect
-  before reading the maker's criteria. Checker-only replay on the F2 eaos5 tree, about 0.13M.
+- **Tried 2026-11-29 evening, missed.** The ask put verbatim on top of the checker's prompt, with "write
+  what the asker would expect first". One checker-only replay (`~/.eaos-floor/meta/F2-ask`, 164,666
+  tokens): it wrote no list, verified AC-1 by the three headings again, passed the skeleton as
+  "harmless", and rejected on a doubtful point (a session over a day away missing from next actions,
+  though the same section lists all sessions). Nothing was built or installed for it.
+- Four checker ideas now, same shape each time: it reads what it is pointed at and rules as before.
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.

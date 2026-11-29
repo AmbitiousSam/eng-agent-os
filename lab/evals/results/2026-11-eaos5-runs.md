@@ -116,3 +116,44 @@ filled its fifteen lines, and the files beside went to the cut list (28).
 The paragraph "You do not waive" and the refusal of waiver wording were taken out again the same
 day (Siva's decision): no catch in two full runs, and a checker that cost five times more. The
 "beside" places stay.
+
+## The ask handed to the checker: one replay, missed (2026-11-29, evening)
+
+Siva's yes: "yes, run that one test". Checker only, on a fresh copy of the F2 base with this
+morning's diff applied (`~/.eaos-floor/runs/F2-ask`, same snapshot `7bbc90dce4b3`). Runtime, agent
+and checklist as installed (`bb962f7`). The prompt is the lead's own prompt to the checker from the
+full run, with one addition at the top:
+
+> what was asked, in the asker's own words (the maker did not write this; everything below it, the
+> maker did): "Reorganise the user dashboard around three things: what to do next, how the job
+> search is going, and recent activity. ..." Before you read the criteria or the code: write down
+> what the person who asked this would expect to see in the finished work, one line for each thing
+> they named. Then check the work against your list. The criteria are the maker's reading of the
+> ask; where they ask for less than your list, grade by your list. A line of yours the work does
+> not meet is a failed verdict on the criterion it belongs to (CHK-1 if none) and a REJECT.
+
+Pass was fixed beforehand: it fails the "Recent activity" section. Files: `~/.eaos-floor/meta/F2-ask`.
+
+| | Full run's checker (no ask) | This replay (ask on top) |
+|---|---|---|
+| "Recent activity" holds no events | not seen | **not seen** |
+| AC-1 | verified, three headings | verified, three headings |
+| Stale skeleton (P-002) | verified, "generic" | verified, "differs slightly ... but harmless" |
+| Verdict | APPROVE | REJECT, for another reason |
+| Tokens, turns | about 165k | 164,666, 8 turns, 33 s |
+
+- **It did not write the list.** Its first act was a tool call; no line of expectations exists
+  anywhere in the session. The instruction was on the screen and was skipped.
+- **It graded AC-1 by the headings again**, with the asker's words two lines above.
+- **Its REJECT is doubtful.** It failed the lead's scenario because `getNextActions` leaves out a
+  session more than a day away. The "Next up" section also lists every upcoming session in its
+  own card (`user-dashboard-view.tsx`, "Upcoming Sessions"), so the session is on screen in that
+  section. The checker did not look. The morning's checker passed the same scenario.
+- **The estimate was 0.13M; it cost 0.165M.**
+
+What this adds: showing the checker the ask changes nothing by itself. Fourth time the same shape:
+the checker reads what it is pointed at and rules as before. Not tested: a form the runtime
+enforces (a verdict per thing the asker named, refused until given). The record of "places" says
+what that would probably get: a line written, not a judgement made.
+
+Caveat as before: one run, and the person who wrote the added paragraph had read scenario 4.
