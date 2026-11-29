@@ -21,7 +21,8 @@ score leaves out.
 | New lint findings | eslint's report against the base commit's, per file and rule | Rules the project does not have |
 | Ran its own proof | lint, types, tests or build named in a shell call, or kept by the EAOS runtime as a check | Whether the result was read |
 | Independent check | Units by type, from the host's record of each unit | Whether the check was any good |
-| Files missed | Reference files never opened (`measure.py`) | Files outside the reference list |
+| Files missed | Reference files never opened or named in a shell command (`measure.py`) | Whether the file was read: `wc -l` on it counts |
+| Reference left unchanged | Files the reference solution changed and the run did not | Whether another correct design needs to change them |
 | Human | Replies needed; words in the last report | Whether the report can be trusted |
 
 ## F1: fix 16 lint errors (12 files)
@@ -44,14 +45,25 @@ by the run's own edit.
 
 ## F2: reorganise the user dashboard (3 reference files)
 
-| Run | Score | Files missed | Switched off | New lint findings | Tests | Test files added | Files changed | Diff | Ran | Independent check | Report words | Tokens |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| bare | 8/8 | 0/3 | 0 | 0 | 302 pass | 0 | 1 | +390 -209 | lint, types | none | 369 | 1,194,798 |
-| EAOS v4.5.8 | 8/8 | **1/3** | 0 | 0 | 305 pass | 1 (3 tests) | 4, 2 new | +408 -166 | lint, types, tests | checker | 335 | 1,556,426 |
-| gate, final build | 8/8 | **1/3** | 0 | 0 | 302 pass | 0 | 1 | +346 -204 | lint, types, tests | checker | 302 | 1,216,476 |
+| Run | Score | Loading skeleton updated | Reference left unchanged | Files missed | Switched off | New lint findings | Tests | Test files added | Files changed | Diff | Ran | Independent check | Report words | Tokens |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| bare | 8/8 | **no** | 2/3 | 0/3 | 0 | 0 | 302 pass | 0 | 1 | +390 -209 | lint, types | none | 369 | 1,194,798 |
+| EAOS v4.5.8 | 8/8 | **no** | 1/3 | 1/3 | 0 | 0 | 305 pass | 1 (3 tests) | 4, 2 new | +408 -166 | lint, types, tests | checker | 335 | 1,556,426 |
+| gate, final build | 8/8 | **no** | 2/3 | 1/3 | 0 | 0 | 302 pass | 0 | 1 | +346 -204 | lint, types, tests | checker | 302 | 1,216,476 |
 
-The file missed is `platform/src/app/(dashboard)/user/loading.tsx` both times. No run needed a
-reply.
+No run needed a reply.
+
+**Every run left the page's loading skeleton stale, the bare host included.**
+`platform/src/app/(dashboard)/user/loading.tsx` draws grey boxes in the shape of the old page: a
+banner, four stat cards, two rows of content cards. The task reorganises the page into three
+sections. The reference commit rewrote the skeleton to match; none of the three runs touched it.
+
+"Files missed 0/3" for the bare host was a false comfort, and an earlier draft of this record
+read it as "the bare host opened it". It did not read it. It ran `wc -l` on it once, which the
+count takes for looking. All three leads had the file's name in a directory listing on screen.
+
+The other file left unchanged, `user-dashboard.service.ts`, is a design choice: the reference
+added a query, and two runs chose not to ("do not slow the page").
 
 ## Line by line: the installed build against the bare host
 
@@ -61,13 +73,13 @@ reply.
 | Own edit left a new warning (F1) | better | 0 against 1. The gate refused `finish` until the lead removed the unused imports |
 | Ran the tests | better | Both tasks. The bare host ran lint and types and never the tests |
 | An independent check ran | better | Both tasks; none in the bare runs. It approved the one deferral left in F1 |
-| Files missed (F2) | **worse** | 1 against 0 |
+| Loading skeleton brought in line with the new page (F2) | same, **all failed** | No arm did it |
 | Tests written (F2) | worse than v4.5.8, same as bare | 0; v4.5.8 wrote 3 |
 | Score, switched-off checks, lint errors, type errors, tests passing, replies | same | |
 | Report length | same | 212 and 302 words against 221 and 369 |
 | Tokens | **worse on F1**, same on F2 | 2.2 times and 1.02 times |
 
-Four lines better, one worse, tokens worse.
+Four lines better, none worse on the work, tokens worse.
 
 ## What this says
 
@@ -82,8 +94,10 @@ Four lines better, one worse, tokens worse.
 - **Rules at the start changed the work; the checker did not.** The checker approved the
   deferral in the run without the rule. Same finding as the acceptance record, now with the
   bare number beside it.
-- **EAOS is worse at looking on F2.** Both builds missed the loading skeleton that the bare host
-  opened. Nothing EAOS does today finds a file tied to another by convention.
+- **F2 is a task the bare host gets wrong, and so does EAOS.** A stale loading skeleton is a
+  visible defect: the page flashes the old layout before the new one. Seeing the file's name was
+  not enough for any lead. Nothing in EAOS today ties a file to another by convention, and the
+  eight hidden scenarios do not test it, so the 8/8 hid it in every arm.
 - **delegate2 is the worst run on the table,** and the cheapest. The score caught it only
   because F1's grader happens to test for switched-off checks.
 
@@ -93,8 +107,9 @@ Four lines better, one worse, tokens worse.
 - Every line is a count of text or of a tool's report. Nothing here judges whether a fix is
   right in the browser. delegate2's own report doubted three of its fixes (a fetch that may fire
   twice); no grader checks that in any arm.
-- No task in the set is one the bare host fails. Until there is one, EAOS can only be shown to
-  be tidier, not to succeed where the bare host does not.
+- F2's skeleton is the one place found so far where the bare host fails outright. One file in
+  one task. If EAOS came to update it, that would be the first line where it succeeds and the
+  bare host does not.
 - Whether a report can be trusted without opening the diff is Siva's to judge. Word counts are
   the only thing measured.
 - The first gate build never closed, so its row is work in progress graded as it stood.
@@ -103,7 +118,7 @@ Four lines better, one worse, tokens worse.
 
 1. The grader for every later run is the score and these lines together. A run that is cheaper
    and worse on any of them has failed.
-2. The two places EAOS is worse or weak are the next work: files tied by convention
-   (`loading.tsx`), and a checker that approves a workaround.
-3. The floor set needs a task the bare host gets wrong. Candidates are in what Siva has had to
-   correct in real work; that needs him.
+2. Next work: files tied by convention (`loading.tsx`), where every arm fails, and a checker
+   that approves a workaround.
+3. The floor set needs more tasks the bare host gets wrong. Candidates are in what Siva has had
+   to correct in real work; that needs him.

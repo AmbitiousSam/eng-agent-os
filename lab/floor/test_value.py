@@ -110,6 +110,12 @@ class TestVerified(unittest.TestCase):
         self.assertEqual(got, {"lint": False, "types": False, "tests": False, "build": False})
 
 
+class TestLooking(unittest.TestCase):
+    def test_a_reference_file_the_run_did_not_change(self):
+        self.assertEqual(V.left_unchanged(["a/page.tsx", "a/loading.tsx"], ["a/page.tsx", "b/new.ts"]), ["a/loading.tsx"])
+        self.assertEqual(V.left_unchanged([], ["x"]), [])
+
+
 class TestRecorded(unittest.TestCase):
     def test_checks_the_runtime_kept_are_counted_by_category(self):
         states = [{"checks": [{"category": "lint"}, {"category": "test"}, {"category": "lint"}]},

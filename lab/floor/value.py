@@ -8,7 +8,7 @@ from a careless one. This reads what the run left behind and counts what the sco
 
   work     switched-off checks and deferral workarounds added, lint findings that are new or
            gone compared with the base commit, type errors, tests, the size of the change
-  looking  reference files the run never opened (from measure.json)
+  looking  reference files the run never opened (from measure.json), and those it left unchanged
   proof    which of lint, types, tests and build the run ran itself; checks the EAOS runtime
            ran and kept; units by type
   human    touches, and the length of the last report
@@ -132,6 +132,11 @@ def lint_delta(base, run, task_rule=None):
     return out
 
 
+def left_unchanged(reference, changed):
+    """Files the reference solution changed and this run did not."""
+    return [r for r in reference if r not in set(changed)]
+
+
 def verified(commands):
     return {k: any(p.search(c) for c in commands) for k, p in RAN.items()}
 
@@ -212,7 +217,11 @@ def main(task, arm):
             "lines_added": diff["added"], "lines_removed": diff["removed"],
             "changed_outside_reference": [f for f in diff["files"] if f not in reference and f not in diff["new_files"]],
         },
-        "looking": {"reference_files": measure.get("reference_files"), "files_missed": measure.get("files_missed")},
+        # "missed" is never opened or named in a shell command, so `wc -l` on a file counts as
+        # looking at it. "left unchanged" is the harder line: the reference changed the file and
+        # this run did not. It is a pointer, not a verdict: another correct design may not need to.
+        "looking": {"reference_files": measure.get("reference_files"), "files_missed": measure.get("files_missed"),
+                    "reference_left_unchanged": left_unchanged(reference, diff["files"])},
         "proof": {"ran_itself": verified(commands) if leads else None,
                   "recorded_by_eaos": recorded(_load(p) for p in sorted(
                       glob.glob(os.path.join(run_dir, ".eaos", "*", "state.json"))

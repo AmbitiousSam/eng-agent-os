@@ -62,8 +62,9 @@ worse work has failed. Value lines come before the token line in every design an
 - `lab/floor/value.sh <task> <arm>` counts what the score hides. All ten runs on disk re-graded, no tokens
   spent. Record: `lab/evals/results/2026-11-value-regrade.md`.
 - Installed build against bare: better on deferrals left in (1 vs 3, 0 with a `forbid` rule), new
-  warning left by own edit (0 vs 1), tests run (yes vs never), independent check. Worse on F2 files missed
-  (1 vs 0) and on F1 tokens (2.2 times). One run a cell.
+  warning left by own edit (0 vs 1), tests run (yes vs never), independent check. Worse on F1 tokens (2.2 times). One run a cell.
+- **F2: no arm updated the loading skeleton (`user/loading.tsx`), bare included.** Bare only ran `wc -l`
+  on it; "files missed 0/3" was a false comfort. This is the first task found where bare fails outright.
 - Next, in this order: (1) files tied by convention (`loading.tsx`), (2) a checker that approves a
   workaround, (3) a floor task the bare host gets wrong (needs Siva's real corrections). Cost last.
 
