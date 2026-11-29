@@ -93,7 +93,7 @@ worse work has failed. Value lines come before the token line in every design an
 - Four checker ideas now, same shape each time: it reads what it is pointed at and rules as before.
 - **But all of that was Sonnet judging Sonnet** (`FLOOR_MODEL` defaults to sonnet; the checker agent sets
   no model and inherits the caller's). **Tried 2026-11-29 night: the morning's exact prompt on Opus**
-  (`~/.eaos-floor/meta/F2-opus`, 282,696 tokens, $0.63 against $0.17). REJECT with two sound reasons:
+  (`~/.eaos-floor/meta/F2-opus`, 282,696 tokens against 127,304; $0.63 against $0.16 for a Sonnet replay). REJECT with two sound reasons:
   the stale skeleton, and a mobile overflow it measured in headless Chrome (590 to 616 px at 320 px with
   a long title) that no one had seen. It still verified AC-1 by the headings; "Recent activity" with no
   events got through a third time. One run. Nothing changed in EAOS yet.

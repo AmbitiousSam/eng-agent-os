@@ -179,7 +179,7 @@ skeleton. Files: `~/.eaos-floor/meta/F2-opus`.
 | "Recent activity" holds no events | not seen | not seen | **not seen**; AC-1 verified by headings |
 | Verdict | APPROVE | REJECT (doubtful reason) | REJECT (two sound reasons) |
 | Tokens | 127,304 | 164,666 | 282,696 |
-| Price at list rates | about $0.17 | $0.16 | $0.63 |
+| Price the host reported | not recorded | $0.16 | $0.63 |
 
 - **Passed the bar set beforehand, on the skeleton.** First time any checker called it a defect
   without being told to be strict.
@@ -195,7 +195,8 @@ skeleton. Files: `~/.eaos-floor/meta/F2-opus`.
 - **It still missed the failed scenario.** A section named "Recent activity" with no activity in
   it got through a third time. A stronger checker does not repair a criterion that asks for the
   wrong thing; that defect is made at the start.
-- **Cost: 2.2 times the tokens of the Sonnet checker, 3.7 times its price.** My estimate was
+- **Cost: 2.2 times the tokens of the morning's Sonnet checker; 3.9 times the price of the Sonnet
+  replay** (the morning's price was not recorded). My estimate was
   0.15M; it took 0.283M.
 
 What this changes in the day's conclusions: "the checker reads and does not judge" is true of a
