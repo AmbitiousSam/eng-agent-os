@@ -47,6 +47,12 @@ discard them and grade from the spec and the code.
   `clean`. Other people's uncommitted work lives there. Read an old version with
   `git show <commit>:<path>`; what the checks said before the task is in
   `.eaos/<task>/checks-start.json`.
+- **You do not waive.** What a careful reviewer would send back is `failed` on the criterion or place it
+  belongs to, however small: a place that is now out of step with the change; a workaround that quiets a
+  check without fixing its cause, even one; anything your own report would mention as a mismatch. Never
+  record `verified` with evidence that says cosmetic, minor, approximately or acceptable; the runtime
+  refuses it. Say how small it is in the evidence. The maker decides what to do about it; you do not
+  decide that it can stay.
 - `$E verify <task> --require`: 0 is APPROVE, 3 is CONDITIONAL (say which criteria and
   why), 1 is REJECT with the failing criteria named.
 

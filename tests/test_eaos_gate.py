@@ -601,7 +601,10 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
         self.assertIn("reach unknown: users of 1 changed file(s) unknown", out)
-        self.assertEqual([p.split()[1] for p in self.places(out)], ["tools/build.go"], out)
+        places = self.places(out)
+        self.assertEqual([p.split()[1] for p in places if "could not be searched for" in p], ["tools/build.go"], out)
+        self.assertEqual(places[0].split()[1], "tools/build.go", out)       # and it leads the list
+        self.assertTrue(all("(beside lonely.ts, not changed)" in p for p in places[1:]), out)
 
     def test_places_cut_by_the_cap_are_counted(self):
         self.start()
@@ -630,7 +633,9 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.assertEqual(shown[:len(code)], code, out)                      # no document above code
         self.assertEqual(shown[len(code):], [f"docs/plan{i:02d}.md" for i in range(15 - len(code))], out)
         checker = self.state()["gate"]["checker"]                           # and none is dropped
-        self.assertEqual(len(checker["places"]) + checker["places_cut"], len(code) + 16)
+        beside = ["src/lonely.ts", "src/other.ts"]                          # beside plan.ts; lightest, so cut
+        self.assertEqual(len(checker["places"]) + checker["places_cut"], len(code) + 16 + len(beside))
+        self.assertEqual([c["path"] for c in checker["cut"]][-2:], beside)
 
     def test_when_the_cap_cuts_the_list_the_places_that_matter_most_stay_on_it(self):
         self.write("src/payments/charge.ts", "import { plan } from '../plan'\n")
@@ -656,17 +661,19 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.assertIn("R-001", self.places(out)[1])
         more = [ln for ln in out.splitlines() if "more place(s)" in ln]
         self.assertEqual(len(more), 1, out)
-        self.assertIn("(+9 more place(s) cut by the cap of 15, listed in .eaos/T-001/places-cut.txt", more[0])
+        self.assertIn("(+10 more place(s) cut by the cap of 15, listed in .eaos/T-001/places-cut.txt", more[0])
         lines = out.splitlines()
         self.assertEqual(lines.index(more[0]), len(lines) - 2, out)         # the same line as before: none added
         checker = self.state()["gate"]["checker"]
-        cut = [f"src/blob{i:02d}.bin" for i in range(11, 20)]
-        self.assertEqual((checker["places_cut"], [c["path"] for c in checker["cut"]]), (9, cut))
+        # last of all, the one file beside plan.ts that nothing else put on the list
+        cut = [f"src/blob{i:02d}.bin" for i in range(11, 20)] + ["src/lonely.ts"]
+        self.assertEqual((checker["places_cut"], [c["path"] for c in checker["cut"]]), (10, cut))
         self.assertEqual([p["path"] for p in checker["places"]], shown)
         with open(os.path.join(self.cwd, ".eaos", "T-001", "places-cut.txt")) as f:
             listed = [ln for ln in f.read().splitlines() if ln.startswith("src/")]
         self.assertEqual([ln.split()[0] for ln in listed], cut)
-        self.assertTrue(all("binary" in ln for ln in listed), listed)
+        self.assertTrue(all("binary" in ln for ln in listed[:-1]), listed)
+        self.assertRegex(listed[-1], r"^src/lonely\.ts \(beside \S+, not changed\)$")
         for i in range(8, 20):                                  # fewer places now: nothing is cut,
             os.remove(os.path.join(self.cwd, "src", f"blob{i:02d}.bin"))
         rc, out, err = self.finish("--waive", "R-001=the export job is being retired")
@@ -932,7 +939,9 @@ class TestTheGateTurnedOnLate(GateCase):
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
         self.late(out, "the code changed in this task before its gate was turned on")
-        self.assertEqual(self.places(out), [], out)
+        # src/other.ts is not handed over, by any reason; what stands beside the change is
+        self.assertEqual(self.places(out), ["P-001 src/plan.ts (beside lonely.ts, not changed)",
+                                            "P-002 src/user.ts (beside lonely.ts, not changed)"], out)
         self.assertIn("1 path(s) already modified before this task began were not judged: src/other.ts", out)
 
     def test_the_start_call_of_a_new_task_is_never_late(self):
@@ -1816,6 +1825,101 @@ class TestPlannedPathsThatNameNothing(GateCase):
         self.assertEqual(self.corrected(out), [])
         self.assertEqual(self.state()["paths"], ["src/lonely.ts", "src", "src/*.ts", "lonely.ts", "src/new.ts",
                                                  "newfile.md", "/src/plan.ts", "./src/user.ts"])
+
+
+class TestFilesBesideAChange(GateCase):
+    """Nothing imports a route's loading skeleton, and history does not tie it to the page: on a
+    real task three leads saw its name and none brought it in line with the page they rebuilt.
+    Files in the directory of a changed file that did not change go on the checker's list."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("app/dash/view.tsx", "export const view = 1\n")
+        self.write("app/dash/page.tsx", "import { view } from './view'\n")
+        self.write("app/dash/loading.tsx", "export const skeleton = 1\n")
+        self.write("app/dash/README.md", "the dashboard\n")
+        self.write("app/dash/.hidden", "x\n")
+        self.write("app/dash/parts/row.tsx", "export const row = 1\n")
+        self.commit("a dashboard")
+
+    def big(self, path="app/dash/view.tsx"):
+        self.write(path, "".join(f"export const v{i} = {i}\n" for i in range(170)))
+
+    def ask(self, paths="app/dash/view.tsx"):
+        self.start(paths=paths)
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        return out
+
+    def test_a_file_beside_the_change_that_did_not_change_is_a_place(self):
+        out = self.ask()
+        self.assertEqual(self.places(out), ["P-001 app/dash/page.tsx (uses view.tsx)",
+                                            "P-002 app/dash/loading.tsx (beside view.tsx, not changed)"], out)
+
+    def test_the_checker_must_answer_for_it(self):
+        self.ask()
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran the tests")
+        self.eaos("verify", "T-001", "--criterion", "CHK-1", "--verdict", "verified", "--evidence", "ran lint and test")
+        self.eaos("verify", "T-001", "--criterion", "P-001", "--verdict", "verified", "--evidence", "unaffected: x")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)                      # P-002 has no answer
+        self.answer_checker()                                   # the ask was made again: answer all of it
+        self.eaos("verify", "T-001", "--criterion", "P-002", "--verdict", "failed",
+                  "--evidence", "still draws the old page")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("failed criteria: P-002", out + err)
+
+    def test_a_file_beside_that_changed_too_is_not_listed(self):
+        self.start(paths="app/dash/view.tsx,app/dash/loading.tsx")
+        self.big()
+        self.write("app/dash/loading.tsx", "export const skeleton = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual([p.split()[1] for p in self.places(out)], ["app/dash/page.tsx"], out)
+
+    def test_a_file_git_ignores_is_not_listed(self):
+        self.write(".gitignore", "*.gen.ts\n")
+        self.commit("ignore generated files")
+        self.write("app/dash/view.gen.ts", "export const g = 1\n")
+        out = self.ask()
+        self.assertNotIn("view.gen.ts", out)
+
+    def test_a_new_file_beside_that_is_not_ignored_is_part_of_the_change(self):
+        self.start(paths="app/dash/view.tsx")
+        self.big()
+        self.write("app/dash/extra.tsx", "export const e = 1\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("app/dash/extra.tsx (beside", out)
+
+    def test_a_crowded_directory_is_left_alone(self):
+        for i in range(9):
+            self.write(f"app/dash/widget{i}.tsx", f"export const w{i} = 1\n")
+        self.commit("many widgets")
+        out = self.ask()
+        self.assertEqual([p.split()[1] for p in self.places(out)], ["app/dash/page.tsx"], out)
+
+    def test_it_never_takes_the_place_of_a_file_that_uses_the_change(self):
+        for i in range(16):
+            self.write(f"pages/p{i:02d}.tsx", "import { view } from '../app/dash/view'\n")
+        self.commit("sixteen pages")
+        out = self.ask()
+        shown = self.places(out)
+        self.assertEqual(len(shown), 15, out)
+        self.assertTrue(all("(uses view.tsx)" in p for p in shown), out)
+        cut = [c["path"] for c in self.state()["gate"]["checker"]["cut"]]
+        self.assertIn("app/dash/loading.tsx", cut)
+
+    def test_it_does_not_call_the_checker_by_itself(self):
+        self.start(paths="app/dash/view.tsx")
+        self.write("app/dash/view.tsx", "export const view = 2\n")
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran the tests")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertNotIn("beside", out)
+        self.assertNotIn("loading.tsx", out)
 
 
 class TestCalledFromBelowTheProject(GateCase):

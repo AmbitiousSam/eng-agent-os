@@ -30,6 +30,7 @@ sources: [agents/verifier.md, commands/agentic-os.md (Step 10), orchestrator/loo
 - `manual_confirmation_required`: only a human can run it and it has not been run.
 - Never write `verified` for something that did not run. "HUMAN-RUN", "pending", "would pass", "skipped", "not run", "superseded" in the evidence means the verdict is `manual_confirmation_required` or `blocked`; `eaos verify` refuses `verified` with that evidence.
 - A superseded criterion is dropped and graded under its successor. It is not a pass.
+- Never write `verified` for something that falls short, however small ("cosmetic", "approximately matches", "close enough", "a minor mismatch"). It is `failed`, with how small it is in the evidence; the maker decides what to do about it. `eaos verify` refuses `verified` with that evidence.
 
 ## Metric criteria
 - A criterion that is a number invites gaming. Name the cheapest way to move it without the work (suppression, config, skipped tests, a helper that launders the forbidden thing), check whether that happened, and count escape hatches before and after. A quiet linter is not evidence of the work the rule exists for.

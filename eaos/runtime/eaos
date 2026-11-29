@@ -113,6 +113,26 @@ def reject_deferral_evidence(criterion, verdict, evidence):
             f"manual_confirmation_required (awaits a human run), blocked, or "
             f"not_reproducible; a superseded criterion is graded under its successor and "
             f"dropped, not passed", 2)
+    reject_waiver_evidence(criterion, verdict, evidence)
+
+# Evidence that says "it falls short, a little" cannot back a `verified` verdict either (real
+# run 2026-11-29: a checker read a loading skeleton that no longer matched the page it stood
+# for, wrote in its report that it "no longer matches", and recorded the place `verified` with
+# "still approximately matches ... cosmetic only". The task would have closed). How small a
+# shortfall is, is for the maker and the human to weigh; the one who checks only reports it.
+WAIVER_EVIDENCE_RE = re.compile(
+    r"\b(cosmetic\w*|close enough|good enough|negligible|"
+    r"(approximately|roughly|mostly|nearly|almost|more or less) "
+    r"(match\w*|the same|equal|correct|right|works?|holds?|aligned|in line)|"
+    r"minor (mismatch\w*|difference|issue|deviation|drift|gap|inconsistenc\w+))\b", re.I)
+
+def reject_waiver_evidence(criterion, verdict, evidence):
+    m = WAIVER_EVIDENCE_RE.search(evidence or "") if verdict == "verified" else None
+    if m:
+        die(f"verify: {criterion} — evidence reads like a waiver ('{m.group(0)}') but the verdict is "
+            f"'verified'. What falls short is not verified, however small: grade it failed and "
+            f"say how small it is, and the maker decides what to do about it. If the words do "
+            f"not describe a shortfall, say it another way", 2)
 
 STATE_SCHEMA_VERSION = 2
 IDEMPOTENCY_KEEP = 200
@@ -4452,7 +4472,8 @@ def _users_known(X, files):
     return users, blind or list(files)
 
 # How much a place on the checker's list weighs. When the cap cuts the list, the lightest go.
-W_RULES, W_CRITICAL, W_TIED, W_USES, W_UNSEEN = range(5)
+W_RULES, W_CRITICAL, W_TIED, W_USES, W_UNSEEN, W_BESIDE = range(6)
+BESIDE_MAX = 8      # a directory with more other files than this is a shelf, not one piece of work
 
 WRITING = (".md", ".markdown", ".txt", ".rst", ".adoc")
 
@@ -4471,8 +4492,8 @@ def _place_list(cand, critical_paths=()):
     edited outside the runtime, a rule taken away in the task); anything in a critical path;
     what a change-together rule or history ties to the change; files that use what changed; then
     what the gate could not look at (changed outside this directory, added lines not read, users
-    or history not known). One line per path: a second reason for it is joined to the first,
-    and it keeps the heavier weight."""
+    or history not known); last, files beside a changed file. One line per path: a second reason
+    for it is joined to the first, and it keeps the heavier weight."""
     at = {}
     for i, (weight, path, why) in enumerate(cand):
         if path in critical_paths and weight > W_CRITICAL:
@@ -4484,6 +4505,40 @@ def _place_list(cand, critical_paths=()):
             if why not in at[path][2]["why"]:
                 at[path][2]["why"] += "; " + why
     return [place for _, _, place in sorted(at.values(), key=lambda t: (t[0], t[1]))]
+
+def _beside(files, listed):
+    """Files in the directory of a changed file that did not change -> [(path, changed file)].
+
+    Nothing imports a route's loading skeleton, a fixture or a sibling template, and history
+    rarely ties one to its neighbour, so neither way of looking finds it. Seen on a real task:
+    three leads had the name on screen and none brought it in line with the page they rebuilt.
+    files: the changed paths. listed: every path git tracks or would track here, or None where
+    that is not known; the directory is then read as it stands. Left out: writing, hidden
+    files, and any directory holding more than BESIDE_MAX other files."""
+    changed, out, seen = set(files), [], set()
+    by_dir = None
+    if listed is not None:
+        by_dir = {}
+        for p in listed:
+            by_dir.setdefault(os.path.dirname(p), []).append(p)
+    for f in files:
+        d = os.path.dirname(f)
+        if by_dir is not None:
+            here = by_dir.get(d, [])
+        else:
+            try:
+                here = [os.path.join(d, n) for n in os.listdir(d or ".") if os.path.isfile(os.path.join(d, n))]
+            except OSError:
+                here = []
+        others = sorted(p for p in here if p not in changed and not os.path.basename(p).startswith(".")
+                        and not _is_writing(p))
+        if len(others) > BESIDE_MAX:
+            continue
+        for p in others:
+            if p not in seen:
+                seen.add(p)
+                out.append((p, f))
+    return out
 
 def _write_cut_places(task_id, cut):
     """The places the cap cut from the checker's list, where the checker can read them: one
@@ -4763,6 +4818,14 @@ def gate_run(args):
         reasons.insert(0, "rules file edited outside eaos")
     if edited or took or gone:
         required, level = True, level if level != "toy" else "internal"
+    if required:    # only for a checker that runs anyway: this never calls one
+        listed = X.git("ls-files", "-z", "--cached", "--others", "--exclude-standard") if is_git else None
+        # not a file already on the list for a heavier reason, and not somebody else's work in
+        # progress: that one did change, and the note above already says nobody judged it
+        named = {c[1] for c in cand} | set(unjudged)
+        cand += [(W_BESIDE, p, f"beside {os.path.basename(f)}, not changed")
+                 for p, f in _beside(files, None if listed is None else [x for x in listed.split("\0") if x])
+                 if p not in named]
     every = _place_list(cand, {outside_shown.get(h["path"], h["path"]) for h in critical}) if required else []
     places, cut = every[:GATE_PLACES_MAX], every[GATE_PLACES_MAX:]
 
