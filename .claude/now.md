@@ -49,8 +49,12 @@ Spec `lab/specs/2026-11-27-builder-first-design.md`: the lead hands the whole ta
   unit, no EAOS): 580,950 tokens against bare's 652,277 (89%); the line was 520,000. Score 5/5, lead 2
   turns (104,760), unit 21 turns (476,190). A unit turn costs a third of a lead turn, but the unit took
   twice the turns the bare lead did. One run. The design is not built. Result is in the spec.
-- Not tried: telling the unit to work in few large calls; a cheaper model for the unit. Each needs a run
-  and Siva's yes.
+- **Second run, 2026-11-29, also failed the stop rule, on the score.** `F1 delegate2` (unit told to make
+  few, large calls): 284,915 tokens (44% of bare), lead 2 turns, unit 10 turns, but 4/5: the unit switched
+  the rule off in 4 of the 16 places (`eslint-disable`) instead of fixing them. The lead's report said so.
+  The design stays unbuilt. Cost half works; quality fell. Result is in the spec.
+- Not tried: the same cheap unit held by a gate (a `forbid` rule shown at the start, `finish` counting new
+  `eslint-disable` lines); a cheaper model for the unit. Each needs a design, a run and Siva's yes.
 
 ## Lookup fix (2026-11-28 and 29), committed `7b64663` and `4550b99`, installed
 - `project_root` in `eaos/runtime/eaos` and `eaos_home` in `eaos-hook.sh`. The project's directory is where
@@ -64,8 +68,7 @@ Spec `lab/specs/2026-11-27-builder-first-design.md`: the lead hands the whole ta
   and the top rules file was used. Not yet exercised by a live task in synergina.
 - Seen there, not touched: no `CURRENT`, but `CURRENT 2`, `CURRENT 3`, `writer 2..7.json` (sync conflict
   copies; the repository is under `Documents`).
-- `lab/floor/run.sh`: arms `delegate` and `delegate2` (unit told to make few, large calls).
-  **F1 delegate2 run approved by Siva, not yet run** (waiting for the Mac's lid to open).
+- `lab/floor/run.sh`: arms `delegate` and `delegate2` (unit told to make few, large calls); both run.
 
 ## Open defects and limits (from the acceptance record)
 - Files tied by convention are missed: `loading.tsx` beside a page (F2, both EAOS versions). Not found by

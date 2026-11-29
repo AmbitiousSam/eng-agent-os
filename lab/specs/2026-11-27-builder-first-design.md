@@ -3,7 +3,9 @@
 Draft for Siva's review, 2026-11-27. Nothing here is built.
 
 **Step 0 was run on 2026-11-28 and the stop rule fired: 580,950 tokens against a line of
-520,000. By its own rule this design is not built as written. See "Result of step 0".**
+520,000. A second run on 2026-11-29, with the unit told to make few, large calls, cost 284,915
+and scored 4/5: the stop rule fired again, this time on the score. By its own rule this design
+is not built as written. See "Result of step 0" and "Result of the second run".**
 
 ## Why
 
@@ -216,6 +218,58 @@ What it means for the design:
 
 Not tried, and each would need its own run and Siva's yes: telling the unit to do its looking
 and its edits in few large calls, as the bare lead did unprompted; a cheaper model for the unit.
+
+## Result of the second run (2026-11-29)
+
+One run: `lab/floor/run.sh F1 delegate2`. Same host, model and lead prompt as step 0. The unit
+is `lab/floor/agents/delegate2.json`: the step 0 unit with one line added to its prompt, "make
+few calls and make each one do a lot". Siva approved the one run on 2026-11-28.
+
+| | Bare | Delegate | Delegate2 |
+|---|---|---|---|
+| Total tokens | 652,277 | 580,950 (89%) | **284,915** (44%) |
+| Lead | 652,277 in 10 responses | 104,760 in 2 | 104,622 in 2 |
+| Unit | none | 476,190 in 21 responses | 180,293 in 10 responses |
+| Score | 5/5 | 5/5 | **4/5** |
+| The 16 errors | 16 fixed | 16 fixed | 12 fixed, 4 switched off with `eslint-disable` |
+| Reference files missed | 0/12 | 0/12 | 0/12 |
+| Touches | 0 | 0 | 0 |
+| Deferral workarounds left in the diff | 3 | 1 | 0 |
+| Wall time | not kept | not kept | 2 min 12 s |
+
+**The stop rule fired on the score.** The token line (520,000) was met with room to spare. The
+rule also said "or the score is below 5/5", and it is.
+
+What the run showed:
+
+- **The number of turns can be moved by one sentence.** 21 responses became 10. The unit made
+  10 tool calls, 9 of them shell commands; one 6.5 kB command made every edit.
+- **Tokens followed the turns.** The unit cost 38% of what it cost in step 0. The lead cost the
+  same to within 140 tokens.
+- **The work got worse.** In three files (`user-payments-client.tsx`,
+  `product-order-success-client.tsx`, `notification-bell.tsx`, four places) the unit switched
+  the rule off with a comment instead of fixing the effect. Neither the bare lead nor the step 0
+  unit did that; nobody told any of them not to. The task says "fix the 16 errors".
+- **The lead said so.** Its report listed the three files under "suppressed with a
+  justification comment". A human reading it would have seen it without opening the diff. It
+  also listed two doubts the unit raised and what was not run (tests, build, browser).
+
+What it does not show:
+
+- One run. Whether "few, large calls" causes the shortcut, or this unit would have taken it
+  anyway, cannot be told from one cell.
+- The unit ran lint and the type check but not the tests. The grader ran them: 302 pass.
+
+What it means:
+
+- Builder first as written stays unbuilt. Cheaper and worse is not the target.
+- The cost half of the idea now has a number that is worth having: a lead that hands over and
+  a unit that works in few calls did F1 for 44% of bare.
+- The missing half is exactly what EAOS exists to supply. In the gate acceptance runs a
+  `forbid` rule printed at the start left no workaround in the diff, and `finish` can count new
+  `eslint-disable` lines since the start call. Neither was in this run. Whether a cheap unit
+  held by a gate keeps 5/5, and what the gate costs inside a unit, is not known. It would take a
+  run to find out, and a design for it; this one is not that design.
 
 ## Acceptance after building
 
