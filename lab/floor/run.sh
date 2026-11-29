@@ -2,8 +2,9 @@
 # run.sh — one headless turn of one floor run. The first call starts the run; a call with a
 # third argument sends that reply into the same run (every reply is one touch; see README.md).
 # Usage: lab/floor/run.sh <F1|F2|F3> <bare|eaos|delegate> ["reply text"]
-#   An arm starting with "delegate" is the bare host plus one builder unit (agents/delegate.json)
-#   and one sentence telling the lead to hand the whole task over. No EAOS.
+#   An arm starting with "delegate" is the bare host plus one builder unit and one sentence
+#   telling the lead to hand the whole task over. No EAOS. The unit is agents/<arm>.json when
+#   that file exists, otherwise agents/delegate.json.
 #   FLOOR_MODEL (default sonnet) is the model alias for every turn of every arm.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,7 +13,10 @@ ARM="${2:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
 REPLY="${3:-}"
 case "$ARM" in bare|eaos*|delegate*) ;; *) echo "arm must be bare, or start with eaos or delegate" >&2; exit 2 ;; esac
 EXTRA=()
-case "$ARM" in delegate*) EXTRA=(--agents "$HERE/agents/delegate.json") ;; esac
+case "$ARM" in delegate*)
+  AGENTS="$HERE/agents/$ARM.json"; [ -f "$AGENTS" ] || AGENTS="$HERE/agents/delegate.json"
+  EXTRA=(--agents "$AGENTS") ;;
+esac
 HANDOVER="Hand this whole task to the builder agent in one Agent call, with the task text word for word. Run it in the foreground and wait for it; do not run it in the background. Do not read, search or edit files yourself. When it returns, report to me what was done.
 
 Task: "
