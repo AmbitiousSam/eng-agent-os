@@ -80,9 +80,14 @@ worse work has failed. Value lines come before the token line in every design an
 - Lesson so far: a list gets a file read, not judged. General strictness changes effort, not conclusions.
   A refusal on wording is answered by rewording. What has worked is specific and early (a `forbid` rule
   shown at the start).
-- Waiting on Siva: keep or revert the strict paragraph and the waiver refusal (my advice: revert both,
-  keep "beside"); rerun F2 for both arms per the floor spec's rule (about 2.4M); whether I may read which
-  scenario failed.
+- **Reverted 2026-11-29 (Siva's yes): the strict paragraph and the waiver refusal are gone; "beside"
+  stays.** Installed build is the commit after `8a42f9c` that says so.
+- **F2 scenario 4, read with Siva's yes:** the section headed "Recent activity" showed only counts and no
+  events. The lead's criterion was about arrangement, the checker verified three headings. The checker
+  never sees the human's own words: `task new` keeps only the lead's title and criteria.
+- Idea not tried: keep the ask verbatim and hand it to the checker, who says what the asker would expect
+  before reading the maker's criteria. Checker-only replay on the F2 eaos5 tree, about 0.13M.
+- Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.
 - Still wanted from Siva: real corrections from synergina work, for floor tasks the bare host gets wrong.

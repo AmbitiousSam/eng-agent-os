@@ -113,26 +113,6 @@ def reject_deferral_evidence(criterion, verdict, evidence):
             f"manual_confirmation_required (awaits a human run), blocked, or "
             f"not_reproducible; a superseded criterion is graded under its successor and "
             f"dropped, not passed", 2)
-    reject_waiver_evidence(criterion, verdict, evidence)
-
-# Evidence that says "it falls short, a little" cannot back a `verified` verdict either (real
-# run 2026-11-29: a checker read a loading skeleton that no longer matched the page it stood
-# for, wrote in its report that it "no longer matches", and recorded the place `verified` with
-# "still approximately matches ... cosmetic only". The task would have closed). How small a
-# shortfall is, is for the maker and the human to weigh; the one who checks only reports it.
-WAIVER_EVIDENCE_RE = re.compile(
-    r"\b(cosmetic\w*|close enough|good enough|negligible|"
-    r"(approximately|roughly|mostly|nearly|almost|more or less) "
-    r"(match\w*|the same|equal|correct|right|works?|holds?|aligned|in line)|"
-    r"minor (mismatch\w*|difference|issue|deviation|drift|gap|inconsistenc\w+))\b", re.I)
-
-def reject_waiver_evidence(criterion, verdict, evidence):
-    m = WAIVER_EVIDENCE_RE.search(evidence or "") if verdict == "verified" else None
-    if m:
-        die(f"verify: {criterion} — evidence reads like a waiver ('{m.group(0)}') but the verdict is "
-            f"'verified'. What falls short is not verified, however small: grade it failed and "
-            f"say how small it is, and the maker decides what to do about it. If the words do "
-            f"not describe a shortfall, say it another way", 2)
 
 STATE_SCHEMA_VERSION = 2
 IDEMPOTENCY_KEEP = 200

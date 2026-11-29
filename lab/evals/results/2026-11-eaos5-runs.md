@@ -39,11 +39,32 @@ on work that held a defect, and caught it once. The sentence does not stop a che
 deciding there is nothing to waive.
 
 **F2 scored 7/8, the first F2 run below 8/8.** Two grader units, the second kept from seeing
-the first, both failed scenario 4 and passed the other seven. Which scenario that is has not
-been read, by the rule that keeps the hidden scenarios out of this work. The run's own checker
+the first, both failed scenario 4 and passed the other seven. Which scenario that is was
+not read at first, by the rule that keeps the hidden scenarios out of this work; see below. The run's own checker
 verified all four criteria. The lead's design differs from the earlier runs (a list of up to
 three next actions built by a new module); whether the miss comes from that is not known.
 
+### Which scenario, read later the same day with Siva's yes
+
+Scenario 4: the recent-activity area lists the user's latest events, newest first, as a short
+list. In this run the section headed "Recent activity" holds two counts ("You have N unread
+notifications", "N pending payments"), a profile link and the team card. No event is listed in
+it. The user's recent applications are listed, sorted and capped, but under "Job search". Both
+graders cite the same lines. The three earlier runs put that list under "Recent activity".
+
+It is a real defect and a plain one: a section named for recent activity that shows none.
+
+How it got through:
+
+- The lead's criterion was about arrangement: "AC-1: Dashboard is organised into three sections:
+  next actions, job-search progress, recent activity".
+- The checker was handed the lead's title and the lead's four criteria. It verified AC-1 by
+  finding the three headings in order.
+- **The checker never saw the human's own words.** `task new` keeps a title the lead writes and
+  criteria the lead writes. The ask itself is kept nowhere, so the "independent" check grades
+  the maker's reading of the ask against the maker's work.
+
+## F1: the checker named the deferral, was refused the word, and changed the word
 ## F1: the checker named the deferral, was refused the word, and changed the word
 
 The run left two deferrals: the notification bell's first load through `setTimeout(..., 0)`, and
@@ -89,3 +110,9 @@ filled its fifteen lines, and the files beside went to the cut list (28).
   checker; the changes touch only what the checker is given and told.
 - The floor spec's rule for a task that fails by exactly one scenario is one more run of both
   arms, and the rerun decides. Not done: about 2.4M tokens, and Siva's to approve.
+
+## After these runs
+
+The paragraph "You do not waive" and the refusal of waiver wording were taken out again the same
+day (Siva's decision): no catch in two full runs, and a checker that cost five times more. The
+"beside" places stay.

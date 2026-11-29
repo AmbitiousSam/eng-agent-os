@@ -1855,36 +1855,6 @@ class TestVerifyDeferralLint(EaosTestCase):
         rc, out, err = run(self.cwd, "verify", tid, "--require")
         self.assertEqual(rc, 1)  # nothing was recorded
 
-    def test_verified_with_evidence_that_waives_a_shortfall_is_refused(self):
-        # 2026-11-29: a checker read a loading skeleton that no longer matched the page, said so
-        # in its report, and recorded `verified` with the first line below. The task would have closed.
-        self.init()
-        tid = self.new_task()
-        for ev in ("unaffected: skeleton is generic cards grid; still approximately matches layout (stats row + cards); cosmetic only",
-                   "mostly matches the new layout, close enough",
-                   "a minor mismatch between the skeleton and the page",
-                   "the drift is negligible"):
-            rc, out, err = run(self.cwd, "verify", tid, "--criterion", "AC-27",
-                               "--verdict", "verified", "--evidence", ev)
-            self.assertEqual(rc, 2, ev)
-            self.assertIn("reads like a waiver", err)
-            self.assertIn("failed", err)
-        rc, out, err = run(self.cwd, "verify", tid, "--require")
-        self.assertEqual(rc, 1)  # nothing was recorded
-
-    def test_the_same_words_are_accepted_where_nothing_is_waived(self):
-        self.init()
-        tid = self.new_task()
-        rc, out, err = run(self.cwd, "verify", tid, "--criterion", "AC-27", "--verdict", "failed",
-                           "--evidence", "cosmetic, but real: the skeleton still draws the old page")
-        self.assertEqual(rc, 0, err)
-        for ev in ("ran in approximately 2 seconds, under the 5 second limit",
-                   "no minor version bump: package.json unchanged; tests exit 0",
-                   "unaffected: props unchanged, tsc exit 0"):
-            rc, out, err = run(self.cwd, "verify", tid, "--criterion", "AC-28",
-                               "--verdict", "verified", "--evidence", ev)
-            self.assertEqual(rc, 0, ev + err)
-
     def test_honest_verdicts_with_same_evidence_are_accepted(self):
         self.init()
         tid = self.new_task()
