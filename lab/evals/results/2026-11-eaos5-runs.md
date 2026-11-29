@@ -140,7 +140,7 @@ Pass was fixed beforehand: it fails the "Recent activity" section. Files: `~/.ea
 | AC-1 | verified, three headings | verified, three headings |
 | Stale skeleton (P-002) | verified, "generic" | verified, "differs slightly ... but harmless" |
 | Verdict | APPROVE | REJECT, for another reason |
-| Tokens, turns | about 165k | 164,666, 8 turns, 33 s |
+| Tokens, turns | 127,304, 6 responses | 164,666, 8 turns, 33 s |
 
 - **It did not write the list.** Its first act was a tool call; no line of expectations exists
   anywhere in the session. The instruction was on the screen and was skipped.
