@@ -1,10 +1,10 @@
 # Now — EAOS
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_
 
 ## State
-- **Installed on this machine: branch `feat/gate-and-learned-rules` at `ad80895`** (over v4.5.8), doctor Healthy.
-  Branch is NOT pushed and NOT merged. HEAD is `50b2d80` or later (records only after `ad80895`).
+- **Installed on this machine: branch `feat/gate-and-learned-rules` at `4550b99`** (over v4.5.8), installed
+  2026-11-29 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
 - Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (runtime 216, gate 124, rules 108, reach 82, hooks 120,
@@ -52,13 +52,20 @@ Spec `lab/specs/2026-11-27-builder-first-design.md`: the lead hands the whole ta
 - Not tried: telling the unit to work in few large calls; a cheaper model for the unit. Each needs a run
   and Siva's yes.
 
-## Uncommitted in the working tree (2026-11-28), not installed
-- **Lookup fix**: `project_root` in `eaos/runtime/eaos` and `eaos_home` in `eaos-hook.sh`. The project's
-  directory is where EAOS is called if that holds `.eaos/` or `eaos.rules.json`, else the nearest
-  directory above that does, else the top of the git repository. Paths given from below are read from
-  where the caller stands; `check --cmd` still runs where the caller stands. Outside git nothing changes.
-- `lab/floor/run.sh` has a `delegate` arm; `lab/floor/agents/delegate.json` is its unit.
-- Installing needs `./setup.sh` and Siva's yes.
+## Lookup fix (2026-11-28 and 29), committed `7b64663` and `4550b99`, installed
+- `project_root` in `eaos/runtime/eaos` and `eaos_home` in `eaos-hook.sh`. The project's directory is where
+  EAOS is called if that holds `eaos.rules.json` or a `.eaos/` with something in it, else the nearest
+  directory above that does, else the top of the git repository. Outside git nothing changes.
+- An empty `.eaos/` marks nothing: synergina has an empty `platform/.eaos/` from September, and the first
+  version of the fix took it for a project. Found by looking at the real directory before installing.
+- Paths given from below are read from where the caller stands; `check --cmd` still runs where the caller
+  stands. A subdirectory with its own `eaos.rules.json` is its own project.
+- Replayed on a copy carrying synergina's real `.eaos`: called from `platform/`, the task landed at the top
+  and the top rules file was used. Not yet exercised by a live task in synergina.
+- Seen there, not touched: no `CURRENT`, but `CURRENT 2`, `CURRENT 3`, `writer 2..7.json` (sync conflict
+  copies; the repository is under `Documents`).
+- `lab/floor/run.sh`: arms `delegate` and `delegate2` (unit told to make few, large calls).
+  **F1 delegate2 run approved by Siva, not yet run** (waiting for the Mac's lid to open).
 
 ## Open defects and limits (from the acceptance record)
 - Files tied by convention are missed: `loading.tsx` beside a page (F2, both EAOS versions). Not found by
@@ -70,6 +77,7 @@ Spec `lab/specs/2026-11-27-builder-first-design.md`: the lead hands the whole ta
 - Accepted limits are listed in the spec.
 
 ## Rules for working here
+- A run that hangs at 0% CPU: check the lid first (closed on battery = 20 s awake per 15 min).
 - Do not eat the machine's memory: one agent or heavy process at a time, under
   `scratchpad/memguard.sh <max_mb> <max_s> <cmd>` (the scratchpad is per session; rewrite the guard if gone).
 - Headless floor runs cost 1.2M to 1.9M tokens each on Siva's Pro plan. Ask before another round.
