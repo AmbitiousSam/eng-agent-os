@@ -56,6 +56,17 @@ Spec `lab/specs/2026-11-27-builder-first-design.md`: the lead hands the whole ta
 - Not tried: the same cheap unit held by a gate (a `forbid` rule shown at the start, `finish` counting new
   `eslint-disable` lines); a cheaper model for the unit. Each needs a design, a run and Siva's yes.
 
+## Value before cost (2026-11-29)
+Siva: "going cheap, should not effect the value right. we need to be valuable." A cheaper run that does
+worse work has failed. Value lines come before the token line in every design and acceptance table.
+- `lab/floor/value.sh <task> <arm>` counts what the score hides. All ten runs on disk re-graded, no tokens
+  spent. Record: `lab/evals/results/2026-11-value-regrade.md`.
+- Installed build against bare: better on deferrals left in (1 vs 3, 0 with a `forbid` rule), new
+  warning left by own edit (0 vs 1), tests run (yes vs never), independent check. Worse on F2 files missed
+  (1 vs 0) and on F1 tokens (2.2 times). One run a cell.
+- Next, in this order: (1) files tied by convention (`loading.tsx`), (2) a checker that approves a
+  workaround, (3) a floor task the bare host gets wrong (needs Siva's real corrections). Cost last.
+
 ## Lookup fix (2026-11-28 and 29), committed `7b64663` and `4550b99`, installed
 - `project_root` in `eaos/runtime/eaos` and `eaos_home` in `eaos-hook.sh`. The project's directory is where
   EAOS is called if that holds `eaos.rules.json` or a `.eaos/` with something in it, else the nearest

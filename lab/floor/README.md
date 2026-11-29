@@ -8,8 +8,13 @@ Three real synergina tasks replayed in throwaway copies, to judge every token-sa
     run.sh <task> <arm> "reply"  send a reply into the same run (one touch)
     measure.py <task> <arm>      tokens, touches, files missed
     grade_f1.sh <arm>            executable grading for F1
+    value.sh <task> <arm>        what the run shows beside its score (value.py; tests in test_value.py)
 
-Tasks: F1 small fix, F2 feature, F3 goal. Arms: `bare`, `eaos`.
+Tasks: F1 small fix, F2 feature, F3 goal. Arms: `bare`, `eaos*`, `delegate*`.
+
+A run is judged by its score and by the lines `value.sh` counts, together: switched-off checks,
+deferral workarounds, new lint findings, what it ran as proof, files missed. A run that is
+cheaper and worse on any of them has failed (`lab/evals/results/2026-11-value-regrade.md`).
 
 ## Reply policy
 
