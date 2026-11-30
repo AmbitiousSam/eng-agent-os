@@ -255,3 +255,14 @@ comparison only where the rest of the run is already near bare's. What moved F2 
 early, specific lines (criteria per thing asked, the tied file). F1 has no such line yet.
 
 One run a cell. Deferrals left in on F1 so far: bare 3; EAOS runs 1, 1, 1, 0 (with the rule), 2 and 4.
+
+**What "deferrals left" counts, said plainly (Siva asked, 2026-11-30).** It is not unfinished or
+left-over code. All 16 lint errors are gone and the tests pass. It counts added lines where the fix
+is a workaround: the state update is wrapped in `Promise.resolve().then(...)`, `queueMicrotask` or
+a zero timeout so that it runs a moment later and the lint rule no longer sees it, in place of
+restructuring the code. In this run the workaround is in **three places, the same three data
+loads where bare used it** (`user-payments-client.tsx`, `product-order-success-client.tsx`,
+`notification-bell.tsx`). The count is 4 and not 3 because this run wrapped two branches of the
+order-success load on two lines where bare wrapped one. The other 13 fixes are proper ones. So on
+this line the run is level with bare, not worse, and not better; the earlier EAOS run had one such
+place. The column counts lines; places would have been the fairer unit.
