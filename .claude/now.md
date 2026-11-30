@@ -7,7 +7,7 @@ _Last updated: 2026-11-30_
   2026-11-30 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
-- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 157, ask reader 14, hooks 133, installer 37, validator 140).
+- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 167, reach 90, ask reader 14, hooks 133, installer 37, validator 140).
   Takes 5 to 6 minutes with the lid open.
 
 ## What was built (2026-11-24 and 25)
@@ -118,8 +118,17 @@ worse work has failed. Value lines come before the token line in every design an
     "not relevant"), mobile not looked at, 2.44M tokens and $1.67. The checker was 57% of the run and
     its second round (923k) cost twice the first.
   - The checker's model stays inherited (Siva). Which model real work runs on: not said.
-  - Next ideas, not approved: continue the same checker for a second round instead of a fresh one; a
-    `together` rule or note for `loading.tsx`; switch off unused plugins for synergina (the 45k start).
+  - **Evening, same day: second round and files tied by convention, built as general mechanisms** (Siva:
+    "this tool is for global not just me or synergina work"). `finish` tells a checker asked again what
+    failed and what changed since (two git trees, a `git diff` command), and to judge only that.
+    `eaos_reach.py` knows `loading.*` beside `page.*` and `X.stories.*` beside `X`: named at the start
+    call, said at finish when unchanged, a place with its reason for the checker.
+  - Test 1 (second round alone, Opus): 198,593 tokens against 923,113, and it failed the stale skeleton.
+  - Test 2 (full F2, Sonnet, `eaos7`): the lead updated `loading.tsx` right after the start call. But the
+    task did NOT close and cost 2.23M: a defect of the morning's build (the checker runs `finish`, and
+    `finish` asked again and wiped its verdicts; the lead had continued the old checker). FIXED the same
+    evening, gate ALL GATES PASSED, installed. A full run on the fixed build has NOT been done.
+  - Still open: switch off unused plugins for synergina (the 45k start).
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.

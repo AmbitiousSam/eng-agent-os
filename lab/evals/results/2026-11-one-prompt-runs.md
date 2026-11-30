@@ -108,3 +108,75 @@ not happen. What is dear is the Opus checker, and above all its second round.
    this price. Which of the two a real task gets is decided by the model of the session.
 
 One run a cell.
+
+## The second round, and files tied by convention (2026-11-30, evening)
+
+Siva's yes: "yes, build the second-round fix and add the skeleton rule but remember that this tool
+is for global not just me or synergina work", then "yes, install and run the two tests". Both were
+built as mechanisms of the runtime, with no synergina path in them:
+
+- **Second round.** A checker asked again after a fix is told, by `finish`: what the check before
+  failed, which files changed since (two git trees of the work tree, made with an index of their
+  own), the `git diff` command for exactly that, and to judge again only what failed and what
+  those changes touch. A fresh checker on any host can use it; nothing depends on continuing one.
+- **Tied by convention.** `eaos_reach.py` knows two conventions that hold in any repository that
+  uses the framework: a route's `loading.*` beside `page.*`, and `X.stories.*` beside `X`. The
+  start call names the tied file with the reason; `finish` says when it did not change; the
+  checker gets it as a place with that reason. Only the first has a failing case behind it.
+
+### Test 1: the second round alone, on Opus. Passed.
+
+The tree and the state of the morning's full run at its second round were rebuilt (the first
+round's verdicts in the first checker's own words, the lead's own fix; same snapshot
+`8a27f9db611e`), and the brief `finish` printed was handed to one Opus checker.
+Files: `~/.eaos-floor/meta/F2-round2`.
+
+| | Morning's second round | With the second-round brief |
+|---|---|---|
+| Tokens | 923,113 | **198,593** |
+| Responses | 22 | 9 |
+| What it judged again | everything | AC-2 (the failure), both scenarios, the places |
+| What it left standing | nothing | AC-1, AC-3, AC-4, AC-6, as told |
+| Stale skeleton | verified, "not relevant" | **failed**: rendered it, "still draws the old dashboard" |
+
+The pass line was half of the morning's cost; it came in at 21%. The skeleton is the second
+result: the same tree, the same model, and this time the place carried its reason ("drawn in the
+shape of the page, so a change to the page's layout belongs there too").
+
+### Test 2: one full F2 run on Sonnet (`eaos7`). The skeleton was updated; the task did not close.
+
+Files: `~/.eaos-floor/meta/F2-eaos7`.
+
+- **The tie did its work at the start.** The start call printed the line; the lead's next words
+  were "Loading skeleton moves with layout. Read it.", and `loading.tsx` is in the diff (14
+  lines). No lead had touched it in five earlier runs.
+- **The task stayed open, and the run cost 2,229,900 tokens ($0.89) in 20 lead responses.** A
+  defect of the morning's build, found here:
+  1. After the first REJECT the lead did not start a new checker: it continued the old one, which
+     the host runs in the background, and spent five responses asking for status.
+  2. The checker now runs `finish` itself. When anything was still unanswered, `finish` asked
+     again, dropped every place verdict and reset its count of started units. The same checker
+     could then never satisfy it. A second checker met the same wall.
+- **Changing the skeleton brought 15 false places**: the search for files that use `loading.tsx`
+  found other routes' files of the same name. The checker had to answer for each.
+- Not graded against the hidden scenarios: the run did not finish.
+
+### Fixed the same evening (`fix(gate): asking again for the same code keeps the verdicts given...`)
+
+- Asked again for the same code, rules and places, `finish` keeps what was answered and names
+  what is missing.
+- A verdict answers the question only if it was recorded after a checker was started since the
+  question; `finish` says so when none was.
+- The brief asks for a new checker, not a continued one.
+- A file the framework finds by name is not searched for users.
+
+Gate: `ALL GATES PASSED`. Installed, doctor Healthy.
+
+### Where this leaves the claim
+
+- Proven on one run each: the second round at a fifth of its cost; the skeleton updated by the
+  lead when told at the start; the skeleton failed by the checker when the place carries its reason.
+- **Not proven: a full run on the fixed build that closes.** The one full run of this build did
+  not. One more full F2 run is needed, and is Siva's to approve.
+- The morning's build, installed for about ten hours, had the closing defect. It shows only when
+  a checker closes a task with something still unanswered, or is continued instead of started.
