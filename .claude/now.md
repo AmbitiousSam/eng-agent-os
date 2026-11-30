@@ -127,7 +127,12 @@ worse work has failed. Value lines come before the token line in every design an
   - Test 2 (full F2, Sonnet, `eaos7`): the lead updated `loading.tsx` right after the start call. But the
     task did NOT close and cost 2.23M: a defect of the morning's build (the checker runs `finish`, and
     `finish` asked again and wiped its verdicts; the lead had continued the old checker). FIXED the same
-    evening, gate ALL GATES PASSED, installed. A full run on the fixed build has NOT been done.
+    evening, gate ALL GATES PASSED, installed.
+  - **Full run on the fixed build (`eaos8`, Sonnet): one prompt, 8/8, skeleton updated, closed by the
+    checker, 11 lead responses, 1,099,026 tokens, $0.60.** First run of any arm with 8/8 and the skeleton
+    updated in one prompt, and the first EAOS run below bare on tokens (bare 1.19M first try, 1.50M
+    corrected). Weaker points: no tests written; the Sonnet checker verified mobile from the code; it
+    refused nothing. One run.
   - Still open: switch off unused plugins for synergina (the 45k start).
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added

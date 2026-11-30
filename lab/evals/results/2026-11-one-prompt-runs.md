@@ -180,3 +180,41 @@ Gate: `ALL GATES PASSED`. Installed, doctor Healthy.
   not. One more full F2 run is needed, and is Siva's to approve.
 - The morning's build, installed for about ten hours, had the closing defect. It shows only when
   a checker closes a task with something still unanswered, or is continued instead of started.
+
+## The full run on the fixed build (`eaos8`, 2026-11-30, night)
+
+Siva's yes: "yes, run the full F2 run on the fixed build". `lab/floor/run.sh F2 eaos8`, lead and
+checker on Sonnet, build `a5fb390` installed. Graded by a fresh unit with the fixed prompt.
+Files: `~/.eaos-floor/meta/F2-eaos8`.
+
+| Run | Prompts | Score | "Recent activity" holds events | Loading skeleton | Tests written | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|---|
+| bare | 1 | 8/8 | yes | stale | 0 | none | 17 | 1,194,798 | $0.55 |
+| bare, corrected | 2 | not graded again | yes | updated | 0 | none | 20 | 1,502,823 | $0.92 |
+| EAOS before (`eaos5`) | 1 | 7/8 | no | stale | 5 | approved | 14 | 1,253,617 | $0.58 |
+| EAOS, Opus checker (`eaos6oc`) | 1 | 8/8 | yes | stale | 4 | rejected once, approved | 13 | 2,439,451 | $1.67 |
+| EAOS (`eaos7`, closing defect) | 1 | not finished | - | updated | 0 | never closed | 20 | 2,229,900 | $0.89 |
+| **EAOS, fixed build (`eaos8`)** | **1** | **8/8** | **yes** | **updated** | 0 | approved, closed the task | **11** | **1,099,026** | **$0.60** |
+
+Lead 904,660 tokens in 11 responses; checker 194,366 in 10.
+
+- **Passed on every line set for it:** one prompt; closed, by the checker, with no second
+  `finish` and no waiting; the skeleton updated; no polling.
+- **It is the first run of any arm that ends with 8/8 and the skeleton updated in one prompt.**
+  Bare needed a second prompt for that (1.50M, $0.92).
+- **It is the first EAOS run below bare on tokens** (92% of bare's first try, 73% of bare
+  corrected). On the host's price it is 9% above bare's first try and 35% below bare corrected.
+- Closing took three lead responses (`finish`, the checker in the foreground, the report).
+- Lint, types and tests clean; nothing switched off.
+
+Weaker than the run before it, plainly:
+
+- **No tests were written** (the Opus-checked run wrote 4, `eaos5` wrote 5).
+- **The Sonnet checker verified the mobile criterion from the code**, with no browser. The lead's
+  report says so ("not seen in a browser") and asks Siva to look at phone width. The Opus checker
+  of this morning closed the same kind of criterion as needing a person.
+- **The checker refused nothing**, so this run says nothing about the second round or about a
+  Sonnet checker catching a defect. Its record on that is unchanged: it reads and approves.
+
+One run a cell. The same build one hour earlier, before the closing fix, cost twice as much and
+did not finish; the spread between runs of this task is wide.
