@@ -1130,6 +1130,7 @@ def cmd_task_new(args):
             "gates": {},
             "criteria": {},
             "overlap_warnings": [],
+            "caught": [],
             "idempotency_keys": [],
         }
         for tid, score in warnings:
@@ -1955,14 +1956,14 @@ def cmd_report(args):
 
         opening = ask_lines(state)
         text = state.get("criteria_text") or {}
-        own = [c for c in state.get("criteria_ids", []) if c in text]
+        own = [c for c in state.get("criteria_ids", []) if c != "CHK-1" and not re.match(r"^P-\d+$", c)]
         lines.append("## Asked")
         lines += opening
         lines.append("")
         lines.append("## What you get")
         for c in own:
             v = (state.get("criteria") or {}).get(c) or {}
-            lines.append(f"- {text[c]} [{v.get('verdict', 'no verdict')}]")
+            lines.append(f"- {text.get(c) or c} [{v.get('verdict', 'no verdict')}]")
         if not own:
             lines.append("(no criteria were written at the start)")
         lines.append("")
@@ -3432,7 +3433,9 @@ def closing_lines(task_id, state):
         said = f"{len(later) + 1} prompts: the ask and {len(later)} follow-up{'s' if len(later) != 1 else ''}."
     caught = [c for c in state.get("caught") or [] if isinstance(c, dict)]
     names = {"gate": "the gate refused", "checker": "the checker failed", "verdict": "a verdict failed"}
-    if caught:
+    if not isinstance(state.get("caught"), list):   # a task opened before this was kept
+        got = "Caught before you saw it: not recorded for this task."
+    elif caught:
         got = "Caught before you saw it: " + "; ".join(
             f"{names.get(c.get('by'), 'refused')}: {c.get('what')}" for c in caught) + "."
     else:
