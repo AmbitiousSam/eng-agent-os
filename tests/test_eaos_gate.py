@@ -357,7 +357,7 @@ class TestTheAsk(GateCase):
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("Cost up to this report: 50k tokens (40k of it context read again), 1 lead responses.", out)
+        self.assertIn("Cost up to this report: 50k tokens (40k of it context read again), 1 lead response.", out)
 
 
 class TestGateDecides(GateCase):

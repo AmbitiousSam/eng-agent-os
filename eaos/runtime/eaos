@@ -3448,7 +3448,7 @@ def closing_lines(task_id, state):
             lead, units = t["lead"], t["units"]
             read = lead.get("cache_read", 0) + units.get("cache_read", 0)
             cost = (f"Cost up to this report: {_tok(t['total'])} tokens ({_tok(read)} of it context read again), "
-                    f"{lead.get('responses', 0)} lead responses"
+                    f"{lead.get('responses', 0)} lead response{'s' if lead.get('responses', 0) != 1 else ''}"
                     + (f", units {_tok(sum(units[k] for k in L.FIELDS))}" if units.get("responses") else "")
                     + ("; not exact, a chat could not be read in full" if t["unmeasured"] else "") + ".")
     except Exception:

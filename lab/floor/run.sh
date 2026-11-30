@@ -13,10 +13,11 @@ ARM="${2:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
 REPLY="${3:-}"
 case "$ARM" in bare|eaos*|delegate*) ;; *) echo "arm must be bare, or start with eaos or delegate" >&2; exit 2 ;; esac
 EXTRA=()
-case "$ARM" in delegate*)
-  AGENTS="$HERE/agents/$ARM.json"; [ -f "$AGENTS" ] || AGENTS="$HERE/agents/delegate.json"
-  EXTRA=(--agents "$AGENTS") ;;
-esac
+AGENTS="$HERE/agents/$ARM.json"
+case "$ARM" in delegate*) [ -f "$AGENTS" ] || AGENTS="$HERE/agents/delegate.json" ;; esac
+# Any arm may carry its own unit definitions (agents/<arm>.json), for example an EAOS arm whose
+# checker runs on another model than the lead.
+[ -f "$AGENTS" ] && EXTRA=(--agents "$AGENTS")
 HANDOVER="Hand this whole task to the builder agent in one Agent call, with the task text word for word. Run it in the foreground and wait for it; do not run it in the background. Do not read, search or edit files yourself. When it returns, report to me what was done.
 
 Task: "
