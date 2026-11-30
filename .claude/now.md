@@ -97,9 +97,18 @@ worse work has failed. Value lines come before the token line in every design an
   the stale skeleton, and a mobile overflow it measured in headless Chrome (590 to 616 px at 320 px with
   a long title) that no one had seen. It still verified AC-1 by the headings; "Recent activity" with no
   events got through a third time. One run. Nothing changed in EAOS yet.
-- Open for Siva: which model real work runs on (the checker inherits it); pin the checker's model or not.
-- Next by plan: a short design for an early step (the ask kept verbatim, what the user will see per
-  thing named, before building), for Siva's review. That is where "Recent activity" went wrong.
+- ANSWERED 2026-11-30: the checker's model stays inherited. Which model real work runs on: not said.
+- **Design written 2026-11-30, waiting for Siva's review: `lab/specs/2026-11-30-one-prompt-to-done-design.md`.**
+  Nothing built. Siva's frame: EAOS costs more than bare but finishes in one prompt where bare needs two
+  or three guided ones; show that, and still cut cost. Three parts: (1) the hook keeps the ask verbatim,
+  `task new` stores it, the report opens with it and "what you get" per thing named; (2) the checker
+  closes the task (one lead response less, about 90k); (3) three lines on every report: prompts used,
+  what gate and checker caught before Siva saw it, tokens.
+- Measured for it, no tokens spent: 90%+ of a run is context read again per lead response; the checker is
+  8 to 10% of a run; closing a task takes five lead responses (about 450k, 36% of a run); every response
+  on this machine starts at 45k of host context (70% of F1 bare); one guided prompt on record cost 509k.
+- Proof steps that need a yes each: bare's cost to done on F1 and F2 (about 1M); one full F2 run with an
+  Opus checker (about 1.5M); Opus checker with the ask (about 0.3M).
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.
