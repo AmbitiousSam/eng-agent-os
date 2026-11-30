@@ -133,6 +133,10 @@ worse work has failed. Value lines come before the token line in every design an
     updated in one prompt, and the first EAOS run below bare on tokens (bare 1.19M first try, 1.50M
     corrected). Weaker points: no tests written; the Sonnet checker verified mobile from the code; it
     refused nothing. One run.
+  - **F1 on the fixed build (`eaos8`, Sonnet, no learned rules): 5/5, one prompt, 1,441,267 tokens, $0.62,
+    17 lead responses. Nothing gained, and 4 deferrals left in** (bare 3, earlier EAOS 1, with the forbid
+    rule 0); the Sonnet checker approved them. Today's work has nothing aimed at deferrals; only a `forbid`
+    rule at the start has removed them.
   - Still open: switch off unused plugins for synergina (the 45k start).
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added

@@ -218,3 +218,40 @@ Weaker than the run before it, plainly:
 
 One run a cell. The same build one hour earlier, before the closing fix, cost twice as much and
 did not finish; the spread between runs of this task is wide.
+
+## F1 on the fixed build (`eaos8`, 2026-11-30, night)
+
+Siva's yes: "yes, run F1 on this build". `lab/floor/run.sh F1 eaos8`, lead and checker on Sonnet,
+build `a5fb390`, no learned rules (an empty user-level directory), so it stands beside bare and
+beside the plain EAOS run of 2026-11-25. Graded by `grade_f1.sh`; value lines by `value.sh`.
+Files: `~/.eaos-floor/meta/F1-eaos8`.
+
+| Run | Prompts | Score | Deferrals left | New warnings | Tests run | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|---|
+| bare | 1 | 5/5 | 3 | 1 | no | none | 10 | 652,277 | $0.36 |
+| bare, corrected | 2 | 5/5 | 0 | 0 | yes | none | 15 | 1,121,729 | $0.74 |
+| EAOS before (`eaos3`) | 1 | 5/5 | 1 | 0 | yes | approved | 17 | 1,425,613 | $0.62 |
+| EAOS with one `forbid` rule | 1 | 5/5 | 0 | 0 | yes | approved | not counted | 1,912,794 | $0.70 |
+| **EAOS, fixed build (`eaos8`)** | 1 | 5/5 | **4** | 0 | yes | approved | 17 | **1,441,267** | $0.62 |
+
+Lead 1,208,109 tokens in 17 responses; checker 233,158 in 8.
+
+- **Nothing gained on this task.** Tokens and price are where they were. Closing did take three
+  lead responses (it took six before, one of them a refusal), but the lead spent three more on
+  the work, and the checker cost twice as much (15 places, 28 more cut by the cap).
+- **Worse on the one line that matters here: four deferrals left in**, in the same three files
+  where bare left three. The lead's report says so itself ("loads now start in a microtask").
+  The Sonnet checker approved them, as a Sonnet checker did on 2026-11-25 and 2026-11-29.
+- Nothing in today's work aims at this. The ask is kept, the criteria are per thing asked, the
+  skeleton is tied by convention: none of that says "do not defer the update to get past a lint
+  rule". The one thing on record that removes the deferrals is a `forbid` rule shown at the
+  start, learned from one correction.
+- The lead ran the lint check itself before `finish` and removed three unused imports, so the
+  gate had nothing to refuse and the "caught" line is empty.
+- One prompt; the report has the new shape; the checker closed the task.
+
+Read with F2: the close-out saving is real and small (two lead responses), and it decides the
+comparison only where the rest of the run is already near bare's. What moved F2 was the two
+early, specific lines (criteria per thing asked, the tied file). F1 has no such line yet.
+
+One run a cell. Deferrals on F1 have been 3, 1, 0, 1, 2 and 4 across runs.
