@@ -50,7 +50,7 @@ and decides by rule whether an independent checker runs:
 - `CHECKER REQUIRED` (1): start `eaos-checker` **in the foreground** (`run_in_background: false`)
   with exactly the brief printed plus `checklists/verdict.md`, **never your transcript or claims**.
   On approval it closes the task itself: report, with no further call. `finish` again only
-  after fixing what it rejected, or if its reply does not say the task closed.
+  after fixing a rejection, or if its reply does not say closed.
 - closed: 0 verified, 3 conditional. Nothing to do after all?
   `$E episode close <task> --abandon --reason "..."`.
 
@@ -115,11 +115,11 @@ manual_confirmation_required`. Nothing that did not execute is `verified`; every
 blocking risk on the board has one too (`--criterion R-B-nnn`). Then tell the human. **Open with
 the `Asked` line `finish` printed, then one line for each thing asked: what they get. End with
 the three lines printed under it (prompts, what was caught, cost), as they are.** Between: what
-was built, checked with proof, decided, not done, what needs them. Lines not in the reply you
-got: `.eaos/<task>/artifacts/final-report.md`.
+was built, checked with proof, decided, not done, what needs them. (Also in
+`.eaos/<task>/artifacts/final-report.md`.)
 
 ## Context
 
 Watch `$E status --packet`: when it says OVER CEILING, finish the current unit, hand off,
 and tell the human to start a fresh session with the packet. Detail belongs in files with a
-`--ref`, never in the board summary or your own narration.
+`--ref`, never in the board summary.
