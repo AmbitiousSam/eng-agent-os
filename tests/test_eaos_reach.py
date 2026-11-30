@@ -966,6 +966,13 @@ class TestTiedByConvention(RepoCase):
         self.assertIn("the stories of card.tsx", got[0][2])
         self.assertEqual(self.tied("lib/card.stories.tsx"), [])
 
+    def test_a_file_the_framework_finds_by_name_is_told_from_one_that_only_has_the_name(self):
+        self.assertTrue(X.framework_entry("app/dash/loading.tsx", cwd=self.d))
+        self.assertTrue(X.framework_entry("app/dash/page.tsx", cwd=self.d))
+        self.assertTrue(X.framework_entry("src/app/(group)/layout.tsx", cwd=self.d))   # below app/, no page beside
+        self.assertFalse(X.framework_entry("lib/loading.tsx", cwd=self.d))
+        self.assertFalse(X.framework_entry("app/dash/view.tsx", cwd=self.d))
+
     def test_each_tied_file_is_listed_once_and_a_missing_directory_ties_nothing(self):
         self.assertEqual(self.tied("app/dash/view.tsx", "app/dash/page.tsx"),
                          [("app/dash/loading.tsx", "app/dash/view.tsx")])

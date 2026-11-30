@@ -101,6 +101,25 @@ CONVENTIONS = (
             "belong there too"},
 )
 MAX_DIR_FILES = 400     # a directory with more entries than this is not read for conventions
+_ENTRY = re.compile(rf"^(?:page|loading|layout|error|global-error|not-found|template|default|route)\.{_SRC}$")
+
+
+def framework_entry(path, cwd=None):
+    """True for a file the framework finds by its name and place, and nothing imports by path: a
+    Next.js route's page, loading, layout and the like, in a directory that holds a page or below
+    an `app` directory. A search for files that name it finds only its namesakes (every other
+    route has a loading file too), so the gate does not ask who uses it."""
+    base = os.path.basename(path)
+    if not _ENTRY.match(base):
+        return False
+    d = os.path.dirname(path)
+    if "app" in d.split("/"):
+        return True
+    try:
+        names = os.listdir(os.path.join(cwd or os.getcwd(), d) if d else (cwd or os.getcwd()))
+    except OSError:
+        return False
+    return any(CONVENTIONS[0]["beside"].match(n) for n in names)
 
 
 def tied_by_convention(files, cwd=None):

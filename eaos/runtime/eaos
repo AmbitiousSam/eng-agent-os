@@ -1505,6 +1505,9 @@ def cmd_spawn(args):
                 sys.exit(1)
 
             state["spawns"]["count"] += 1
+            # when each unit was started, in the task's own order of events: a verdict counts as a
+            # checker's only if it was recorded after a unit was started (see gate_run)
+            state["spawns"]["seqs"] = (state["spawns"].get("seqs") or [])[-50:] + [next_seq(state)]
             n = state["spawns"]["count"]
             state["spawns"]["log"].append({"agent": args.agent, "at": ts})
             out = f"OK: {n}/{cap} spawns (tree total {total + 1}/{cap}, root {root})"
@@ -4871,7 +4874,8 @@ def gate_run(args):
     is_git = ch["git"]
     commits = X.recent_commits() if is_git else None
     pairs = [p for p in X.coupled(files, commits) if p[1] not in files]
-    users, blind = _users_known(X, files) if is_git else ({}, [])
+    # not asked of a file the framework finds by name: its "users" would be other routes' namesakes
+    users, blind = _users_known(X, [f for f in files if not X.framework_entry(f)]) if is_git else ({}, [])
     reach = sorted({u for us in users.values() for u in us} - set(files))
     coupled_files = sorted({p[1] for p in pairs})
     cand, unknown = [], []      # cand: (weight, path, why) for the checker's list
@@ -4973,22 +4977,42 @@ def gate_run(args):
         prev = gate.get("checker") or {}
         ids = [p["id"] for p in prev.get("places", [])] + ["CHK-1"]
         hooked = args.id in all_session_maps().values()
+        # Where the host's hooks count the units a session starts, a verdict answers the question
+        # only if it was recorded after a unit was started since the question was asked: the
+        # maker's own verdicts, and those of a checker continued from before, do not.
+        started = [q for q in state["spawns"].get("seqs") or [] if isinstance(q, int) and q > prev.get("asked_seq", 0)]
+        spawned = (not hooked) or bool(started) or (
+            not state["spawns"].get("seqs") and state["spawns"]["count"] > prev.get("spawns_at_ask", 0))
+        floor = max(prev.get("asked_seq", 0), min(started) if hooked and started else 0)
         answered = (required and prev.get("required") and prev.get("snapshot") == current
                     and prev.get("rules_edits", 0) == gate.get("rules_edits", 0)
                     and all(isinstance((state.get("criteria", {}).get(i) or {}).get("seq"), int)
-                            and state["criteria"][i]["seq"] > prev.get("asked_seq", 0) for i in ids)
-                    and (not hooked or state["spawns"]["count"] > prev.get("spawns_at_ask", 0)))
+                            and state["criteria"][i]["seq"] > floor for i in ids)
+                    and spawned)
         ask = required and not answered
+        # Asked before, for this same code, these same rules and these same places, and not yet
+        # answered in full: the question stands as it was asked. Its verdicts so far, its ids and
+        # its count of checkers started are kept, so calling finish again (by the lead, or by the
+        # checker that is about to close the task) loses nothing and cannot move the goal.
+        waiting = (ask and prev.get("required") and prev.get("snapshot") == current
+                   and prev.get("rules_edits", 0) == gate.get("rules_edits", 0)
+                   and [p.get("path") for p in prev.get("places", [])] == [p["path"] for p in places])
+        missing = [i for i in ids if not (isinstance((state.get("criteria", {}).get(i) or {}).get("seq"), int)
+                                          and state["criteria"][i]["seq"] > floor)] if waiting and spawned else []
         # A check was made before this one (verdicts came in after it was asked for) and the code
         # has changed since: this is a second round, and the brief says what the first one failed.
         since = None
-        if ask and prev.get("required") and prev.get("snapshot") != current and any(
+        if waiting:
+            since = prev.get("since")
+        elif ask and prev.get("required") and prev.get("snapshot") != current and any(
                 isinstance(c.get("seq"), int) and c["seq"] > prev.get("asked_seq", 0)
                 for c in state.get("criteria", {}).values()):
             since = {"snapshot": prev.get("snapshot"), "tree": prev.get("tree"),
                      "failed": [[k, v.get("evidence") or ""] for k, v in state.get("criteria", {}).items()
                                 if v.get("verdict") == "failed"]}
-        if ask:
+        if waiting:
+            places, tree_now = prev.get("places", []), prev.get("tree")
+        elif ask:
             for i, p in enumerate(places, 1):
                 p["id"] = f"P-{i:03d}"
             ids = [p["id"] for p in places] + ["CHK-1"]
@@ -5018,8 +5042,16 @@ def gate_run(args):
         cut_file = _write_cut_places(args.id, cut)
         text = state.get("criteria_text") or {}
         own = [c for c in state.get("criteria_ids", []) if c not in ids]
-        out = [f"CHECKER REQUIRED: {args.id} (level {state['stakes']}). " + "; ".join(reasons),
-               f"Start `eaos-checker` in the foreground (run_in_background: false) with exactly what follows. "
+        out = [f"CHECKER REQUIRED: {args.id} (level {state['stakes']}). " + "; ".join(reasons)]
+        if waiting and missing:
+            out.append(_one_line("still without a verdict since this was asked: " + ", ".join(missing)
+                                 + ". The verdicts already given stand", 400))
+        elif waiting:
+            out.append("no checker has been started since this was asked: start a new `eaos-checker`. Verdicts "
+                       "recorded before one is started are not counted (the maker's, or those of a checker "
+                       "continued from before)")
+        out += [f"Start a new `eaos-checker` in the foreground (run_in_background: false), not one continued "
+                f"from before, with exactly what follows. "
                f"When it approves it closes the task itself: then write your report. Run `eaos finish {args.id}` "
                f"again only if its reply does not say the task closed.",
                f"  task: {state.get('title')}",

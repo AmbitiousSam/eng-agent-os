@@ -2026,6 +2026,64 @@ class TestTiedByConventionAndSecondRound(GateCase):
         self.assertIn("the loading skeleton of this route", place[0])
         self.assertIn("not changed", place[0])
 
+    def test_a_changed_skeleton_is_not_said_to_be_used_by_its_namesakes(self):
+        self.write("app/other/page.tsx", "import { spin } from './loading'\nexport const p = spin\n")
+        self.write("app/other/loading.tsx", "export const spin = 1\n")
+        self.commit("another route")
+        self.start(paths="app/dash/view.tsx,app/dash/loading.tsx")
+        self.write("app/dash/view.tsx", "".join(f"export const v{i} = {i}\n" for i in range(170)))
+        self.write("app/dash/loading.tsx", "export const skeleton = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("uses loading.tsx", out)
+        self.assertIn("app/dash/page.tsx (uses view.tsx)", out)
+
+    def test_asking_again_for_the_same_code_keeps_the_verdicts_given_and_says_what_is_missing(self):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        places = [p["id"] for p in self.state()["gate"]["checker"]["places"]]
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran the tests")
+        for pid in places[:-1]:
+            self.eaos("verify", "T-001", "--criterion", pid, "--verdict", "verified", "--evidence", "unaffected: x")
+        asked = self.state()["gate"]["checker"]["asked_seq"]
+        rc, out, err = self.finish()                    # the checker closing too early, or the lead asking twice
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"still without a verdict since this was asked: {places[-1]}, CHK-1. The verdicts already "
+                      f"given stand", out)
+        st = self.state()
+        self.assertEqual(st["gate"]["checker"]["asked_seq"], asked)
+        self.assertEqual(st["criteria"][places[0]]["verdict"], "verified")
+        self.eaos("verify", "T-001", "--criterion", places[-1], "--verdict", "verified", "--evidence", "unaffected: y")
+        self.eaos("verify", "T-001", "--criterion", "CHK-1", "--verdict", "verified", "--evidence", "ran lint and test")
+        rc, out, err = self.finish()                    # only the two that were missing had to be given
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_verdicts_with_no_checker_started_are_refused_in_plain_words_until_one_is(self):
+        # a session the hook has bound: the count of units started is then part of the answer
+        self.start()
+        rc, out, err = self.eaos("session", "bind", "T-001", "--session", "s-hooked")
+        self.assertEqual(rc, 0, out + err)
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        self.answer_checker()                           # verdicts, but nobody was started: the maker's own
+        for _ in range(2):                              # and asking again does not change that
+            rc, out, err = self.finish()
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("no checker has been started since this was asked: start a new `eaos-checker`", out)
+        rc, out, err = self.eaos("spawn", "T-001", "--agent", "eaos-checker")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.finish()                    # those verdicts came before it was started
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("still without a verdict since this was asked: ", out)
+        self.assertIn("CHK-1", out)
+        self.answer_checker()                           # the checker's own, after it was started
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+
     def ask_twice(self, failed=True):
         self.start()
         for i in range(4):
