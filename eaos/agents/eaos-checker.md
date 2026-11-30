@@ -47,8 +47,15 @@ discard them and grade from the spec and the code.
   `clean`. Other people's uncommitted work lives there. Read an old version with
   `git show <commit>:<path>`; what the checks said before the task is in
   `.eaos/<task>/checks-start.json`.
+- **The ask.** A line of the brief may give what was asked in the asker's own words. It is the
+  one line the maker did not write. The criteria are the maker's reading of it: where they ask for
+  less than the asker did, fail the criterion and say what the asker would have expected.
 - `$E verify <task> --require`: 0 is APPROVE, 3 is CONDITIONAL (say which criteria and
   why), 1 is REJECT with the failing criteria named.
+- **Close on APPROVE or CONDITIONAL.** When every verdict is recorded and none failed, run
+  `$E finish <task>` yourself. It closes the task and prints lines for the lead's report, from
+  "For your report" on: end your reply with those lines, as they are. On REJECT, or if `finish`
+  refuses, do not close: say why.
 
 Return to the lead: APPROVE / CONDITIONAL / REJECT, the failing or conditional criteria,
 and the board entry ids you posted. Nothing else.

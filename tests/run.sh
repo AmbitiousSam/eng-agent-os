@@ -10,6 +10,7 @@ python3 tests/test_eaos.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=
 python3 tests/test_eaos_ledger.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 python3 tests/test_eaos_rules.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 python3 tests/test_eaos_reach.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
+python3 tests/test_eaos_ask.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 python3 tests/test_eaos_gate.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 bash tests/test_eaos_hooks.sh | tail -1;  [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 bash tests/test_setup_cleanup.sh | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1

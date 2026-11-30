@@ -300,6 +300,12 @@ bind_in() {
     [ -f "$d/.eaos/$task/state.json" ] || continue
     if (cd "$d" 2>/dev/null && python3 "$EAOS_BIN" session bind "$task" \
           --session "$SESSION_ID" "$flag" >/dev/null 2>&1); then
+      # Keep the asker's own words with the task (the last prompt of this chat, read from the
+      # transcript the host hands over). Never blocks; a task whose ask is already kept keeps it.
+      if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+        (cd "$d" 2>/dev/null && python3 "$EAOS_BIN" ask record "$task" --session "$SESSION_ID" \
+           --transcript "$TRANSCRIPT_PATH" >/dev/null 2>&1) || true
+      fi
       if [ "$d" != "$cwd" ]; then
         mkdir -p "$WS_DIR" 2>/dev/null && printf '%s\n' "$d" > "$ws_file" 2>/dev/null
       else

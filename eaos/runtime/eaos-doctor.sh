@@ -14,7 +14,7 @@ echo "EAOS doctor (v4)"
 echo "========================================"
 
 echo "Installation (~/.claude):"
-for f in commands/agentic-os.md eaos/routing.yaml eaos/bin/eaos eaos/bin/eaos-hook.sh eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py \
+for f in commands/agentic-os.md eaos/routing.yaml eaos/bin/eaos eaos/bin/eaos-hook.sh eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py eaos/bin/eaos_ask.py \
          agents/eaos-builder.md agents/eaos-reader.md agents/eaos-checker.md; do
   [ -e "$CLAUDE_DIR/$f" ] && pass "~/.claude/$f" || bad "~/.claude/$f missing — run ./setup.sh"
 done

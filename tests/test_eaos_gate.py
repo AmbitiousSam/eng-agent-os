@@ -209,6 +209,157 @@ class TestStartCall(GateCase):
         self.assertFalse(os.path.exists(os.path.join(plain, "eaos.rules.json")))
 
 
+class TestTheAsk(GateCase):
+    """The asker's own words are kept beside the lead's reading of them, and the report says what
+    the task took: prompts, what was refused on the way, tokens."""
+    ASK = "Reorganise the dashboard around three things: what to do next, the job search, and recent activity."
+
+    def transcript(self, *prompts, name="chat.jsonl"):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "w") as f:
+            for i, text in enumerate(prompts):
+                f.write(json.dumps({"type": "user", "promptId": f"p{i}",
+                                    "message": {"role": "user", "content": text}}) + "\n")
+        return path
+
+    def keep(self, *prompts, tid="T-001"):
+        path = self.transcript(*prompts)
+        rc, out, err = self.eaos("ask", "record", tid, "--transcript", path, "--session", "s-1")
+        self.assertEqual(rc, 0, out + err)
+        return path
+
+    def report(self, tid="T-001"):
+        with open(os.path.join(self.cwd, ".eaos", tid, "artifacts", "final-report.md")) as f:
+            return f.read()
+
+    def test_the_ask_is_kept_once_and_a_later_call_does_not_replace_it(self):
+        self.start()
+        self.keep(self.ASK)
+        self.keep(self.ASK, "now something else entirely, said later in the same chat by the person")
+        ask = self.state()["ask"]
+        self.assertEqual((ask["text"], ask["before"], ask["session"]), (self.ASK, [], "s-1"))
+
+    def test_a_transcript_that_cannot_be_read_keeps_nothing_and_stops_nothing(self):
+        self.start()
+        rc, out, err = self.eaos("ask", "record", "T-001", "--transcript", os.path.join(self.tmp.name, "none.jsonl"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("ask", self.state())
+
+    def test_the_checker_is_handed_the_ask_and_told_it_closes_the_task(self):
+        self.start()
+        self.keep(self.ASK)
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"asked, in the asker's own words (the maker wrote every other line here): \"{self.ASK}\"", out)
+        self.assertIn("in the foreground (run_in_background: false)", out)
+        self.assertIn("When it approves it closes the task itself", out)
+        self.assertIn("when every verdict is recorded and none failed: eaos finish T-001", out)
+        self.answer_checker()
+        rc, out, err = self.finish()            # the checker's own call
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_a_short_ask_goes_to_the_checker_with_what_was_said_before_it(self):
+        self.start()
+        self.keep("can the report open with what I asked for?", "yes, do it")
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.finish()
+        self.assertIn('own words (the maker wrote every other line here): "yes, do it"', out)
+        self.assertIn('Said before that: "can the report open with what I asked for?"', out)
+
+    def test_a_brief_for_a_task_with_no_ask_kept_has_no_ask_line(self):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("asker's own words", out)
+
+    def test_the_report_opens_with_the_ask_and_ends_with_prompts_caught_and_cost(self):
+        self.start()
+        self.keep(self.ASK)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        for said in (out, self.report()):
+            self.assertIn(f'Asked: "{self.ASK}"', said)
+            self.assertIn("One prompt.", said)
+            self.assertIn("Caught before you saw it: nothing was refused on the way.", said)
+            self.assertIn("Cost", said)
+        self.assertEqual(len([ln for ln in out.splitlines() if ln.startswith("  ")]), 4, out)   # ask, and the three
+        rep = self.report()
+        self.assertLess(rep.index("## Asked"), rep.index("## What you get"))
+        self.assertLess(rep.index("## What you get"), rep.index("## Phase history"))
+        self.assertIn("- it works [verified]", rep)
+        self.assertIn("For your report, as they are", out)
+
+    def test_prompts_typed_after_the_ask_are_counted(self):
+        self.start()
+        path = self.keep(self.ASK)
+        self.transcript(self.ASK, "you missed the loading skeleton", "and run the tests")   # same file, grown
+        self.assertEqual(path, os.path.join(self.tmp.name, "chat.jsonl"))
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("3 prompts: the ask and 2 follow-ups.", out)
+
+    def test_a_task_with_no_ask_says_so_and_closes_as_before(self):
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("For your report", out)        # nothing more is printed than before
+        rep = self.report()
+        self.assertIn("Asked: not kept", rep)
+        self.assertIn("Prompts: not counted", rep)
+        self.assertIn("Cost: not measured", rep)
+
+    def test_what_the_gate_refused_is_in_the_report_once(self):
+        self.set_rules(checks=[{"name": "lint", "category": "lint", "cmd": "test ! -e BAD"}])
+        self.commit("rules")
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.write("BAD", "x\n")
+        for _ in range(2):                      # asked twice without fixing: still one catch
+            rc, out, err = self.finish("--verdict", self.OK)
+            self.assertEqual(rc, 1, out + err)
+        os.remove(os.path.join(self.cwd, "BAD"))
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Caught before you saw it: the gate refused: check lint failed", self.report())
+        self.assertEqual(len(self.state()["caught"]), 1)
+
+    def test_a_verdict_the_checker_failed_is_in_the_report(self):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "failed",
+                  "--evidence", "the page overflows at 320px")
+        self.assertEqual(self.state()["caught"][0]["by"], "checker")
+        self.write("src/new0.ts", "export const fixed = 1\n")
+        self.finish()
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("the checker failed: AC-1 (the page overflows at 320px)", self.report())
+
+    def test_the_cost_line_comes_from_the_chat_when_it_can_be_read(self):
+        self.start()
+        path = self.keep(self.ASK)
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"id": "m1", "model": "x", "usage": {
+                "input_tokens": 10, "output_tokens": 990, "cache_read_input_tokens": 40000,
+                "cache_creation_input_tokens": 9000}}}) + "\n")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Cost up to this report: 50k tokens (40k of it context read again), 1 lead responses.", out)
+
+
 class TestGateDecides(GateCase):
     def test_a_small_change_that_reaches_nothing_closes_in_one_call(self):
         self.start()
@@ -663,7 +814,7 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         self.assertEqual(len(more), 1, out)
         self.assertIn("(+10 more place(s) cut by the cap of 15, listed in .eaos/T-001/places-cut.txt", more[0])
         lines = out.splitlines()
-        self.assertEqual(lines.index(more[0]), len(lines) - 2, out)         # the same line as before: none added
+        self.assertEqual(lines.index(more[0]), len(lines) - 3, out)         # the same line as before: none added
         checker = self.state()["gate"]["checker"]
         # last of all, the one file beside plan.ts that nothing else put on the list
         cut = [f"src/blob{i:02d}.bin" for i in range(11, 20)] + ["src/lonely.ts"]

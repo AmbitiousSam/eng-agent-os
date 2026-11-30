@@ -1778,6 +1778,10 @@ def parse_bulk_verify_lines(text):
         parsed.append((criterion, canonicalize_verdict(verdict), evidence))
     return parsed, errors
 
+def _who_failed(state):
+    """A failed verdict on a task the gate sent to the checker is the checker's."""
+    return "checker" if ((state.get("gate") or {}).get("checker") or {}).get("required") else "verdict"
+
 def cmd_verify(args):
     if args.require:
         state = load_state(args.id)
@@ -1830,6 +1834,8 @@ def cmd_verify(args):
                 state.setdefault("criteria", {})[criterion] = {
                     "verdict": verdict, "evidence": evidence, "at": ts,
                     "seq": next_seq(state)}
+                if verdict == "failed":
+                    note_caught(state, _who_failed(state), f"{criterion} ({evidence})")
                 warroom_log(args.id, f"[{ts}] VERIFY criterion={criterion} "
                                       f"verdict={verdict} evidence={evidence}")
             out = f"OK: {len(parsed)} criteria recorded via --bulk"
@@ -1864,6 +1870,8 @@ def cmd_verify(args):
             "verdict": verdict, "evidence": args.evidence, "at": ts,
             "seq": next_seq(state),
         }
+        if verdict == "failed":
+            note_caught(state, _who_failed(state), f"{args.criterion} ({args.evidence})")
         out = f"OK: {args.criterion} = {verdict}"
         idempotency_record(state, args.idempotency_key, fp, out)
         save_state(args.id, state)
@@ -1944,6 +1952,20 @@ def cmd_report(args):
         out_path = os.path.join(artifacts_dir, "final-report.md")
 
         lines = [f"# Final report skeleton — {state['id']}: {state['title']}", ""]
+
+        opening = ask_lines(state)
+        text = state.get("criteria_text") or {}
+        own = [c for c in state.get("criteria_ids", []) if c in text]
+        lines.append("## Asked")
+        lines += opening
+        lines.append("")
+        lines.append("## What you get")
+        for c in own:
+            v = (state.get("criteria") or {}).get(c) or {}
+            lines.append(f"- {text[c]} [{v.get('verdict', 'no verdict')}]")
+        if not own:
+            lines.append("(no criteria were written at the start)")
+        lines.append("")
 
         lines.append("## Phase history")
         for h in state["phase_history"]:
@@ -2026,10 +2048,20 @@ def cmd_report(args):
                           f"of: {', '.join(manual)}")
             lines.append("")
 
+        closing = closing_lines(args.id, state)
+        lines.append("## Prompts, what was caught, cost")
+        lines += closing
+        lines.append("")
+
         with open(out_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
 
     print(f"OK: report skeleton written to {out_path}")
+    if state.get("ask"):    # a task whose ask was kept: the lines the report opens and ends with
+        print("For your report, as they are: open with the first, then what they get for each thing asked; "
+              "end with the last three.")
+        for ln in opening[:1] + closing:
+            print("  " + _one_line(ln, 1700))
     sys.exit(0)
 
 # ---------- episode ----------
@@ -3313,6 +3345,113 @@ def cmd_ledger(args):
         print("  UNMEASURED: at least one chat could not be read in full; the total is not exact")
     sys.exit(0)
 
+# ---- the ask, what was caught on the way, and the cost (lab/specs/2026-11-30-one-prompt-to-done-design.md)
+# The lead writes a task's title and criteria. What the person typed is read from the host's
+# transcript by eaos_ask.py, so the checker and the report can show it beside the lead's reading.
+# Nothing here blocks: a task with no transcript says "not kept" and goes on as before.
+
+def _ask():
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import eaos_ask
+    return eaos_ask
+
+def cmd_ask(args):
+    """`eaos ask record <task> --transcript <path>`: the hook's call, right after it binds a chat
+    to a task. The first ask stays; a later call only refreshes where the transcript is (a
+    resumed chat writes a new file)."""
+    task_dir(args.id)
+    try:
+        found = _ask().prompts(args.transcript) if args.transcript else None
+    except Exception:
+        found = None
+    with task_lock(args.id):
+        state = load_state(args.id)
+        ask = state.get("ask") if isinstance(state.get("ask"), dict) else None
+        if ask is None:
+            got = _ask().ask_of(found) if found else None
+            if got is None:
+                print(f"OK: no ask kept for {args.id} (no prompt could be read)")
+                sys.exit(0)
+            ask = dict(got, at=now_iso())
+        ask["transcript"] = os.path.abspath(args.transcript)
+        if SESSION_ID_RE.match(args.session or ""):
+            ask["session"] = args.session
+        state["ask"] = ask
+        save_state(args.id, state)
+    print(f"OK: ask kept for {args.id}")
+    sys.exit(0)
+
+def _quoted(text):
+    return '"' + " ".join(str(text).split()) + '"'
+
+def ask_lines(state, lead="Asked"):
+    """The asker's words for a brief or a report: one line, and the prompts before it when the
+    ask itself was short. A task whose ask was not kept says so."""
+    ask = state.get("ask") if isinstance(state.get("ask"), dict) else None
+    if not ask or not ask.get("text"):
+        return [f"{lead}: not kept (the host handed EAOS no transcript for this task)"]
+    out = [f"{lead}: {_quoted(ask['text'])}"]
+    out += [f"Said before that: {_quoted(b)}" for b in ask.get("before") or []]
+    return out
+
+def note_caught(state, by, what):
+    """Something the gate or a check refused before the human saw the work. Kept in the task's
+    state at the moment it happens, for the report's "caught" line. The same thing said twice in
+    a row is one catch."""
+    # said for a person: no snapshot id, no log path (they also differ from one try to the next)
+    what = re.sub(r"\s*\b(?:snapshot|log)=\S+|\s*\(all it printed: [^)]*\)|CHECK FAILED: ", "", str(what))
+    what = _one_line(" ".join(what.split()), 220)
+    caught = state.setdefault("caught", [])
+    if not (caught and caught[-1].get("by") == by and caught[-1].get("what") == what):
+        caught.append({"by": by, "what": what, "at": now_iso()})
+
+def _tok(n):
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    return f"{round(n / 1000)}k" if n >= 1000 else str(n)
+
+def closing_lines(task_id, state):
+    """The three lines every report ends with: prompts the person had to type, what was caught
+    before they saw the work, and what it cost. Built from state, the transcript and the
+    ledger; where one of them cannot be read the line says so instead of guessing."""
+    ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
+    later = None
+    if ask.get("transcript") and ask.get("id"):
+        try:
+            later = _ask().followups(_ask().prompts(ask["transcript"]), ask["id"])
+        except Exception:
+            later = None
+    if later is None:
+        said = "Prompts: not counted (the chat could not be read)."
+    elif not later:
+        said = "One prompt."
+    else:
+        said = f"{len(later) + 1} prompts: the ask and {len(later)} follow-up{'s' if len(later) != 1 else ''}."
+    caught = [c for c in state.get("caught") or [] if isinstance(c, dict)]
+    names = {"gate": "the gate refused", "checker": "the checker failed", "verdict": "a verdict failed"}
+    if caught:
+        got = "Caught before you saw it: " + "; ".join(
+            f"{names.get(c.get('by'), 'refused')}: {c.get('what')}" for c in caught) + "."
+    else:
+        got = "Caught before you saw it: nothing was refused on the way."
+    cost = "Cost: not measured (no model response of this chat could be read)."
+    try:
+        L = _ledger()
+        t = L.task_totals(L.read_lines(ledger_path()), task_id)
+        if t["records"]:
+            lead, units = t["lead"], t["units"]
+            read = lead.get("cache_read", 0) + units.get("cache_read", 0)
+            cost = (f"Cost up to this report: {_tok(t['total'])} tokens ({_tok(read)} of it context read again), "
+                    f"{lead.get('responses', 0)} lead responses"
+                    + (f", units {_tok(sum(units[k] for k in L.FIELDS))}" if units.get("responses") else "")
+                    + ("; not exact, a chat could not be read in full" if t["unmeasured"] else "") + ".")
+    except Exception:
+        pass
+    return [said, _one_line(got, 900), cost]
+
 # ---- continuation packet (C-2)
 
 def print_packet(task_id, state, cfg):
@@ -3494,6 +3633,8 @@ def cmd_scenario(args):
             state.setdefault("criteria", {})[sid] = {
                 "verdict": verdict, "evidence": args.evidence, "at": ts,
                 "seq": next_seq(state), "scenario": True}
+            if verdict == "failed":
+                note_caught(state, _who_failed(state), f"{sid} ({args.evidence})")
             if verdict == "failed" and not sc.get("revealed"):
                 sc["revealed"] = ts     # a failure reveals it to the maker: regression from now on
                 save_scenarios(args.id, items)
@@ -4706,6 +4847,10 @@ def gate_run(args):
     problems = failed + [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. "
                          f"Why: {v['rule'].get('why') or '-'}" for v in applied["violations"]]
     if problems:
+        with task_lock(args.id):
+            st = load_state(args.id)
+            note_caught(st, "gate", "; ".join(problems))
+            save_state(args.id, st)
         print(f"NOT READY: {args.id}. Nothing was reported or closed.")
         for line in _capped(notes + problems, budget):
             print(line)
@@ -4852,8 +4997,13 @@ def gate_run(args):
         text = state.get("criteria_text") or {}
         own = [c for c in state.get("criteria_ids", []) if c not in ids]
         out = [f"CHECKER REQUIRED: {args.id} (level {state['stakes']}). " + "; ".join(reasons),
-               f"Start `eaos-checker` with exactly what follows, then run `eaos finish {args.id}` again.",
+               f"Start `eaos-checker` in the foreground (run_in_background: false) with exactly what follows. "
+               f"When it approves it closes the task itself: then write your report. Run `eaos finish {args.id}` "
+               f"again only if its reply does not say the task closed.",
                f"  task: {state.get('title')}",
+               *[_one_line("  " + ln, 1700) for ln in ask_lines(
+                   state, "asked, in the asker's own words (the maker wrote every other line here)")
+                 if state.get("ask")],
                "  criteria: " + ("; ".join(f"{c}: {text.get(c, '(see the task)')}" for c in own) or "(none recorded)")]
         if state.get("scenarios"):
             out.append(f"  scenarios: eaos scenario list {args.id} --for checker")
@@ -4875,6 +5025,9 @@ def gate_run(args):
                            f"say in the CHK-1 evidence how you covered them)")
         out.append(f"  then record the check itself: eaos verify {args.id} --criterion CHK-1 "
                    f"--verdict verified|failed --evidence \"<what you ran and what you saw>\"")
+        out.append(f"  when every verdict is recorded and none failed: eaos finish {args.id} (it closes the task), "
+                   f"and end your reply with the lines it prints from \"For your report\" on, as they are; "
+                   f"if anything failed, do not run it")
         for line in _capped(notes + out, int((cfg.get("board_view_budget") or {}).get("checker", 2500))):
             print(line)
         sys.exit(1)
@@ -4946,6 +5099,10 @@ def cmd_finish(args):
         print("FINISH STOPPED: not ready. Nothing was reported or closed.")
         sys.exit(r.returncode or 1)
     conditional = r.returncode == 3
+    ask = load_state(args.id).get("ask") or {}
+    if ask.get("transcript") and ask.get("session") and os.path.isfile(ask["transcript"]):
+        subprocess.run(me + ["ledger", "record", args.id, "--session", ask["session"],
+                             "--transcript", ask["transcript"]], capture_output=True, text=True)
     for step in (["report", args.id], ["episode", "close", args.id]):
         r2 = subprocess.run(me + step, capture_output=True, text=True)
         sys.stdout.write(r2.stdout)
@@ -5210,6 +5367,14 @@ def build_parser():
     p_ctx.add_argument("id")
     p_ctx.add_argument("--tokens", type=int, required=True)
     p_ctx.set_defaults(func=cmd_ctx)
+
+    p_ask = sub.add_parser("ask", help="the asker's own words, read from the host's transcript (the hook's call)")
+    ask_sub = p_ask.add_subparsers(dest="ask_cmd", required=True)
+    p_ar = ask_sub.add_parser("record")
+    p_ar.add_argument("id")
+    p_ar.add_argument("--transcript", default=None)
+    p_ar.add_argument("--session", default=None)
+    p_ar.set_defaults(func=cmd_ask)
 
     p_led = sub.add_parser("ledger")
     led_sub = p_led.add_subparsers(dest="ledger_cmd", required=True)

@@ -662,6 +662,45 @@ assert_eq "(x) not a git repository: the hook stands aside" "0" "$HOOK_RC"
 assert_empty "(x) and says nothing" "$HOOK_ERR$HOOK_OUT"
 rm -rf "$PROJ" "$PLAIN"
 
+echo "=== (y) the bind keeps the asker's own words with the task ==="
+new_project 5
+TY="$(new_task "$PROJ")"
+CHAT="$(mktemp)"
+python3 - "$CHAT" <<'PY'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    f.write(json.dumps({"type": "user", "promptId": "p1", "message": {"role": "user", "content":
+            "Reorganise the dashboard around three things: next, the job search, and recent activity."}}) + "\n")
+    f.write(json.dumps({"type": "user", "promptId": "p1", "isMeta": True,
+                        "message": {"role": "user", "content": "# EAOS\n\nTask: ..."}}) + "\n")
+PY
+ask_json="$(python3 -c '
+import json, sys
+print(json.dumps({"tool_name": "Bash", "session_id": "sy", "cwd": sys.argv[1], "transcript_path": sys.argv[3],
+  "tool_use_id": "tu-y", "tool_input": {"command": "E=~/.claude/eaos/bin/eaos; $E task new \"x\" --brief"},
+  "tool_response": {"stdout": sys.argv[2] + "\n", "stderr": "", "exit_code": 0}}))
+' "$PROJ" "$TY" "$CHAT")"
+run_hook posttool "$ask_json"
+assert_eq "(y) posttool exit 0" "0" "$HOOK_RC"
+assert_empty "(y) and says nothing" "$HOOK_ERR$HOOK_OUT"
+assert_eq "(y) the ask is the prompt as typed" \
+  "Reorganise the dashboard around three things: next, the job search, and recent activity." \
+  "$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("ask") or {}).get("text",""))' "$PROJ/.eaos/$TY/state.json")"
+assert_eq "(y) with the session it came from" "sy" \
+  "$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("ask") or {}).get("session",""))' "$PROJ/.eaos/$TY/state.json")"
+# no transcript handed over: the bind still happens, and nothing is kept
+TY2="$(new_task "$PROJ" "A second, unrelated piece of work")"
+run_hook posttool "$(python3 -c '
+import json, sys
+print(json.dumps({"tool_name": "Bash", "session_id": "sy2", "cwd": sys.argv[1],
+  "tool_use_id": "tu-y2", "tool_input": {"command": "E=~/.claude/eaos/bin/eaos; $E task new \"y\" --brief"},
+  "tool_response": {"stdout": sys.argv[2] + "\n", "stderr": "", "exit_code": 0}}))
+' "$PROJ" "$TY2")"
+assert_eq "(y) no transcript: the session is still bound" "$TY2" "$(cat "$PROJ/.eaos/sessions/sy2" 2>/dev/null)"
+assert_eq "(y) no transcript: no ask is kept" "none" \
+  "$(python3 -c 'import json,sys; print("ask" if json.load(open(sys.argv[1])).get("ask") else "none")' "$PROJ/.eaos/$TY2/state.json")"
+rm -rf "$PROJ" "$CHAT"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"
