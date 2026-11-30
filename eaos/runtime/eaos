@@ -4552,6 +4552,8 @@ def gate_begin(task_id, planned, learn=None, created=False):
             shown.insert(len(shown) - 1 if shown and shown[-1].startswith("gate will run") else len(shown),
                          "  history: could not be read, so what usually changes with these paths is not known")
         lines += shown
+        for path, _f, why in X.tied_by_convention(planned)[:3]:
+            lines.append("  " + _one_line(f"tied by convention: {path} ({why})", 320))
         if hidden:
             lines.append(f"  +{hidden} more rule(s) apply, all enforced at the gate: eaos rules {task_id}")
         if len(planned) > 25:
@@ -4890,6 +4892,10 @@ def gate_run(args):
                                            f"and it did not change", 200)) for place in w["missing"]]
     cand += [(W_TIED, other, f"usually changes with {os.path.basename(f)} ({k} of {n} commits)")
              for f, other, k, n in pairs if other not in changed]
+    for path, _f, why in X.tied_by_convention(files):
+        if path not in changed and path not in unjudged:
+            cand.append((W_TIED, path, _one_line(f"{why}; not changed", 200)))
+            notes.append(_one_line(f"tied by convention and not changed: {path} ({why})", 320))
     # Code that uses the change before writing that mentions it: a plan or a note that names a
     # changed file is found the same way as a file that imports it, and must not take the list.
     cand += sorted(((W_USES, u, f"uses {os.path.basename(f)}") for f, us in users.items() for u in us
@@ -4955,6 +4961,7 @@ def gate_run(args):
                  for p, f in _beside(files, None if listed is None else [x for x in listed.split("\0") if x])
                  if p not in named]
     every = _place_list(cand, {outside_shown.get(h["path"], h["path"]) for h in critical}) if required else []
+    tree_now = X.worktree_tree() if required and is_git else None
     places, cut = every[:GATE_PLACES_MAX], every[GATE_PLACES_MAX:]
 
     with task_lock(args.id):
@@ -4972,6 +4979,15 @@ def gate_run(args):
                             and state["criteria"][i]["seq"] > prev.get("asked_seq", 0) for i in ids)
                     and (not hooked or state["spawns"]["count"] > prev.get("spawns_at_ask", 0)))
         ask = required and not answered
+        # A check was made before this one (verdicts came in after it was asked for) and the code
+        # has changed since: this is a second round, and the brief says what the first one failed.
+        since = None
+        if ask and prev.get("required") and prev.get("snapshot") != current and any(
+                isinstance(c.get("seq"), int) and c["seq"] > prev.get("asked_seq", 0)
+                for c in state.get("criteria", {}).values()):
+            since = {"snapshot": prev.get("snapshot"), "tree": prev.get("tree"),
+                     "failed": [[k, v.get("evidence") or ""] for k, v in state.get("criteria", {}).items()
+                                if v.get("verdict") == "failed"]}
         if ask:
             for i, p in enumerate(places, 1):
                 p["id"] = f"P-{i:03d}"
@@ -4984,7 +5000,10 @@ def gate_run(args):
             gate["checker"] = {"required": True, "snapshot": current, "asked_seq": next_seq(state),
                                "reasons": reasons, "places": places, "places_cut": len(cut), "cut": cut,
                                "rules_edits": gate.get("rules_edits", 0),
-                               "spawns_at_ask": state["spawns"]["count"]}
+                               "spawns_at_ask": state["spawns"]["count"],
+                               "tree": tree_now, "round": int(prev.get("round") or 0) + 1 if since else 1}
+            if since:
+                gate["checker"]["since"] = since
         elif not required:
             gate["checker"] = {"required": False}
         elif unsettled:     # the checker has accounted for it: it is not asked about again
@@ -5008,6 +5027,22 @@ def gate_run(args):
                    state, "asked, in the asker's own words (the maker wrote every other line here)")
                  if state.get("ask")],
                "  criteria: " + ("; ".join(f"{c}: {text.get(c, '(see the task)')}" for c in own) or "(none recorded)")]
+        if since:
+            failed_then = "; ".join(f"{k} ({_one_line(' '.join(e.split()), 160)})" for k, e in since["failed"])
+            moved = X.changed_between(since.get("tree"), tree_now)
+            out.append("  " + _one_line(f"second round: the check before this one, at snapshot "
+                                        f"{snapshot_short(since['snapshot'])}, failed: "
+                                        f"{failed_then or 'nothing on record'}", 900))
+            if moved is None:
+                out.append("  what changed since then cannot be shown: judge again what failed, and anything "
+                           "you cannot rule out")
+            else:
+                out.append("  " + _one_line("changed since then: " + (", ".join(moved[:12]) or "nothing")
+                                     + (f" (+{len(moved) - 12} more)" if len(moved) > 12 else "")
+                                     + f" (see it: git diff {since['tree']} {tree_now})", 900))
+                out.append(f"  this round: judge again what failed and whatever those changes touch. A verdict of "
+                           f"the last round on something they do not touch stands and is on record "
+                           f"(eaos verify {args.id} --require): do not check the rest again from nothing")
         if state.get("scenarios"):
             out.append(f"  scenarios: eaos scenario list {args.id} --for checker")
         out += [f"  board: eaos board view {args.id} --for checker",

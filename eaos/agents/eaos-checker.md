@@ -52,6 +52,9 @@ discard them and grade from the spec and the code.
   less than the asker did, fail the criterion and say what the asker would have expected.
 - `$E verify <task> --require`: 0 is APPROVE, 3 is CONDITIONAL (say which criteria and
   why), 1 is REJECT with the failing criteria named.
+- **Second round.** A brief that says so names what the check before failed and what changed
+  since. Judge those again, and whatever the changes touch. The other verdicts of that round are
+  on record and stand: do not derive them again.
 - **Close on APPROVE or CONDITIONAL.** When every verdict is recorded and none failed, run
   `$E finish <task>` yourself. It closes the task and prints lines for the lead's report, from
   "For your report" on: end your reply with those lines, as they are. On REJECT, or if `finish`

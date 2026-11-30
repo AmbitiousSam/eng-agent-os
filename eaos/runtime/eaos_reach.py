@@ -83,6 +83,101 @@ def git(*args, cwd=None, timeout=20):
     return out if code == 0 else None
 
 
+# ---- files tied to others by convention
+# A framework can tie a file to another by where it sits and what it is called: no import names
+# it, and history may never have moved the two together. These are the conventions known here.
+# Each one: what it is, how to tell that a directory or a file is under it, which file is tied,
+# and why, in words a maker can act on. A repository's own ties belong in its rules file
+# (`together`, `note`); this list is only what holds in any repository that uses the framework.
+_SRC = r"(?:[cm]?[jt]sx?|vue|svelte)"
+CONVENTIONS = (
+    # a route directory of the Next.js app router: page.* is the page, loading.* its skeleton
+    {"name": "loading state", "beside": re.compile(rf"^page\.{_SRC}$"), "tied": re.compile(rf"^loading\.{_SRC}$"),
+     "why": "the loading skeleton of this route: it is drawn in the shape of the page, so a change to "
+            "the page's layout belongs there too"},
+    # Storybook: X.stories.* renders X with fixed props
+    {"name": "stories", "stem": True, "tied": r"^{stem}\.stories\.(?:[cm]?[jt]sx?|mdx)$",
+     "why": "the stories of {file}: they render it with fixed props, so changed props or variants "
+            "belong there too"},
+)
+MAX_DIR_FILES = 400     # a directory with more entries than this is not read for conventions
+
+
+def tied_by_convention(files, cwd=None):
+    """Files a known convention ties to `files` (paths from the directory this runs in) and
+    that are not among them -> [(tied path, the file it is tied to, why)], each tied path once.
+    Only the directory of each file is read. A directory that cannot be read ties nothing."""
+    cwd = cwd or os.getcwd()
+    given, out, seen, dirs = set(files), [], set(), {}
+    for f in files:
+        d = os.path.dirname(f)
+        if d not in dirs:
+            try:
+                names = sorted(os.listdir(os.path.join(cwd, d) if d else cwd))
+            except OSError:
+                names = []
+            dirs[d] = names if len(names) <= MAX_DIR_FILES else []
+        names, base = dirs[d], os.path.basename(f)
+        stem = base.split(".")[0]
+        for c in CONVENTIONS:
+            if c.get("stem"):
+                if ".stories." in base or not stem:
+                    continue
+                tied = re.compile(c["tied"].replace("{stem}", re.escape(stem)))
+            else:
+                if not any(c["beside"].match(n) for n in names):
+                    continue
+                tied = c["tied"]
+            for n in names:
+                path = os.path.join(d, n) if d else n
+                if tied.match(n) and path not in given and path not in seen \
+                        and os.path.isfile(os.path.join(cwd, path)):
+                    seen.add(path)
+                    out.append((path, f, c["why"].replace("{file}", base)))
+    return out
+
+
+# ---- the work tree as a git tree, to say later what changed since
+def worktree_tree(cwd=None):
+    """The id of a git tree holding the work tree as it stands: tracked files as they are now and
+    untracked files git does not ignore, without the runtime's own directory. Made with an index
+    of its own, so the real index, HEAD and every file stay as they were; the only trace is
+    unreferenced objects, which git clears in time. None outside a repository or on any failure."""
+    cwd = cwd or os.getcwd()
+    if not is_git(cwd):
+        return None
+    import tempfile
+    fd, index = tempfile.mkstemp(prefix="eaos-index-")
+    os.close(fd)
+    os.remove(index)        # git wants to create it
+    env = dict(os.environ, GIT_INDEX_FILE=index, GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
+    try:
+        for args in (["add", "-A", "--", ".", f":(exclude){STATE_DIR}"], ["write-tree"]):
+            r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=cwd, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=60, env=env)
+            if r.returncode != 0:
+                return None
+        tree = r.stdout.decode("utf-8", "replace").strip()
+        return tree if re.match(r"^[0-9a-f]{40,64}$", tree) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        with_suffix = (index, index + ".lock")
+        for path in with_suffix:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def changed_between(tree_a, tree_b, cwd=None):
+    """Paths that differ between two trees made by worktree_tree, or None when that cannot be told."""
+    if not tree_a or not tree_b:
+        return None
+    out = git("diff", "--name-only", "-z", tree_a, tree_b, cwd=cwd)
+    return None if out is None else sorted(x for x in out.split("\0") if x)
+
+
 def _where(cwd):
     """(top of the work tree, cwd below it as "dir/" or "") or None outside a work tree."""
     out = git("rev-parse", "--show-toplevel", "--show-prefix", cwd=cwd)

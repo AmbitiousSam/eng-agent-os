@@ -1978,15 +1978,113 @@ class TestPlannedPathsThatNameNothing(GateCase):
                                                  "newfile.md", "/src/plan.ts", "./src/user.ts"])
 
 
+class TestTiedByConventionAndSecondRound(GateCase):
+    """A route's loading skeleton is tied to the page by the framework, not by an import: the
+    start call names it with the reason, and finish says when it did not change. And a checker
+    asked a second time is told what the first check failed and what changed since."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("app/dash/view.tsx", "export const view = 1\n")
+        self.write("app/dash/page.tsx", "import { view } from './view'\n")
+        self.write("app/dash/loading.tsx", "export const skeleton = 1\n")
+        self.commit("a dashboard")
+
+    def test_the_start_call_names_the_tied_file_and_why(self):
+        out = self.start(paths="app/dash/view.tsx")
+        self.assertIn("  tied by convention: app/dash/loading.tsx (the loading skeleton of this route", out)
+        self.assertNotIn("tied by convention", self.start_other())
+
+    def start_other(self):
+        rc, out, err = self.eaos("task", "new", "another task", "--brief", "--paths", "src/lonely.ts",
+                                 "--criterion", "AC-1: it works")
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def test_a_small_change_that_leaves_the_tied_file_alone_is_told_so_and_still_closes(self):
+        self.start(paths="app/dash/view.tsx")
+        self.write("app/dash/view.tsx", "export const view = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("tied by convention and not changed: app/dash/loading.tsx", out)
+
+    def test_changing_the_tied_file_too_says_nothing(self):
+        self.start(paths="app/dash/view.tsx,app/dash/loading.tsx")
+        self.write("app/dash/view.tsx", "export const view = 2\n")
+        self.write("app/dash/loading.tsx", "export const skeleton = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("tied by convention", out)
+
+    def test_the_checker_gets_the_tied_file_with_its_reason(self):
+        self.start(paths="app/dash/view.tsx")
+        self.write("app/dash/view.tsx", "".join(f"export const v{i} = {i}\n" for i in range(170)))
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        place = [ln for ln in self.places(out) if "app/dash/loading.tsx" in ln]
+        self.assertEqual(len(place), 1, out)
+        self.assertIn("the loading skeleton of this route", place[0])
+        self.assertIn("not changed", place[0])
+
+    def ask_twice(self, failed=True):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, first, err = self.finish()
+        self.assertEqual(rc, 1, first + err)
+        self.assertNotIn("second round", first)
+        self.answer_checker()
+        if failed:
+            self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "failed",
+                      "--evidence", "the list is empty when it should show three rows")
+        self.write("src/new0.ts", "export const fixed = 1\n")
+        self.write("src/more.ts", "export const more = 1\n")
+        rc, second, err = self.finish()
+        self.assertEqual(rc, 1, second + err)
+        return second
+
+    def test_a_second_round_is_told_what_failed_and_what_changed_since(self):
+        out = self.ask_twice()
+        self.assertIn("second round: the check before this one, at snapshot", out)
+        self.assertIn("failed: AC-1 (the list is empty when it should show three rows)", out)
+        self.assertIn("changed since then: src/more.ts, src/new0.ts (see it: git diff ", out)
+        self.assertIn("do not check the rest again from nothing", out)
+        checker = self.state()["gate"]["checker"]
+        self.assertEqual(checker["round"], 2)
+        a, b = checker["since"]["tree"], checker["tree"]
+        r = subprocess.run(["git", "diff", "--name-only", a, b], cwd=self.cwd, env=self.env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.split(), ["src/more.ts", "src/new0.ts"])     # the command it was given works
+        self.answer_checker()
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+
+    def test_a_second_round_after_a_check_that_failed_nothing_says_so(self):
+        self.assertIn("failed: nothing on record", self.ask_twice(failed=False))
+
+    def test_asking_again_before_any_check_was_made_is_not_a_second_round(self):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        self.write("src/new0.ts", "export const again = 1\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("second round", out)
+        self.assertEqual(self.state()["gate"]["checker"]["round"], 1)
+
+
 class TestFilesBesideAChange(GateCase):
     """Nothing imports a route's loading skeleton, and history does not tie it to the page: on a
     real task three leads saw its name and none brought it in line with the page they rebuilt.
     Files in the directory of a changed file that did not change go on the checker's list."""
 
     def setUp(self):
+        # index.tsx, not page.tsx: with a page beside it the skeleton is tied by convention, which
+        # is a stronger reason and has its own tests. Here it is only a file beside the change.
         super().setUp()
         self.write("app/dash/view.tsx", "export const view = 1\n")
-        self.write("app/dash/page.tsx", "import { view } from './view'\n")
+        self.write("app/dash/index.tsx", "import { view } from './view'\n")
         self.write("app/dash/loading.tsx", "export const skeleton = 1\n")
         self.write("app/dash/README.md", "the dashboard\n")
         self.write("app/dash/.hidden", "x\n")
@@ -2006,7 +2104,7 @@ class TestFilesBesideAChange(GateCase):
 
     def test_a_file_beside_the_change_that_did_not_change_is_a_place(self):
         out = self.ask()
-        self.assertEqual(self.places(out), ["P-001 app/dash/page.tsx (uses view.tsx)",
+        self.assertEqual(self.places(out), ["P-001 app/dash/index.tsx (uses view.tsx)",
                                             "P-002 app/dash/loading.tsx (beside view.tsx, not changed)"], out)
 
     def test_the_checker_must_answer_for_it(self):
@@ -2029,7 +2127,7 @@ class TestFilesBesideAChange(GateCase):
         self.write("app/dash/loading.tsx", "export const skeleton = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
-        self.assertEqual([p.split()[1] for p in self.places(out)], ["app/dash/page.tsx"], out)
+        self.assertEqual([p.split()[1] for p in self.places(out)], ["app/dash/index.tsx"], out)
 
     def test_a_file_git_ignores_is_not_listed(self):
         self.write(".gitignore", "*.gen.ts\n")
@@ -2051,7 +2149,7 @@ class TestFilesBesideAChange(GateCase):
             self.write(f"app/dash/widget{i}.tsx", f"export const w{i} = 1\n")
         self.commit("many widgets")
         out = self.ask()
-        self.assertEqual([p.split()[1] for p in self.places(out)], ["app/dash/page.tsx"], out)
+        self.assertEqual([p.split()[1] for p in self.places(out)], ["app/dash/index.tsx"], out)
 
     def test_it_never_takes_the_place_of_a_file_that_uses_the_change(self):
         for i in range(16):

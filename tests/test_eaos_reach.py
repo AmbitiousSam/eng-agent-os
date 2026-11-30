@@ -933,5 +933,71 @@ class TestIsGit(RepoCase):
         self.assertIsNone(X.git("no-such-command", cwd=self.d))
 
 
+class TestTiedByConvention(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.commit("a route",
+                    ("app/dash/page.tsx", "export { default } from './view'\n"),
+                    ("app/dash/view.tsx", "export default 1\n"),
+                    ("app/dash/loading.tsx", "export default 2\n"),
+                    ("app/dash/error.tsx", "export default 3\n"),
+                    ("lib/card.tsx", "export const Card = 1\n"),
+                    ("lib/card.stories.tsx", "export default {}\n"),
+                    ("lib/loading.tsx", "export const spinner = 1\n"),
+                    ("lib/other.tsx", "export const other = 1\n"))
+
+    def tied(self, *files):
+        return [(p, f) for p, f, _why in X.tied_by_convention(list(files), cwd=self.d)]
+
+    def test_a_routes_loading_skeleton_is_tied_to_any_file_of_that_route(self):
+        got = X.tied_by_convention(["app/dash/view.tsx"], cwd=self.d)
+        self.assertEqual([(p, f) for p, f, _ in got], [("app/dash/loading.tsx", "app/dash/view.tsx")])
+        self.assertIn("loading skeleton of this route", got[0][2])
+
+    def test_a_tied_file_that_is_itself_among_the_files_is_not_listed(self):
+        self.assertEqual(self.tied("app/dash/view.tsx", "app/dash/loading.tsx"), [])
+
+    def test_a_file_called_loading_where_there_is_no_page_is_tied_to_nothing(self):
+        self.assertEqual(self.tied("lib/other.tsx"), [])
+
+    def test_stories_are_tied_to_the_component_they_render(self):
+        got = X.tied_by_convention(["lib/card.tsx"], cwd=self.d)
+        self.assertEqual([(p, f) for p, f, _ in got], [("lib/card.stories.tsx", "lib/card.tsx")])
+        self.assertIn("the stories of card.tsx", got[0][2])
+        self.assertEqual(self.tied("lib/card.stories.tsx"), [])
+
+    def test_each_tied_file_is_listed_once_and_a_missing_directory_ties_nothing(self):
+        self.assertEqual(self.tied("app/dash/view.tsx", "app/dash/page.tsx"),
+                         [("app/dash/loading.tsx", "app/dash/view.tsx")])
+        self.assertEqual(self.tied("gone/away.tsx"), [])
+
+
+class TestWorktreeTree(RepoCase):
+    def status(self):
+        return subprocess.run(["git", "status", "--porcelain=v2"], cwd=self.d, capture_output=True, text=True).stdout
+
+    def test_two_trees_say_what_changed_between_them_and_nothing_is_touched(self):
+        self.commit("code", ("src/a.ts", "1\n"), ("src/b.ts", "1\n"))
+        self.write("src/a.ts", "2\n")                  # a tracked change, not staged
+        self.write(".eaos/T-001/state.json", "{}")      # the runtime's own directory is never in it
+        before = self.status()
+        first = X.worktree_tree(self.d)
+        self.assertEqual(self.status(), before)         # the index and the files are as they were
+        self.write("src/b.ts", "2\n")
+        self.write("src/new.ts", "1\n")                # untracked
+        self.write(".eaos/T-001/state.json", '{"x": 1}')
+        second = X.worktree_tree(self.d)
+        self.assertEqual(X.changed_between(first, second, cwd=self.d), ["src/b.ts", "src/new.ts"])
+        self.assertEqual(X.changed_between(first, first, cwd=self.d), [])
+        self.assertFalse([n for n in os.listdir(os.path.join(self.d, ".git")) if n.startswith("eaos-index")])
+
+    def test_what_cannot_be_told_is_none(self):
+        self.assertIsNone(X.changed_between(None, "abc", cwd=self.d))
+        self.assertIsNone(X.changed_between("0" * 40, "1" * 40, cwd=self.d))
+        plain = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(plain, ignore_errors=True))
+        self.assertIsNone(X.worktree_tree(plain))
+
+
 if __name__ == "__main__":
     unittest.main()
