@@ -5004,7 +5004,7 @@ def gate_run(args):
                f"When it approves it closes the task itself: then write your report. Run `eaos finish {args.id}` "
                f"again only if its reply does not say the task closed.",
                f"  task: {state.get('title')}",
-               *[_one_line("  " + ln, 1700) for ln in ask_lines(
+               *["  " + _one_line(ln, 1700) for ln in ask_lines(
                    state, "asked, in the asker's own words (the maker wrote every other line here)")
                  if state.get("ask")],
                "  criteria: " + ("; ".join(f"{c}: {text.get(c, '(see the task)')}" for c in own) or "(none recorded)")]

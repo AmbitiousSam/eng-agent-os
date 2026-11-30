@@ -252,7 +252,7 @@ class TestTheAsk(GateCase):
             self.write(f"src/new{i}.ts", "export {}\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
-        self.assertIn(f"asked, in the asker's own words (the maker wrote every other line here): \"{self.ASK}\"", out)
+        self.assertIn(f"  asked, in the asker's own words (the maker wrote every other line here): \"{self.ASK}\"", out)
         self.assertIn("in the foreground (run_in_background: false)", out)
         self.assertIn("When it approves it closes the task itself", out)
         self.assertIn("when every verdict is recorded and none failed: eaos finish T-001", out)
