@@ -254,4 +254,4 @@ Read with F2: the close-out saving is real and small (two lead responses), and i
 comparison only where the rest of the run is already near bare's. What moved F2 was the two
 early, specific lines (criteria per thing asked, the tied file). F1 has no such line yet.
 
-One run a cell. Deferrals on F1 have been 3, 1, 0, 1, 2 and 4 across runs.
+One run a cell. Deferrals left in on F1 so far: bare 3; EAOS runs 1, 1, 1, 0 (with the rule), 2 and 4.
