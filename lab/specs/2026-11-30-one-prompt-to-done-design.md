@@ -1,6 +1,34 @@
 # Design: one prompt to done (the ask kept, fewer lead responses, and the cost shown)
 
-Draft for Siva's review, 2026-11-30. Nothing here is built.
+Approved by Siva on 2026-11-30 ("sure"; "yes fo all 3"; "yes, install and run the two Opus proof
+runs, and full testing"). **Built, installed and run the same day.** Results:
+`lab/evals/results/2026-11-cost-to-done.md` and `lab/evals/results/2026-11-one-prompt-runs.md`.
+
+**What was built differently from the draft below**
+
+- The ask is read from the host's transcript when the hook binds a chat to a task. No new hook
+  event and nothing stored outside the task. The reader is `eaos/runtime/eaos_ask.py`.
+- Siva's objection to keeping the prompt as typed ("a less intuitive prompt or a simpler prompt
+  may lead to confusion as well"): the ask is shown, never used as the specification. The lead's
+  criteria stay the working reading; the two stand side by side in the checker's brief and in
+  the report. An ask under 12 words carries the two prompts before it, so "yes, do it" arrives
+  with what it answers.
+- B2 was dropped: the line it meant to trim is already one line.
+- Added: the lead starts the checker in the foreground (`run_in_background: false`, seen working
+  in a run of 2026-11-28). With the checker closing the task, closing takes three lead responses.
+- `finish` prints the report's opening and closing lines only for a task whose ask was kept, so
+  a setup without the hooks prints what it printed before.
+
+**What the runs said, in one line each**
+
+- Bare with one correction: F1 1.12M tokens, $0.74; F2 1.50M, $0.92.
+- An Opus checker that has the ask failed the "Recent activity" section. A Sonnet one did not.
+- Full F2 run, new build, Opus checker: one prompt, 8/8, 13 lead responses, criteria written for
+  each thing asked. Skeleton still stale. 2.44M tokens, $1.67: it does not earn its cost on this
+  task. The dear part is the checker's second round.
+
+The draft, as reviewed:
+
 
 ## Why
 

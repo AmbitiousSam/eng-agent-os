@@ -1,13 +1,13 @@
 # Now — EAOS
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 ## State
-- **Installed on this machine: branch `feat/gate-and-learned-rules` at `bb962f7`** (over v4.5.8), installed
-  2026-11-29 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
+- **Installed on this machine: branch `feat/gate-and-learned-rules`, the one-prompt build** (over v4.5.8), installed
+  2026-11-30 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
-- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 146, hooks 127, installer 37, validator 140).
+- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 157, ask reader 14, hooks 133, installer 37, validator 140).
   Takes 5 to 6 minutes with the lid open.
 
 ## What was built (2026-11-24 and 25)
@@ -98,17 +98,28 @@ worse work has failed. Value lines come before the token line in every design an
   a long title) that no one had seen. It still verified AC-1 by the headings; "Recent activity" with no
   events got through a third time. One run. Nothing changed in EAOS yet.
 - ANSWERED 2026-11-30: the checker's model stays inherited. Which model real work runs on: not said.
-- **Design written 2026-11-30, waiting for Siva's review: `lab/specs/2026-11-30-one-prompt-to-done-design.md`.**
-  Nothing built. Siva's frame: EAOS costs more than bare but finishes in one prompt where bare needs two
-  or three guided ones; show that, and still cut cost. Three parts: (1) the hook keeps the ask verbatim,
-  `task new` stores it, the report opens with it and "what you get" per thing named; (2) the checker
-  closes the task (one lead response less, about 90k); (3) three lines on every report: prompts used,
-  what gate and checker caught before Siva saw it, tokens.
-- Measured for it, no tokens spent: 90%+ of a run is context read again per lead response; the checker is
-  8 to 10% of a run; closing a task takes five lead responses (about 450k, 36% of a run); every response
-  on this machine starts at 45k of host context (70% of F1 bare); one guided prompt on record cost 509k.
-- Proof steps that need a yes each: bare's cost to done on F1 and F2 (about 1M); one full F2 run with an
-  Opus checker (about 1.5M); Opus checker with the ask (about 0.3M).
+- **One prompt to done, 2026-11-30: designed, approved, built, installed, run.** Spec
+  `lab/specs/2026-11-30-one-prompt-to-done-design.md`; records `lab/evals/results/2026-11-cost-to-done.md`
+  and `2026-11-one-prompt-runs.md`. Siva's frame: EAOS may cost more than bare if it finishes in one prompt
+  where bare needs two or three guided ones; show that, and keep cutting cost.
+  - Built: `eaos_ask.py` (the ask read from the host's transcript at bind time, kept in the task's state,
+    with the prompts before a short ask); the checker's brief carries it; the lead starts the checker in
+    the foreground and the checker runs `finish` itself on approval (closing: 3 lead responses, was 5);
+    the report opens with `Asked` and what the person gets, and ends with prompts, what gate and checker
+    caught (`caught` in state), and cost from the ledger; front door asks for criteria as what the person
+    sees. `lab/floor/run.sh` lets any arm carry `agents/<arm>.json`.
+  - Measured, no tokens: 90%+ of a run is context read again per lead response; every response on this
+    machine starts at 45k of host context; the checker on Sonnet is 8 to 10% of a run.
+  - Bare with one correction: F1 2 prompts, 1.12M, $0.74 (EAOS with the forbid rule: 1 prompt, 1.91M,
+    $0.70). F2 2 prompts, 1.50M, $0.92.
+  - Opus checker with the ask (replay): failed "Recent activity" in its own words. Passed.
+  - Full F2 run `eaos6oc` (lead Sonnet, checker Opus): one prompt, 8/8, 13 lead responses, criteria per
+    thing asked, checker closed the task. NOT good: skeleton stale again (this Opus checker called it
+    "not relevant"), mobile not looked at, 2.44M tokens and $1.67. The checker was 57% of the run and
+    its second round (923k) cost twice the first.
+  - The checker's model stays inherited (Siva). Which model real work runs on: not said.
+  - Next ideas, not approved: continue the same checker for a second round instead of a fresh one; a
+    `together` rule or note for `loading.tsx`; switch off unused plugins for synergina (the 45k start).
 - Not done: the floor spec's rerun of F2 for both arms (about 2.4M).
 - Open: the F1 deferral workaround is still caught only by a `forbid` rule. Idea not tried: put added
   lines that defer or switch off a check on the checker's list, as files are.
