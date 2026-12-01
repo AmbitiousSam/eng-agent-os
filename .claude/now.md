@@ -1,6 +1,6 @@
 # Now — EAOS
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-01_
 
 ## State
 - **Installed on this machine: branch `feat/gate-and-learned-rules`, the one-prompt build** (over v4.5.8), installed
@@ -31,7 +31,22 @@ Gate and learned rules. Spec `lab/specs/2026-11-24-gate-and-learned-rules-design
 - Met: score; F2 tokens; a user-level forbid rule left 0 deferral workarounds; a correction became a `together` rule.
 - NOT met: F1 tokens. The checker now runs on a 12-file change (limit 3 files) and costs about 470k.
 
+## Decided 2026-12-01: real use first, no more floor runs for now
+Siva: "we are just looping and looping i think", then "yeah lets do that first" to this plan:
+- **Stop floor testing.** The build installed is `a5fb390` (one-prompt build with the closing fix, the second
+  round and convention ties), gate ALL GATES PASSED, doctor Healthy. Siva uses it on real work.
+- Real tasks are the further runs: every report ends with prompts typed, what was caught, tokens; corrections
+  become rules through `--learn`. After about ten real tasks, read what `.eaos/` holds and report. No model
+  spend for that.
+- Dropped: the 60-run grid (5 tasks, 4 arms, 3 repeats), the Opus checker replay on F1, further checker
+  changes.
+- Parked, a product feature and not a test: an Opus lead that hands the edits to Sonnet builder units
+  (builder first with two models). Build it only if Siva asks.
+- Do not end a report by proposing another floor run (memory: stop-the-test-loop).
+
 ## Waiting on Siva
+0. Push or merge `feat/gate-and-learned-rules` (local only, HEAD `edf8167` plus this note). Yes or no to the
+   Opus-lead feature.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own

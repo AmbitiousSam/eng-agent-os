@@ -221,3 +221,24 @@ rule prevented the workaround; a correction became a rule. F1 tokens not met (1,
 **Decided without Siva:** finish blocks only on failures new since the start call.
 **Next:** his answer on keeping the build installed; then queue and PR flow, report shape, seeing the screen,
 the meta loop, semantic search.
+
+## 2026-11-29 to 2026-12-01: one prompt to done; then stop the loop
+
+**Built and installed** (branch `feat/gate-and-learned-rules`, not pushed): the ask kept in the asker's words
+(`eaos_ask.py`, read from the host's transcript at bind time); the checker started in the foreground and
+closing the task itself (closing is 3 lead responses, was 5); the report opening with the ask and ending with
+prompts, what was caught, cost; criteria written as what the person sees; a second-round brief (what failed,
+what changed since, a `git diff` between two work-tree trees); files tied by convention (`loading.*` beside
+`page.*`, `X.stories.*` beside `X`), general and with no synergina path in it.
+**Runs** (`lab/evals/results/2026-11-cost-to-done.md`, `2026-11-one-prompt-runs.md`): bare with one correction
+F1 1.12M, F2 1.50M. F2 on the final build: one prompt, 8/8, skeleton updated, 1.10M (bare 1.19M). F1 on the
+final build: 5/5, 1.44M, the same three workaround places as bare. A Sonnet checker approved every defect; an
+Opus checker judged (skeleton, empty section, overflow) at 3 to 4 times the checker's cost. Second round with
+the new brief: 199k against 923k.
+**Mistakes.** (1) The checker-closes change shipped with a trap: `finish` called by the checker asked again and
+wiped its verdicts. It was installed for ten hours and found only by a full run; fixed. (2) I called F1's "4
+deferrals" the worst of any run; it was 4 lines in the same 3 places as bare. (3) Estimates for Opus runs were
+off by up to 2 times. (4) Every report ended with another proposed run; Siva: "we are just looping".
+**What held up:** telling the lead specific things early changes the work; checking late on the same weak model
+does not.
+**Next:** real use. Read `.eaos/` after about ten real tasks. No floor runs unless one would change a decision.
