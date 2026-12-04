@@ -1462,6 +1462,20 @@ def cmd_spawn(args):
             if state.get("status") == "blocked":
                 ensure_not_blocked(state, args.id)
 
+            # A spawn that carries a unit's brief runs on that unit's model, or not at all. It
+            # is checked before anything is counted. A spawn that names no unit, or a unit of
+            # another task, is not checked: could not tell is not a mismatch.
+            utask, _, uname = (getattr(args, "unit", None) or "").partition("/")
+            spawned = (state.get("units") or {}).get(uname) if utask == args.id else None
+            if spawned:
+                M, routing = _roles()
+                wrong = M.mismatch(routing, spawned.get("kind"), args.agent, getattr(args, "model", None))
+                if wrong:
+                    warroom_log(args.id, f"[{now_iso()}] SPAWN REJECTED agent={args.agent} unit={uname} "
+                                          f"model={getattr(args, 'model', None) or '-'} (model mismatch)")
+                    print(f"MODEL MISMATCH: {uname}: {wrong}")
+                    sys.exit(1)
+
             # Check BEFORE persisting: a rejected spawn never happened, so it must not
             # consume a slot — otherwise one rejection would lock the budget out
             # permanently.
@@ -5360,6 +5374,8 @@ def build_parser():
     p_spawn = sub.add_parser("spawn")
     p_spawn.add_argument("id")
     p_spawn.add_argument("--agent", required=True)
+    p_spawn.add_argument("--model", default=None, help="the per-spawn model the host was given, if any")
+    p_spawn.add_argument("--unit", default=None, help="T-nnn/U-nnn, read from the brief in the spawn's prompt")
     p_spawn.add_argument("--idempotency-key", dest="idempotency_key", default=None)
     p_spawn.set_defaults(func=cmd_spawn)
 

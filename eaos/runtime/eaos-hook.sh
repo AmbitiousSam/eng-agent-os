@@ -167,6 +167,11 @@ if not isinstance(tool_input, dict):
     tool_input = {}
 agent_name = tool_input.get("subagent_type") or tool_input.get("description") or "unnamed"
 agent_name = str(agent_name).strip()[:40] or "unnamed"
+spawn_model = str(tool_input.get("model") or "").strip()[:40]
+if not re.match(r"^[A-Za-z0-9._-]*$", spawn_model):
+    spawn_model = ""
+m_unit = re.search(r"EAOS UNIT BRIEF (T-\d+/U-\d+)\b", str(tool_input.get("prompt") or ""))
+spawn_unit = m_unit.group(1) if m_unit else ""
 
 # posttool: did this Bash call run `eaos task new`, and which id did it print?
 # Command text and stdout are UNTRUSTED (round 5 item 2): `eaos task new` must appear in
@@ -237,6 +242,8 @@ fields = {
     "CWD": cwd,
     "SESSION_ID": session_id,
     "AGENT_NAME": agent_name,
+    "SPAWN_MODEL": spawn_model,
+    "SPAWN_UNIT": spawn_unit,
     "STOP_HOOK_ACTIVE": "true" if stop_hook_active else "false",
     "IDEM_KEY": idem_key,
     "NEW_TASK_ID": new_task_id,
@@ -375,13 +382,14 @@ pretool)
   [ -n "$current_task" ] || exit 0
 
   out="$(cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" spawn "$current_task" \
-         --agent "${AGENT_NAME:-unnamed}" --idempotency-key "${IDEM_KEY}" 2>&1)"
+         --agent "${AGENT_NAME:-unnamed}" --model "${SPAWN_MODEL:-}" --unit "${SPAWN_UNIT:-}" \
+         --idempotency-key "${IDEM_KEY}" 2>&1)"
   rc=$?
   # Block ONLY on a named policy verdict. rc 4 (lock busy), rc 2 (usage), or an rc 1
-  # that does not carry one of the two policy markers all fail open.
+  # that does not carry one of the three policy markers all fail open.
   if [ "$rc" -eq 1 ]; then
     case "$out" in
-      *"BUDGET EXCEEDED"*|*BLOCKED*)
+      *"BUDGET EXCEEDED"*|*BLOCKED*|*"MODEL MISMATCH"*)
         printf '%s\n' "$out" >&2
         exit 2 ;;
     esac

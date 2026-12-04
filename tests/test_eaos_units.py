@@ -103,5 +103,38 @@ class Brief(UnitCase):
         self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
 
 
+class SpawnModel(UnitCase):
+    def test_an_edit_unit_spawned_without_its_model_is_refused_and_costs_no_slot(self):
+        t = self.start()
+        self.unit(t, "--decided", "none", kind="edit")
+        rc, out, _ = self.eaos("spawn", t, "--agent", "eaos-builder", "--unit", f"{t}/U-001", "--model", "")
+        self.assertEqual(rc, 1)
+        self.assertIn("MODEL MISMATCH", out)
+        self.assertIn("model haiku", out)
+        self.assertEqual(self.state(t)["spawns"]["count"], 0)
+
+    def test_the_right_model_passes(self):
+        t = self.start()
+        self.unit(t, "--decided", "none", kind="edit")
+        rc, out, _ = self.eaos("spawn", t, "--agent", "eaos-builder", "--unit", f"{t}/U-001", "--model", "haiku")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_build_unit_needs_no_model_at_the_spawn(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, out, _ = self.eaos("spawn", t, "--agent", "eaos-builder", "--unit", f"{t}/U-001")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_spawn_that_names_no_unit_is_not_checked(self):
+        t = self.start()
+        rc, out, _ = self.eaos("spawn", t, "--agent", "eaos-reader", "--model", "opus")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_unit_of_another_task_is_not_checked(self):
+        t = self.start()
+        rc, out, _ = self.eaos("spawn", t, "--agent", "eaos-builder", "--unit", "T-999/U-001", "--model", "opus")
+        self.assertEqual(rc, 0, out)
+
+
 if __name__ == "__main__":
     unittest.main()

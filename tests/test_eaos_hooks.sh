@@ -701,6 +701,23 @@ assert_eq "(y) no transcript: no ask is kept" "none" \
   "$(python3 -c 'import json,sys; print("ask" if json.load(open(sys.argv[1])).get("ask") else "none")' "$PROJ/.eaos/$TY2/state.json")"
 rm -rf "$PROJ" "$CHAT"
 
+# (model) a spawn whose prompt carries a unit's brief must run on that unit's model
+new_project 5
+TM="$(new_task "$PROJ" "model task")"
+( cd "$PROJ" && python3 "$EAOS" unit start "$TM" --kind edit --title "copy edit" >/dev/null )
+sj() { python3 -c '
+import json, sys
+cwd, task, model = sys.argv[1:4]
+ti = {"subagent_type": "eaos-builder", "prompt": "EAOS UNIT BRIEF %s/U-001 kind=edit model=haiku\nItem: copy edit" % task}
+if model:
+    ti["model"] = model
+print(json.dumps({"tool_name": "Agent", "cwd": cwd, "tool_use_id": "tu-" + (model or "none"), "tool_input": ti}))' "$@"; }
+run_hook pretool "$(sj "$PROJ" "$TM" "")"
+assert_eq "(model) an edit unit spawned with no model is blocked" "2" "$HOOK_RC"
+assert_contains "(model) the refusal names the model to pass" "$HOOK_ERR" "model haiku"
+run_hook pretool "$(sj "$PROJ" "$TM" "haiku")"
+assert_eq "(model) the same spawn with model haiku is allowed" "0" "$HOOK_RC"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"

@@ -830,7 +830,7 @@ git commit -m "feat(units): the runtime writes the builder's brief; unit start c
 - Modify: `eaos/runtime/eaos-hook.sh` (parse block 165-169 and 234-246; pretool 377-388)
 - Modify: `tests/test_eaos_units.py`, `tests/test_eaos_hooks.sh`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/test_eaos_units.py`, above `if __name__`:
 
@@ -889,12 +889,12 @@ run_hook pretool "$(sj "$PROJ" "$TM" "haiku")"
 assert_eq "(model) the same spawn with model haiku is allowed" "0" "$HOOK_RC"
 ```
 
-- [ ] **Step 2: Run to see them fail**
+- [x] **Step 2: Run to see them fail**
 
 Run: `python3 tests/test_eaos_units.py SpawnModel 2>&1 | tail -3; bash tests/test_eaos_hooks.sh | grep "(model)"`
 Expected: errors on `--unit` (unrecognized arguments); the first hook assert FAILs with `0`.
 
-- [ ] **Step 3: `cmd_spawn`**
+- [x] **Step 3: `cmd_spawn`**
 
 In `build_parser`, after `p_spawn.add_argument("--agent", required=True)` add:
 
@@ -930,7 +930,7 @@ and insert between the `ensure_not_blocked` line and the comment:
                     sys.exit(1)
 ```
 
-- [ ] **Step 4: the hook passes the model and the unit**
+- [x] **Step 4: the hook passes the model and the unit**
 
 In `eaos/runtime/eaos-hook.sh`, after `agent_name = str(agent_name).strip()[:40] or "unnamed"` add:
 
@@ -966,12 +966,12 @@ with
 
 and `*"BUDGET EXCEEDED"*|*BLOCKED*)` with `*"BUDGET EXCEEDED"*|*BLOCKED*|*"MODEL MISMATCH"*)`. Update the comment above it: `one of the two policy markers` becomes `one of the three policy markers`.
 
-- [ ] **Step 5: Run**
+- [x] **Step 5: Run**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -3; bash tests/test_eaos_hooks.sh | tail -2`
 Expected: `Ran 13 tests`, `OK`; hooks: all ok.
 
-- [ ] **Step 6: The gate, then commit**
+- [x] **Step 6: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 
