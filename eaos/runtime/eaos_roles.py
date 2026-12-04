@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""eaos_roles.py: which model each kind of unit runs on, read from routing.yaml.
+
+Pure: no state, no git, no third-party YAML. It reads two things from the file and nothing
+else: the `models:` block (`mode`, and under `roles:` one model per unit kind) and the
+top-level `lead_edits:` number. A file that is missing or cannot be read is `inherit` with no
+limit on the lead's edits: could not look is never "tiered".
+"""
+import os
+
+KINDS = ("build", "edit", "read", "map", "check")
+AGENT_FOR = {"build": "eaos-builder", "edit": "eaos-builder", "read": "eaos-reader",
+             "map": "eaos-reader", "check": "eaos-checker"}
+# the kind whose model the installer writes into each agent file as its `model:` line
+PIN_KIND = {"eaos-builder": "build", "eaos-reader": "read", "eaos-checker": "check"}
+INHERIT = "inherit"
+
+
+def find(here):
+    """routing.yaml for a runtime living in `here`: $EAOS_ROUTING, then beside the script (a
+    checkout), then one level up (an install: ~/.claude/eaos/bin and ~/.claude/eaos)."""
+    given = os.environ.get("EAOS_ROUTING")
+    for p in ([given] if given else []) + [os.path.join(here, "routing.yaml"),
+                                           os.path.join(os.path.dirname(here), "routing.yaml")]:
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def parse(text):
+    out = {"mode": INHERIT, "roles": {}, "lead_edits": None}
+    top, sub = None, None
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        key, sep, val = line.strip().partition(":")
+        if not sep:
+            continue
+        key, val = key.strip(), val.strip()
+        if indent == 0:
+            top, sub = key, None
+            if key == "lead_edits" and val.isdigit():
+                out["lead_edits"] = int(val)
+        elif top == "models" and indent == 2:
+            sub = key if not val else None
+            if key == "mode" and val:
+                out["mode"] = val
+        elif top == "models" and sub == "roles" and indent == 4 and val:
+            out["roles"][key] = val
+    if out["mode"] not in (INHERIT, "tiered"):
+        out["mode"] = INHERIT
+    return out
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return parse(f.read())
+    except (OSError, UnicodeDecodeError, TypeError):
+        return parse("")
+
+
+def model_for(cfg, kind):
+    """The model a unit of this kind runs on: a model name, or `inherit`."""
+    if cfg.get("mode") != "tiered":
+        return INHERIT
+    return str(cfg.get("roles", {}).get(kind) or INHERIT)
+
+
+def pin_for(cfg, agent):
+    """What the installer writes as the agent file's `model:` line; None for no line."""
+    kind = PIN_KIND.get(agent)
+    m = model_for(cfg, kind) if kind else INHERIT
+    return None if m == INHERIT else m
+
+
+def spawn_model(cfg, kind):
+    """The `model` the lead must pass at the spawn; None when the agent file already says it."""
+    want = model_for(cfg, kind)
+    return None if want == (pin_for(cfg, AGENT_FOR.get(kind, "")) or INHERIT) else want
+
+
+def mismatch(cfg, kind, agent, given):
+    """None when a spawn of `agent` with the per-spawn model `given` runs a `kind` unit on the
+    model routing.yaml names; else one line saying what to pass. Under `inherit` nothing is
+    ever a mismatch."""
+    if cfg.get("mode") != "tiered" or kind not in KINDS:
+        return None
+    want = model_for(cfg, kind)
+    runs = (given or "").strip().lower() or pin_for(cfg, agent) or INHERIT
+    if runs == want:
+        return None
+    if want == INHERIT:
+        return f"a {kind} unit runs on the session's model: spawn {AGENT_FOR[kind]} with no model"
+    return (f"a {kind} unit runs on {want}: spawn {AGENT_FOR[kind]} with model {want} "
+            f"(this spawn would run on {runs})")

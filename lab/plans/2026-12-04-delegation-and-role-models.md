@@ -70,7 +70,7 @@ These go beyond the spec's wording. Task 11 writes them back into the spec.
 - Create: `tests/test_eaos_roles.py`
 - Modify: `tests/run.sh`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 `tests/test_eaos_roles.py`:
 
@@ -151,12 +151,12 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Run it to see it fail**
+- [x] **Step 2: Run it to see it fail**
 
 Run: `python3 tests/test_eaos_roles.py`
 Expected: `ModuleNotFoundError: No module named 'eaos_roles'`
 
-- [ ] **Step 3: Write the module**
+- [x] **Step 3: Write the module**
 
 `eaos/runtime/eaos_roles.py`:
 
@@ -261,12 +261,12 @@ def mismatch(cfg, kind, agent, given):
             f"(this spawn would run on {runs})")
 ```
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `python3 tests/test_eaos_roles.py && /usr/bin/python3 tests/test_eaos_roles.py`
 Expected: `Ran 6 tests` and `OK`, twice.
 
-- [ ] **Step 5: Add it to the gate**
+- [x] **Step 5: Add it to the gate**
 
 In `tests/run.sh`, find `python3 tests/test_eaos_ask.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1` and add after it:
 
@@ -274,7 +274,7 @@ In `tests/run.sh`, find `python3 tests/test_eaos_ask.py 2>&1 | tail -1; [ "${PIP
 python3 tests/test_eaos_roles.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add eaos/runtime/eaos_roles.py tests/test_eaos_roles.py tests/run.sh
