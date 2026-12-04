@@ -447,7 +447,7 @@ git commit -m "feat(roles): tiered models in routing.yaml; the installer writes 
 - Modify: `eaos/runtime/eaos` (`UNIT_KINDS` at 2642; `cmd_unit` start branch 2854-2871; `cmd_writer` claim 3201-3235; `gate_begin` after its `if planned:` block; `require_status` 1705; `cmd_unit` 2910; `build_parser` 5358-5365)
 - Modify: `tests/run.sh`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/test_eaos_units.py`:
 
@@ -561,12 +561,12 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Run to see them fail**
+- [x] **Step 2: Run to see them fail**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -5`
 Expected: FAIL (errors on `--decided`: unrecognized arguments).
 
-- [ ] **Step 3: Constants and helpers**
+- [x] **Step 3: Constants and helpers**
 
 Replace `UNIT_KINDS = ("build", "read", "check")` with:
 
@@ -684,7 +684,7 @@ def _claim_pen(task_id, state, uid, scope, ts):
     return None
 ```
 
-- [ ] **Step 4: `cmd_writer` uses the helper**
+- [x] **Step 4: `cmd_writer` uses the helper**
 
 In `cmd_writer`, replace everything from `if w and (w.get("task"), w.get("unit")) != (args.id, args.unit):` (the first one, with the `# crash-recovery` comment) down to and including the `warroom_log(args.id, f"[{ts}] WRITER {args.unit} claimed workspace "` statement with:
 
@@ -699,7 +699,7 @@ In `cmd_writer`, replace everything from `if w and (w.get("task"), w.get("unit")
 Run: `python3 tests/test_eaos.py 2>&1 | tail -1`
 Expected: `OK` (the writer tests are unchanged in behaviour).
 
-- [ ] **Step 5: `unit start`**
+- [x] **Step 5: `unit start`**
 
 Replace the `if args.unit_cmd == "start":` branch of `cmd_unit` (through its `sys.exit(0)`) with:
 
@@ -756,7 +756,7 @@ After the `u = units.get(args.uid)` / `if not u: die(...)` lines, add:
             sys.exit(0)
 ```
 
-- [ ] **Step 6: the start call keeps what it said of the paths**
+- [x] **Step 6: the start call keeps what it said of the paths**
 
 In `gate_begin`, find `        lines.append("planned: " + ", ".join(planned[:6])` and put this line directly above it:
 
@@ -782,7 +782,7 @@ and add directly after it:
             save_state(task_id, state)
 ```
 
-- [ ] **Step 7: parser**
+- [x] **Step 7: parser**
 
 In `build_parser`, after `p_us.add_argument("--criterion", default=None, ...)` (the unit one, 5363) add:
 
@@ -803,12 +803,12 @@ After the `p_uc.set_defaults(func=cmd_unit)` line add:
     p_ub.set_defaults(func=cmd_unit)
 ```
 
-- [ ] **Step 8: Run**
+- [x] **Step 8: Run**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -3`
 Expected: `Ran 8 tests` and `OK`.
 
-- [ ] **Step 9: Gate entry, the gate, commit**
+- [x] **Step 9: Gate entry, the gate, commit**
 
 In `tests/run.sh` add after the `test_eaos_gate.py` line:
 

@@ -1702,7 +1702,7 @@ def require_status(state):
                 " — hand each off as READY, or `eaos unit cancel --reason` if it is out of "
                 "scope", [], [])
     live_builds = [u for u in units.values()
-                   if u.get("kind") == "build" and u.get("status") != "cancelled"]
+                   if u.get("kind") in WRITING_KINDS and u.get("status") != "cancelled"]
     if live_builds:
         cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
         current = compute_snapshot(cfg)
@@ -2639,7 +2639,9 @@ CHECK_CATEGORIES = ("test", "lint", "type", "build", "rehearsal", "other")
 BOARD_TYPES = ("claim", "finding", "decision", "risk", "question")
 BOARD_STATUSES = ("active", "resolved", "disproven", "superseded")
 BOARD_SUMMARY_MAX = 400
-UNIT_KINDS = ("build", "read", "check")
+UNIT_KINDS = ("build", "edit", "read", "map", "check")
+WRITING_KINDS = ("build", "edit")      # the kinds that edit product files and hold the pen
+MAX_UNIT_ASKS = 2
 
 def _run(cmd, cwd=None, timeout=None, shell=False):
     return subprocess.run(cmd, cwd=cwd or os.getcwd(), shell=shell, capture_output=True,
@@ -2838,6 +2840,60 @@ def valid_evidence(state, category, current_snapshot):
 
 # ---- units (P-1, P-4, R-4)
 
+def _roles():
+    """(the eaos_roles module, routing.yaml as it reads it). No file: inherit, no limits."""
+    M = _mod("eaos_roles")
+    path = M.find(os.path.dirname(os.path.realpath(__file__)))
+    return M, (M.read(path) if path else M.parse(""))
+
+ASK_RULES = [
+    "Ask: once, in one batch, after reading and before your first edit, and only what the "
+    "repository cannot answer: two readings of the ask, a choice that is the person's, or an "
+    "Unknown above that the work turns on.",
+    "Once more, later, only for a hard conflict: the work must leave its paths, break a rule, "
+    "switch off a check, or a criterion cannot be met as written.",
+    "Never ask a repository fact. Anything else: decide, and say so with --assumed.",
+]
+
+def unit_brief_lines(task_id, state, u):
+    """What a unit is told, and all it is told: the asker's words, its item and criteria, what
+    the lead settled, what it could not, what the start call said of its paths, and how to
+    ask. Nothing of the lead's transcript, and no repository fact the unit can read itself."""
+    lines = [f"EAOS UNIT BRIEF {task_id}/{u['id']} kind={u['kind']} model={u.get('model') or 'inherit'}"]
+    lines += ask_lines(state)
+    lines.append(f"Item: {u['title']}")
+    text = state.get("criteria_text") or {}
+    for cid in (u.get("serves") or sorted(text)):
+        lines.append(_one_line(f"Criterion {cid}: {text.get(cid, '(its text was not kept)')}", 320))
+    decided = [_one_line(d, 320) for d in (u.get("decided") or [])]
+    decided += [_one_line(f"{e['id']}: {e.get('summary')}", 320) for e in board_of(state)["entries"].values()
+                if e.get("type") == "decision" and e.get("status") == "active"
+                and e.get("unit") != u["id"] and _scope_overlaps(e.get("scope"), u.get("scope"))]
+    if decided:
+        lines.append("Decided:")
+        lines += [f"  - {d}" for d in decided[:12]]
+    else:
+        lines.append("Decided: nothing was settled before this unit")
+    answers = [_one_line(a, 320) for a in (u.get("answers") or [])]
+    if answers:
+        lines.append("Answered:")
+        lines += [f"  - {a}" for a in answers[-8:]]
+    unknown = [_one_line(d, 320) for d in (u.get("unknown") or [])]
+    if unknown:
+        lines.append("Unknown:")
+        lines += [f"  - {d}" for d in unknown[:8]]
+    lines.append("Paths: " + (", ".join(u.get("scope") or []) or "not given"))
+    applies = (state.get("gate") or {}).get("applies") or []
+    if applies:
+        lines.append("The start call said of these paths:")
+        lines += applies[:20]
+    lines += ASK_RULES
+    lines.append(f"To ask: eaos unit handoff {task_id} {u['id']} --question \"<one question>\" (repeatable); "
+                 f"then stop and return what it prints.")
+    lines.append(f"When done: eaos unit handoff {task_id} {u['id']} --ready [--assumed \"...\"] "
+                 f"[--not-done \"...\"]; return what it prints, unchanged.")
+    return lines
+
 def cmd_unit(args):
     cfg = load_config()
     # Canonical lock order project -> task, taken BEFORE the first mutation (v4 review 2,
@@ -2854,25 +2910,52 @@ def cmd_unit(args):
         if args.unit_cmd == "start":
             if args.kind not in UNIT_KINDS:
                 die(f"unit start: --kind must be one of {', '.join(UNIT_KINDS)}", 2)
+            gated = bool((state.get("gate") or {}).get("on"))
+            writes = gated and args.kind in WRITING_KINDS
+            decided = [d.strip() for d in (args.decided or []) if d and d.strip()]
+            if writes and not decided:
+                die("unit start: a build or edit unit needs --decided \"<what is already settled>\" "
+                    "(repeatable), or --decided none. The unit is told nothing else of what you chose", 2)
             uid = f"U-{len(units) + 1:03d}"
-            units[uid] = {"id": uid, "title": args.title, "kind": args.kind,
-                          "scope": _split_scope(args.scope), "status": "active",
-                          "board_rev": board_of(state)["revision"],
-                          "snapshot": compute_snapshot(cfg), "started": ts,
-                          "seq": next_seq(state), "reconciled": [], "stale_by": None,
-                          "handoff": None,
-                          "serves": [c.strip() for c in (args.criterion or "").split(",") if c.strip()]}
+            M, routing = _roles()
+            scope = _split_scope(args.scope) or (list(state.get("paths") or []) if gated else [])
+            unit = {"id": uid, "title": args.title, "kind": args.kind,
+                    "scope": scope, "status": "active",
+                    "board_rev": board_of(state)["revision"],
+                    "snapshot": compute_snapshot(cfg), "started": ts,
+                    "seq": next_seq(state), "reconciled": [], "stale_by": None,
+                    "handoff": None,
+                    "serves": [c.strip() for c in (args.criterion or "").split(",") if c.strip()],
+                    "decided": [d for d in decided if d.lower() != "none"],
+                    "unknown": [d.strip() for d in (args.unknown or []) if d and d.strip()],
+                    "model": M.model_for(routing, args.kind), "questions": [], "answers": []}
+            if writes:
+                held = _claim_pen(args.id, state, uid, scope, ts)
+                if held:        # nothing was saved: the unit does not exist
+                    print(held)
+                    sys.exit(1)
+            units[uid] = unit
             save_state(args.id, state)
-            warroom_log(args.id, f"[{ts}] UNIT START {uid} kind={args.kind} "
-                                  f"board_rev={units[uid]['board_rev']} "
-                                  f"snapshot={snapshot_short(units[uid]['snapshot'])} "
-                                  f"scope={units[uid]['scope']} title={args.title}")
+            warroom_log(args.id, f"[{ts}] UNIT START {uid} kind={args.kind} model={unit['model']} "
+                                  f"board_rev={unit['board_rev']} "
+                                  f"snapshot={snapshot_short(unit['snapshot'])} "
+                                  f"scope={unit['scope']} title={args.title}")
             print(uid)
+            if gated:
+                for line in unit_brief_lines(args.id, state, unit):
+                    print(line)
+                given = M.spawn_model(routing, args.kind)
+                print(f"Spawn {M.AGENT_FOR[args.kind]} with the lines above and nothing else"
+                      + (f", and model {given}." if given else "."))
             sys.exit(0)
 
         u = units.get(args.uid)
         if not u:
             die(f"no such unit: {args.uid}", 2)
+        if args.unit_cmd == "brief":
+            for line in unit_brief_lines(args.id, state, u):
+                print(line)
+            sys.exit(0)
         if args.unit_cmd == "cancel":
             if not args.reason:
                 die("unit cancel: --reason is required (an explicit, auditable disposition)", 2)
@@ -2907,7 +2990,7 @@ def cmd_unit(args):
             current = compute_snapshot(cfg)
             waived = []
             for cat in cfg.get("required_checks", []):
-                if u.get("kind") != "build":
+                if u.get("kind") not in WRITING_KINDS:
                     break
                 status, rec = evidence_status(state, cat, current)
                 if status == "pass":
@@ -3194,6 +3277,36 @@ def release_workspace_writer(task_id, unit_id):
         except OSError:
             pass
 
+def _claim_pen(task_id, state, uid, scope, ts):
+    """Give the workspace pen to (task, unit). The caller holds the project lock, then the
+    task lock, and saves `state` afterwards. -> None when claimed, else the line saying who
+    holds it. A holder whose unit is no longer live (ready, blocked, cancelled) cannot
+    legitimately hold the pen and is recovered; a unit that asked a question still holds it."""
+    w = read_writer()
+    if w and (w.get("task"), w.get("unit")) != (task_id, uid):
+        stale = False
+        try:
+            hstate = load_state(w["task"]) if w.get("task") != task_id else state
+            hunit = (hstate.get("units") or {}).get(w.get("unit"), {})
+            stale = hunit.get("status") not in ("active", "stale", "asked")
+        except SystemExit:
+            stale = True   # holder task no longer exists
+        if stale:
+            warroom_log(task_id, f"[{ts}] WRITER recovered stale lease from "
+                                 f"{w.get('task')}/{w.get('unit')} (holder not active)")
+            w = None
+    if w and (w.get("task"), w.get("unit")) != (task_id, uid):
+        return (f"WRITER HELD by {w['task']}/{w['unit']} since {w['at']} "
+                f"(scope {w.get('scope')}) — one writer per workspace; wait for its "
+                f"handoff, or `eaos writer release {w['task']} --unit {w['unit']} "
+                f"--force --reason '<why>'` if it is abandoned")
+    lease = {"task": task_id, "unit": uid, "at": ts, "seq": next_seq(state), "scope": scope,
+             "cwd": os.getcwd()}
+    write_writer(lease)
+    state["writer"] = {"unit": uid, "at": ts, "scope": scope}
+    warroom_log(task_id, f"[{ts}] WRITER {uid} claimed workspace scope={scope}")
+    return None
+
 def cmd_writer(args):
     ts = now_iso()
     with project_lock():
@@ -3203,34 +3316,11 @@ def cmd_writer(args):
                 state = load_state(args.id)
                 if args.unit not in units_of(state):
                     die(f"no such unit: {args.unit}", 2)
-                if w and (w.get("task"), w.get("unit")) != (args.id, args.unit):
-                    # crash-recovery: a holder whose unit is no longer active (blocked,
-                    # ready, cancelled) cannot legitimately hold the pen
-                    stale = False
-                    try:
-                        hstate = load_state(w["task"]) if w.get("task") != args.id else state
-                        hunit = (hstate.get("units") or {}).get(w.get("unit"), {})
-                        stale = hunit.get("status") not in ("active", "stale")
-                    except SystemExit:
-                        stale = True   # holder task no longer exists
-                    if stale:
-                        warroom_log(args.id, f"[{ts}] WRITER recovered stale lease from "
-                                             f"{w.get('task')}/{w.get('unit')} (holder not active)")
-                        w = None
-                if w and (w.get("task"), w.get("unit")) != (args.id, args.unit):
-                    print(f"WRITER HELD by {w['task']}/{w['unit']} since {w['at']} "
-                          f"(scope {w.get('scope')}) — one writer per workspace; wait for its "
-                          f"handoff, or `eaos writer release {w['task']} --unit {w['unit']} "
-                          f"--force --reason '<why>'` if it is abandoned")
+                held = _claim_pen(args.id, state, args.unit, _split_scope(args.scope), ts)
+                if held:
+                    print(held)
                     sys.exit(1)
-                lease = {"task": args.id, "unit": args.unit, "at": ts,
-                         "seq": next_seq(state), "scope": _split_scope(args.scope),
-                         "cwd": os.getcwd()}
-                write_writer(lease)
-                state["writer"] = {"unit": args.unit, "at": ts, "scope": lease["scope"]}
                 save_state(args.id, state)
-                warroom_log(args.id, f"[{ts}] WRITER {args.unit} claimed workspace "
-                                      f"scope={lease['scope']}")
             print(f"OK: writer lease -> {args.id}/{args.unit}")
             sys.exit(0)
         if args.writer_cmd == "release":
@@ -4549,6 +4639,7 @@ def gate_begin(task_id, planned, learn=None, created=False):
         shown, hidden = R.brief(rules, repo.get("critical"), planned, history,
                                 R.checks_for(repo, planned), _lead_budget(),
                                 critical_paths=planned + reach)
+        mark = len(lines)
         lines.append("planned: " + ", ".join(planned[:6])
                      + (f" (+{len(planned) - 6} more)" if len(planned) > 6 else ""))
         if is_git and commits is None:
@@ -4563,6 +4654,12 @@ def gate_begin(task_id, planned, learn=None, created=False):
             lines.append("that is many paths for one task: consider a goal (checklists/goal.md)")
     else:
         lines.append("no planned paths given: pass --paths to see what applies before you edit")
+    if planned:     # kept for the unit's brief: what applies to these paths, as the lead saw it
+        with task_lock(task_id):
+            state = load_state(task_id)
+            state["gate"]["applies"] = [_one_line(line, 320) for line in lines[mark + 1:]
+                                        if not line.startswith("that is many paths")][:24]
+            save_state(task_id, state)
     already = _already_failing_line(task_id)
     if already:
         lines.append(already)
@@ -5362,6 +5459,11 @@ def build_parser():
     p_us.add_argument("--scope", default=None, help="comma-separated path globs")
     p_us.add_argument("--criterion", default=None,
                       help="comma-separated criterion ids this unit serves (traceability)")
+    p_us.add_argument("--decided", action="append", default=None,
+                      help="what the lead already settled, for the unit's brief (repeatable; "
+                           "`none` when nothing). Required for a build or edit unit on a gated task")
+    p_us.add_argument("--unknown", action="append", default=None,
+                      help="what the lead could not settle (repeatable)")
     p_us.set_defaults(func=cmd_unit)
     p_uh = unit_sub.add_parser("handoff")
     p_uh.add_argument("id")
@@ -5378,6 +5480,10 @@ def build_parser():
     p_uc.add_argument("uid")
     p_uc.add_argument("--reason", default=None)
     p_uc.set_defaults(func=cmd_unit)
+    p_ub = unit_sub.add_parser("brief")
+    p_ub.add_argument("id")
+    p_ub.add_argument("uid")
+    p_ub.set_defaults(func=cmd_unit)
 
     p_board = sub.add_parser("board")
     board_sub = p_board.add_subparsers(dest="board_cmd", required=True)

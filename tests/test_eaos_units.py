@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""test_eaos_units.py: the brief a builder gets, the ask path, the handoff message, the model a
+unit runs on, the lead's own edits, and the index line. Through the CLI, in a throwaway
+repository, on a task whose gate is on."""
+import json
+import os
+import re
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_eaos_gate import GateCase  # noqa: E402
+
+
+class UnitCase(GateCase):
+    # GateCase has its own start(); this one replaces it for these tests and returns the task id.
+    def start(self, *extra):
+        rc, out, err = self.eaos("task", "new", "change the plan", "--brief", "--kind", "feature",
+                                 "--paths", "src/plan.ts", "--criterion", "AC-1: the plan is 2", *extra)
+        self.assertEqual(rc, 0, out + err)
+        return re.search(r"^T-\d+$", out, re.M).group(0)
+
+    def unit(self, task, *extra, kind="build"):
+        return self.eaos("unit", "start", task, "--kind", kind, "--title", "set the plan to 2",
+                         "--criterion", "AC-1", *extra)
+
+    def state(self, task):
+        with open(os.path.join(self.cwd, ".eaos", task, "state.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+
+class Brief(UnitCase):
+    def test_a_build_unit_needs_decided(self):
+        t = self.start()
+        rc, out, err = self.unit(t)
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("--decided", err)
+        self.assertEqual(self.state(t).get("units") or {}, {})
+
+    def test_decided_none_is_accepted_and_the_brief_is_printed(self):
+        t = self.start()
+        rc, out, err = self.unit(t, "--decided", "none", "--unknown", "whether 2 is a string")
+        self.assertEqual(rc, 0, out + err)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "U-001")
+        self.assertEqual(lines[1], f"EAOS UNIT BRIEF {t}/U-001 kind=build model=sonnet")
+        self.assertIn("Item: set the plan to 2", out)
+        self.assertIn("Criterion AC-1: the plan is 2", out)
+        self.assertIn("Decided: nothing was settled before this unit", out)
+        self.assertIn("  - whether 2 is a string", out)
+        self.assertIn("Paths: src/plan.ts", out)
+        self.assertIn(f"eaos unit handoff {t} U-001 --question", out)
+        self.assertLessEqual(len(out) // 4, 1000)
+
+    def test_decided_text_is_carried(self):
+        t = self.start()
+        rc, out, _ = self.unit(t, "--decided", "the plan is a number, not a string")
+        self.assertEqual(rc, 0)
+        self.assertIn("  - the plan is a number, not a string", out)
+
+    def test_unit_start_claims_the_pen_and_brief_prints_again(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.assertEqual(self.state(t)["writer"]["unit"], "U-001")
+        with open(os.path.join(self.cwd, ".eaos", "writer.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["unit"], "U-001")
+        rc, out, _ = self.eaos("unit", "brief", t, "U-001")
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith(f"EAOS UNIT BRIEF {t}/U-001"))
+
+    def test_a_second_writing_unit_is_refused_while_the_pen_is_held(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, out, _ = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 1)
+        self.assertIn("WRITER HELD", out)
+        self.assertEqual(list(self.state(t)["units"]), ["U-001"])
+
+    def test_edit_and_map_kinds_carry_their_model(self):
+        t = self.start()
+        rc, out, _ = self.unit(t, "--decided", "none", kind="edit")
+        self.assertEqual(rc, 0)
+        self.assertIn("kind=edit model=haiku", out)
+        rc, out, _ = self.unit(t, kind="map")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.state(t)["units"]["U-002"]["model"], "sonnet")
+
+    def test_under_inherit_every_unit_is_inherit(self):
+        path = os.path.join(self.tmp.name, "routing.yaml")
+        with open(path, "w") as f:
+            f.write("models:\n  mode: inherit\n")
+        self.env["EAOS_ROUTING"] = path
+        t = self.start()
+        rc, out, _ = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 0)
+        self.assertIn("model=inherit", out)
+
+    def test_a_task_without_the_gate_is_as_before(self):
+        rc, out, _ = self.eaos("task", "new", "old shape")
+        t = re.search(r"^T-\d+$", out, re.M).group(0)
+        rc, out, err = self.eaos("unit", "start", t, "--title", "x")
+        self.assertEqual((rc, out.strip()), (0, "U-001"), err)
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+
+
+if __name__ == "__main__":
+    unittest.main()
