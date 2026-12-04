@@ -74,6 +74,7 @@ def exists(rel):
 # ---------- 1. core files / dirs present ----------
 REQUIRED = ["commands/agentic-os.md", "runtime/routing.yaml", "setup.sh", "README.md",
             "runtime/eaos", "runtime/eaos-hook.sh", "runtime/eaos_ledger.py", "runtime/eaos_rules.py", "runtime/eaos_reach.py",
+            "runtime/eaos_roles.py", "runtime/eaos_ask.py",
             "lab/mechanisms.yaml",
             "lab/EVAL-PROTOCOL.md", "adapters/skill-head.md"]
 for r in REQUIRED:
@@ -165,6 +166,18 @@ if exists("runtime/routing.yaml"):
             (ok if ad and not bad else err)(f"routing.adapters.claude-code uses capability levels only ({bad or 'ok'})")
         except Exception as e:
             err(f"routing.yaml failed to parse: {e}")
+
+# ---------- 5b. models per unit kind, read the way the runtime reads them ----------
+sys.path.insert(0, P("runtime"))
+import eaos_roles  # noqa: E402
+_r = eaos_roles.read(rp)
+(ok if _r["mode"] in ("inherit", "tiered") else err)("routing.models.mode read by eaos_roles")
+if _r["mode"] == "tiered":
+    for kind in ("lead",) + eaos_roles.KINDS:
+        (ok if _r["roles"].get(kind) else err)(f"routing.models.roles names a model for '{kind}'")
+    (ok if _r["roles"].get("lead") == "inherit" else err)("routing.models.roles.lead is inherit (the host owns the lead's model)")
+    (ok if _r["roles"].get("check") == "inherit" else err)("routing.models.roles.check is inherit (never weaker than the lead)")
+(ok if _r["lead_edits"] is None or _r["lead_edits"] >= 0 else err)("routing.lead_edits is a number or absent")
 
 # ---------- 6. templates referenced by the front door / checklists / agents exist ----------
 refs = set()

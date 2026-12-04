@@ -6,11 +6,25 @@
 version: 4
 
 models:
-  # inherit: every spawn uses the model the human selected for the session. setup.sh
-  # strips any `model:` pin from the installed agent definitions when this is `inherit`.
-  # The 2026-09-09 run showed a pinned command running 68/68 command-origin turns on a
-  # model the human had not chosen.
-  mode: inherit
+  # tiered: each kind of unit runs on the model named under `roles`; `inherit` there means the
+  # session's model. setup.sh writes a `model:` line into eaos-builder (roles.build) and
+  # eaos-reader (roles.read). `edit` and `map` units get their model at the spawn; `unit start`
+  # and `eaos index` print it, and the spawn hook refuses another.
+  # inherit: every spawn uses the session's model and setup.sh strips any `model:` line. The
+  # 2026-09-09 run showed a pinned command running 68/68 command-origin turns on a model the
+  # human had not chosen; one word here goes back to that rule.
+  mode: tiered
+  roles:
+    lead: inherit
+    build: sonnet
+    edit: haiku      # mechanical work only: text, copy, language, renames
+    read: haiku      # a lookup
+    map: sonnet      # the opening map of a task
+    check: inherit   # never weaker than the lead
+
+# The lead's own edits to project files while a task is open and no unit holds the pen. The
+# next one is refused with "start a unit". 0: the lead never edits. Absent: no limit.
+lead_edits: 2
 
 # ---- Stakes: what breaks if this is wrong. Sets how much of the conscience fires. ----
 stakes:
@@ -65,5 +79,7 @@ adapters:
     check_evidence_bound_to_snapshot: enforced   # eaos check + unit handoff + verify --require
     bootstrap_loaded_once: advisory       # the command says not to re-run it; nothing prevents expansion
     unit_state_reaches_completion: enforced      # blocked/stale/active units and void evidence refuse --require
+    model_per_unit_kind: enforced         # spawn hook -> eaos spawn --model --unit; a spawn that names no unit is not checked
+    lead_edit_allowance: enforced         # guard -> eaos lead-edit; sed and redirects are not covered
   cursor: {fresh_context_unit: host_subagent, board_evidence_scenarios_verdicts_goal: enforced, hooks_spawn_budget_guard_pen: absent, checker_without_maker_transcript: advisory, token_ledger: absent}
   codex: {fresh_context_unit: host_subagent, board_evidence_scenarios_verdicts_goal: enforced, hooks_spawn_budget_guard_pen: absent, checker_without_maker_transcript: advisory, token_ledger: absent}

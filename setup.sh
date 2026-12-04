@@ -125,8 +125,8 @@ mkdir -p "$AGENTS_DIR" "$COMMANDS_DIR" "$CONFIG_DIR/templates" "$CONFIG_DIR/chec
 say "Installing /agentic-os -> $COMMANDS_DIR"
 install_file "$EAOS_DIR/eaos/agentic-os.md" "$COMMANDS_DIR/agentic-os.md"
 
-# Boundary agent definitions. Under models.mode: inherit any `model:` frontmatter line is
-# stripped so a spawn always runs on the session's model.
+# Boundary agent definitions. The repository's files carry no `model:` line. Under
+# models.mode: tiered the line is written here from routing.yaml; under inherit none is.
 MODELS_MODE="$(awk '/^models:/{f=1} f && /^  mode:/{print $2; exit}' "$EAOS_DIR/eaos/runtime/routing.yaml")"
 MODELS_MODE="${MODELS_MODE:-inherit}"
 say "Installing boundary agents -> $AGENTS_DIR (models.mode=$MODELS_MODE)"
@@ -134,13 +134,18 @@ STRIP_TMP="$(mktemp -d)"
 for f in "$EAOS_DIR"/eaos/agents/eaos-*.md; do
   [ -e "$f" ] || continue
   base="$(basename "$f")"
-  if [ "$MODELS_MODE" = "inherit" ]; then
-    awk 'NR==1 && /^---/ {fm=1; print; next} fm && /^---/ {fm=0} fm && /^model:/ {next} {print}' \
-      "$f" > "$STRIP_TMP/$base"
-    install_file "$STRIP_TMP/$base" "$AGENTS_DIR/$base"
-  else
-    install_file "$f" "$AGENTS_DIR/$base"
-  fi
+  # the model line this agent gets: from routing.yaml under tiered, none under inherit
+  pin="$(python3 - "$EAOS_DIR/eaos/runtime" "${base%.md}" <<'PY' 2>/dev/null
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import eaos_roles as M
+print(M.pin_for(M.read(os.path.join(sys.argv[1], "routing.yaml")), sys.argv[2]) or "")
+PY
+)"
+  awk -v pin="$pin" 'NR==1 && /^---/ {fm=1; print; next}
+       fm && /^---/ {if (pin != "") print "model: " pin; fm=0}
+       fm && /^model:/ {next} {print}' "$f" > "$STRIP_TMP/$base"
+  install_file "$STRIP_TMP/$base" "$AGENTS_DIR/$base"
 done
 rm -rf "$STRIP_TMP"
 
@@ -176,6 +181,7 @@ install_file "$EAOS_DIR/eaos/runtime/eaos_ledger.py" "$CONFIG_DIR/bin/eaos_ledge
 install_file "$EAOS_DIR/eaos/runtime/eaos_rules.py" "$CONFIG_DIR/bin/eaos_rules.py"
 install_file "$EAOS_DIR/eaos/runtime/eaos_reach.py" "$CONFIG_DIR/bin/eaos_reach.py"
 install_file "$EAOS_DIR/eaos/runtime/eaos_ask.py" "$CONFIG_DIR/bin/eaos_ask.py"
+install_file "$EAOS_DIR/eaos/runtime/eaos_roles.py" "$CONFIG_DIR/bin/eaos_roles.py"
 chmod +x "$CONFIG_DIR/bin/eaos" "$CONFIG_DIR/bin/eaos-hook.sh"
 
 # ---------------------------------------------------------------------------------------
@@ -187,7 +193,7 @@ okc=0; bad=0
 chk() { if [ -e "$1" ]; then okc=$((okc + 1)); else printf "  \033[0;31m✗ MISSING\033[0m %s\n" "$1"; bad=$((bad + 1)); fi; }
 chk "$COMMANDS_DIR/agentic-os.md"
 for a in eaos-builder eaos-reader eaos-checker; do chk "$AGENTS_DIR/$a.md"; done
-chk "$CONFIG_DIR/routing.yaml"; chk "$CONFIG_DIR/bin/eaos"; chk "$CONFIG_DIR/bin/eaos-hook.sh"; chk "$CONFIG_DIR/bin/eaos_ledger.py"; chk "$CONFIG_DIR/bin/eaos_rules.py"; chk "$CONFIG_DIR/bin/eaos_reach.py"; chk "$CONFIG_DIR/bin/eaos_ask.py"; chk "$SKILL_DIR/SKILL.md"
+chk "$CONFIG_DIR/routing.yaml"; chk "$CONFIG_DIR/bin/eaos"; chk "$CONFIG_DIR/bin/eaos-hook.sh"; chk "$CONFIG_DIR/bin/eaos_ledger.py"; chk "$CONFIG_DIR/bin/eaos_rules.py"; chk "$CONFIG_DIR/bin/eaos_reach.py"; chk "$CONFIG_DIR/bin/eaos_ask.py"; chk "$CONFIG_DIR/bin/eaos_roles.py"; chk "$SKILL_DIR/SKILL.md"
 for c in "$EAOS_DIR"/eaos/checklists/*.md; do chk "$CONFIG_DIR/checklists/$(basename "$c")"; done
 leftover="$(find "$AGENTS_DIR" -maxdepth 1 -name 'agency-*.md' 2>/dev/null | wc -l | tr -d ' ')"
 printf "  \033[0;32m✓\033[0m %s files present; legacy agency-agents remaining: %s\n" "$okc" "$leftover"

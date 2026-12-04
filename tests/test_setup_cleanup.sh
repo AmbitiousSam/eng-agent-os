@@ -47,9 +47,14 @@ q="$(ls -d "$HOME_T"/eaos/quarantine/* 2>/dev/null | head -1)"
 [ -f "$q/agents/agency-foo.md" ] && ok "unlisted agency file quarantined" || bad "unlisted agency file not quarantined"
 grep -q "agents/architect.md" "$q/MANIFEST.txt" 2>/dev/null && ok "quarantine MANIFEST lists moved files" || bad "quarantine MANIFEST missing entries"
 [ -e "$HOME_T/agents/architect.md" ] && bad "customised persona still at legacy path" || ok "legacy path cleared"
-for f in commands/agentic-os.md agents/eaos-builder.md agents/eaos-checker.md agents/eaos-reader.md eaos/bin/eaos eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py eaos/routing.yaml; do
+for f in commands/agentic-os.md agents/eaos-builder.md agents/eaos-checker.md agents/eaos-reader.md eaos/bin/eaos eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py eaos/bin/eaos_ask.py eaos/bin/eaos_roles.py eaos/routing.yaml; do
   [ -e "$HOME_T/$f" ] && ok "installed: $f" || bad "missing after install: $f"
 done
+# models: under tiered, the installer writes each agent's model line from routing.yaml
+grep -q '^model: sonnet$' "$HOME_T/agents/eaos-builder.md" && ok "builder installed with model: sonnet" || bad "builder has no model: sonnet line"
+grep -q '^model: haiku$' "$HOME_T/agents/eaos-reader.md" && ok "reader installed with model: haiku" || bad "reader has no model: haiku line"
+grep -q '^model:' "$HOME_T/agents/eaos-checker.md" && bad "checker pins a model" || ok "checker installed with no model line"
+assert_eq "an agent file carries one model line at most" "1" "$(grep -c '^model:' "$HOME_T/agents/eaos-builder.md")"
 n_cl="$(ls "$HOME_T/eaos/checklists"/*.md 2>/dev/null | wc -l | tr -d ' ')"
 assert_eq "every repo checklist installed" "$(ls "$REPO/eaos/checklists"/*.md | wc -l | tr -d " ")" "$n_cl"
 echo "=== second run is a no-op ==="

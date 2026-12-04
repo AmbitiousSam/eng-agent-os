@@ -14,7 +14,7 @@ echo "EAOS doctor (v4)"
 echo "========================================"
 
 echo "Installation (~/.claude):"
-for f in commands/agentic-os.md eaos/routing.yaml eaos/bin/eaos eaos/bin/eaos-hook.sh eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py eaos/bin/eaos_ask.py \
+for f in commands/agentic-os.md eaos/routing.yaml eaos/bin/eaos eaos/bin/eaos-hook.sh eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py eaos/bin/eaos_ask.py eaos/bin/eaos_roles.py \
          agents/eaos-builder.md agents/eaos-reader.md agents/eaos-checker.md; do
   [ -e "$CLAUDE_DIR/$f" ] && pass "~/.claude/$f" || bad "~/.claude/$f missing — run ./setup.sh"
 done
@@ -38,13 +38,20 @@ if [ -e "$CLAUDE_DIR/commands/agentic-os.md" ]; then
   grep -q "^model:" "$CLAUDE_DIR/commands/agentic-os.md" && bad "front door pins a model — run ./setup.sh" || pass "front door pins no model"
 fi
 
-# models.mode=inherit: installed boundary agents must not pin a model
-mm="$(awk '/^models:/{f=1} f && /^  mode:/{print $2; exit}' "$EAOS_DIR/eaos/runtime/routing.yaml" 2>/dev/null)"
-if [ "${mm:-inherit}" = "inherit" ]; then
-  pinned=""
-  for a in eaos-builder eaos-reader eaos-checker; do grep -q "^model:" "$CLAUDE_DIR/agents/$a.md" 2>/dev/null && pinned="$pinned $a"; done
-  [ -z "$pinned" ] && pass "models.mode=inherit: no agent pins a model" || bad "agents pin a model under inherit:$pinned — run ./setup.sh"
-fi
+# models: each installed agent carries exactly the model line routing.yaml gives it
+wrong=""
+for a in eaos-builder eaos-reader eaos-checker; do
+  want="$(python3 - "$EAOS_DIR/eaos/runtime" "$a" <<'PY' 2>/dev/null
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import eaos_roles as M
+print(M.pin_for(M.read(os.path.join(sys.argv[1], "routing.yaml")), sys.argv[2]) or "")
+PY
+)"
+  have="$(awk '/^model:/{print $2; exit}' "$CLAUDE_DIR/agents/$a.md" 2>/dev/null)"
+  [ "$want" = "$have" ] || wrong="$wrong $a(has '${have:-none}', routing.yaml says '${want:-none}')"
+done
+[ -z "$wrong" ] && pass "agents run on the models routing.yaml names" || bad "agent model lines differ:$wrong — run ./setup.sh"
 
 echo "Leftovers from earlier versions:"
 left=0

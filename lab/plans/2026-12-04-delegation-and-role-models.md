@@ -290,7 +290,7 @@ git commit -m "feat(roles): read a model per unit kind and lead_edits from routi
 - Modify: `tests/validate-eaos.py` (REQUIRED, section 5)
 - Modify: `tests/test_setup_cleanup.sh`
 
-- [ ] **Step 1: Write the failing checks**
+- [x] **Step 1: Write the failing checks**
 
 In `tests/validate-eaos.py`, add `"runtime/eaos_roles.py", "runtime/eaos_ask.py"` to `REQUIRED`. After the block that ends with `err(f"routing.yaml failed to parse: {e}")`, add (it needs no PyYAML):
 
@@ -322,12 +322,12 @@ assert_eq "an agent file carries one model line at most" "1" "$(grep -c '^model:
 
 The file's later "second run is a no-op" check then also proves a second install does not add a second `model:` line.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `python3 tests/validate-eaos.py | tail -3; bash tests/test_setup_cleanup.sh | tail -6`
 Expected: the validator passes its new mode check (mode is still `inherit`); the setup test FAILs on `missing after install: eaos/bin/eaos_roles.py` and on the builder and reader model lines.
 
-- [ ] **Step 3: `routing.yaml`**
+- [x] **Step 3: `routing.yaml`**
 
 Replace the whole `models:` block (from `models:` to `  mode: inherit`) with:
 
@@ -361,7 +361,7 @@ In the `adapters:` `claude-code:` block add two lines after `unit_state_reaches_
     lead_edit_allowance: enforced         # guard -> eaos lead-edit; sed and redirects are not covered
 ```
 
-- [ ] **Step 4: `setup.sh`**
+- [x] **Step 4: `setup.sh`**
 
 Replace the loop body between `STRIP_TMP="$(mktemp -d)"` and `rm -rf "$STRIP_TMP"` with:
 
@@ -399,7 +399,7 @@ install_file "$EAOS_DIR/eaos/runtime/eaos_roles.py" "$CONFIG_DIR/bin/eaos_roles.
 
 In the `chk` line (190), add `chk "$CONFIG_DIR/bin/eaos_roles.py";` after `chk "$CONFIG_DIR/bin/eaos_ask.py";`.
 
-- [ ] **Step 5: the doctor**
+- [x] **Step 5: the doctor**
 
 In `eaos/runtime/eaos-doctor.sh:17` add `eaos/bin/eaos_roles.py` after `eaos/bin/eaos_ask.py`.
 
@@ -422,12 +422,12 @@ done
 [ -z "$wrong" ] && pass "agents run on the models routing.yaml names" || bad "agent model lines differ:$wrong — run ./setup.sh"
 ```
 
-- [ ] **Step 6: Run**
+- [x] **Step 6: Run**
 
 Run: `bash -n setup.sh && bash -n eaos/runtime/eaos-doctor.sh && python3 tests/validate-eaos.py | tail -1 && bash tests/test_setup_cleanup.sh | tail -3`
 Expected: validator `0 errors`; setup test all `ok`.
 
-- [ ] **Step 7: The gate, then commit**
+- [x] **Step 7: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 
