@@ -1467,7 +1467,7 @@ git commit -m "feat(units): a READY handoff runs the checks and rules itself and
 - Modify: `eaos/runtime/eaos-hook.sh` (guard block 59-124)
 - Modify: `tests/test_eaos_units.py`, `tests/test_eaos_hooks.sh`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/test_eaos_units.py`, above `if __name__`:
 
@@ -1546,12 +1546,12 @@ assert_eq "(lead) a file under .eaos is never counted or blocked" "0" "$HOOK_RC"
 
 `gj` sends no `tool_use_id`, so each call there counts on its own.
 
-- [ ] **Step 2: Run to see them fail**
+- [x] **Step 2: Run to see them fail**
 
 Run: `python3 tests/test_eaos_units.py LeadEdits 2>&1 | tail -3; bash tests/test_eaos_hooks.sh | grep "(lead)"`
 Expected: errors (`invalid choice: 'lead-edit'`); the third-edit assert FAILs with `0`.
 
-- [ ] **Step 3: the runtime verb**
+- [x] **Step 3: the runtime verb**
 
 Add above `def cmd_ctx(args):`:
 
@@ -1612,7 +1612,7 @@ In `build_parser`, after the `p_spawn.set_defaults(func=cmd_spawn)` line add:
 Run: `python3 tests/test_eaos_units.py LeadEdits 2>&1 | tail -3`
 Expected: `Ran 6 tests`, `OK`.
 
-- [ ] **Step 4: the guard calls it**
+- [x] **Step 4: the guard calls it**
 
 In `eaos/runtime/eaos-hook.sh`, replace the line
 
@@ -1683,12 +1683,12 @@ Add to the guard's header comment (the block starting `# ---- guard: two boundar
 # (3) THE LEAD'S OWN EDITS: see below the python block.
 ```
 
-- [ ] **Step 5: Run**
+- [x] **Step 5: Run**
 
 Run: `bash -n eaos/runtime/eaos-hook.sh && bash tests/test_eaos_hooks.sh | tail -2`
 Expected: all ok, including the earlier `(q)` scenario-store and pen scenarios (the python block's exit 2 still blocks through `|| exit $?`).
 
-- [ ] **Step 6: The gate, then commit**
+- [x] **Step 6: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 

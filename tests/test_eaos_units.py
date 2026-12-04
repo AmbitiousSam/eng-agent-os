@@ -269,5 +269,57 @@ class Handoff(UnitCase):
         self.assertIn("failed", out)
 
 
+class LeadEdits(UnitCase):
+    def edit(self, key=None, sid="s1", path="src/plan.ts"):
+        args = ["lead-edit", "--session", sid, "--file", os.path.join(self.cwd, path)]
+        return self.eaos(*(args + (["--idempotency-key", key] if key else [])))
+
+    def test_two_are_allowed_and_the_third_is_refused(self):
+        t = self.start("--session", "s1")
+        self.assertEqual(self.edit("k1")[0], 0)
+        self.assertEqual(self.edit("k2")[0], 0)
+        rc, out, _ = self.edit("k3")
+        self.assertEqual(rc, 1)
+        self.assertIn("LEAD EDITS", out)
+        self.assertIn("unit start", out)
+        st = self.state(t)
+        self.assertEqual(len(st["lead_edits"]), 2)
+        self.assertEqual(st["lead_edits_refused"], 1)
+
+    def test_the_same_call_seen_twice_counts_once(self):
+        t = self.start("--session", "s1")
+        self.edit("k1")
+        self.edit("k1")
+        self.assertEqual(len(self.state(t)["lead_edits"]), 1)
+
+    def test_while_a_unit_holds_the_pen_nothing_is_counted(self):
+        t = self.start("--session", "s1")
+        self.unit(t, "--decided", "none")
+        for k in ("k1", "k2", "k3"):
+            self.assertEqual(self.edit(k)[0], 0)
+        self.assertEqual(self.state(t).get("lead_edits") or [], [])
+
+    def test_eaos_own_files_and_files_outside_are_not_counted(self):
+        t = self.start("--session", "s1")
+        self.assertEqual(self.edit("k1", path=".eaos/notes.md")[0], 0)
+        self.assertEqual(self.eaos("lead-edit", "--session", "s1", "--file", "/tmp/elsewhere.txt")[0], 0)
+        self.assertEqual(self.state(t).get("lead_edits") or [], [])
+
+    def test_a_session_with_no_task_and_a_task_without_the_gate_are_left_alone(self):
+        self.assertEqual(self.edit("k1", sid="nobody")[0], 0)
+        self.eaos("task", "new", "old shape", "--session", "s2")
+        for k in ("a", "b", "c"):
+            self.assertEqual(self.edit(k, sid="s2")[0], 0)
+
+    def test_no_limit_in_routing_means_no_limit(self):
+        path = os.path.join(self.tmp.name, "routing.yaml")
+        with open(path, "w") as f:
+            f.write("models:\n  mode: tiered\n")
+        self.env["EAOS_ROUTING"] = path
+        self.start("--session", "s1")
+        for k in ("a", "b", "c", "d"):
+            self.assertEqual(self.edit(k)[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

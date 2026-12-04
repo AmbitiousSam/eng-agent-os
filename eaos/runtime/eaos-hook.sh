@@ -47,7 +47,7 @@ esac
 
 command -v python3 >/dev/null 2>&1 || exit 0
 
-# ---- guard: two boundaries that were advisory until a hook could hold them ----------------
+# ---- guard: three boundaries that were advisory until a hook could hold them ----------------
 # (1) SCENARIO STORE. Nobody needs direct file access to it: the lead writes scenarios and the
 #     checker reads them through `eaos scenario ...`, whose command text never names the path.
 #     Any Read/Grep/Glob/Edit/Write aimed inside it, or a Bash command that names it, is refused.
@@ -55,9 +55,11 @@ command -v python3 >/dev/null 2>&1 || exit 0
 # (2) THE PEN. One writer per workspace: an Edit/Write is refused when the workspace lease is
 #     held by a DIFFERENT active task than the one this session is bound to. No lease, no
 #     binding, or a file outside any EAOS workspace = allowed. `sed`/redirects are not covered.
+# (3) THE LEAD'S OWN EDITS: see below the python block.
 # Fails open on anything unexpected. Exit 2 blocks and shows stderr to the model.
 if [ "$mode" = "guard" ]; then
-  HOOK_JSON="$(cat)" CLAUDE_HOME_DIR="${CLAUDE_HOME:-$HOME/.claude}" python3 - <<'PY' || exit $?
+  HOOK_JSON="$(cat)"
+  le="$(HOOK_JSON="$HOOK_JSON" CLAUDE_HOME_DIR="${CLAUDE_HOME:-$HOME/.claude}" python3 - <<'PY'
 import json, os, sys
 try:
     d = json.loads(os.environ.get("HOOK_JSON") or "{}")
@@ -101,6 +103,9 @@ try:
         cur = nxt
     if not ws or os.path.abspath(target).startswith(os.path.join(ws, ".eaos") + os.sep):
         sys.exit(0)
+    # for the lead_edits count below: the workspace, the file, the session, the tool call
+    for part in (ws, os.path.abspath(target), sid, str(d.get("tool_use_id") or "")):
+        print(part.replace("\n", " "))
     with open(os.path.join(ws, ".eaos", "writer.json"), encoding="utf-8") as f:
         lease = json.load(f) or {}
     holder = lease.get("task")
@@ -120,6 +125,25 @@ except SystemExit:
 except Exception:
     sys.exit(0)
 PY
+)" || exit $?
+  # (3) THE LEAD'S OWN EDITS. On a gated task, with no unit holding the pen, the edit past
+  #     `lead_edits` in routing.yaml is refused: a builder makes the rest. The runtime decides;
+  #     only its named verdict blocks, anything else fails open.
+  [ -n "$le" ] || exit 0
+  { IFS= read -r le_ws; IFS= read -r le_file; IFS= read -r le_sid; IFS= read -r le_key; } <<<"$le"
+  [ -n "${le_ws:-}" ] && [ -n "${le_file:-}" ] || exit 0
+  g_home="${CLAUDE_HOME:-$HOME/.claude}"
+  g_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+  g_bin=""
+  if [ -f "$g_home/eaos/bin/eaos" ]; then g_bin="$g_home/eaos/bin/eaos"
+  elif [ -n "$g_dir" ] && [ -f "$g_dir/eaos" ]; then g_bin="$g_dir/eaos"; fi
+  [ -n "$g_bin" ] || exit 0
+  out="$(cd "$le_ws" 2>/dev/null && python3 "$g_bin" lead-edit --session "${le_sid:-}" --file "$le_file" \
+         --idempotency-key "hook:${le_key:-}" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 1 ]; then
+    case "$out" in *"LEAD EDITS"*) printf '%s\n' "$out" >&2; exit 2 ;; esac
+  fi
   exit 0
 fi
 

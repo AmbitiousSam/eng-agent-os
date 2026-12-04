@@ -718,6 +718,22 @@ assert_contains "(model) the refusal names the model to pass" "$HOOK_ERR" "model
 run_hook pretool "$(sj "$PROJ" "$TM" "haiku")"
 assert_eq "(model) the same spawn with model haiku is allowed" "0" "$HOOK_RC"
 
+# (lead) the lead's own edits on a gated task: two pass, the third is blocked, a unit lifts it
+new_project 5
+TL="$( cd "$PROJ" && python3 "$EAOS" task new "lead edits" --brief --paths a.txt --criterion "AC-1: a is b" --session s1 | grep -E '^T-[0-9]+$' )"
+run_hook guard "$(gj Edit file_path "$PROJ/a.txt" s1 "$PROJ")"
+assert_eq "(lead) first edit by the lead is allowed" "0" "$HOOK_RC"
+run_hook guard "$(gj Write file_path "$PROJ/b.txt" s1 "$PROJ")"
+assert_eq "(lead) second edit by the lead is allowed" "0" "$HOOK_RC"
+run_hook guard "$(gj Edit file_path "$PROJ/c.txt" s1 "$PROJ")"
+assert_eq "(lead) third edit by the lead is blocked" "2" "$HOOK_RC"
+assert_contains "(lead) the refusal says to start a unit" "$HOOK_ERR" "unit start"
+( cd "$PROJ" && python3 "$EAOS" unit start "$TL" --kind build --title "the rest" --decided none >/dev/null )
+run_hook guard "$(gj Edit file_path "$PROJ/c.txt" s1 "$PROJ")"
+assert_eq "(lead) with a unit holding the pen the edit is allowed" "0" "$HOOK_RC"
+run_hook guard "$(gj Edit file_path "$PROJ/.eaos/$TL/artifacts/x.md" s1 "$PROJ")"
+assert_eq "(lead) a file under .eaos is never counted or blocked" "0" "$HOOK_RC"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"

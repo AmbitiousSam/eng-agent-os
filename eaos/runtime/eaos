@@ -3512,6 +3512,48 @@ def cmd_writer(args):
 
 # ---- context record (C-4, advisory)
 
+def cmd_lead_edit(args):
+    """`eaos lead-edit --session <id> --file <path>`: the guard hook's call before an Edit or
+    Write. It counts the lead's own edits to project files on a gated task and refuses the one
+    past `lead_edits` in routing.yaml. An edit made while a unit of this task holds the pen is
+    the unit's, and is not counted. Anything it cannot tell (no limit set, no task for this
+    session, no gate, a goal, a file outside the project or under .eaos) is allowed."""
+    M, routing = _roles()
+    limit = routing.get("lead_edits")
+    if limit is None:
+        sys.exit(0)
+    task_id, _ = resolve_hook_task(args.session if SESSION_ID_RE.match(args.session or "") else None)
+    if not task_id:
+        sys.exit(0)
+    rel = os.path.relpath(os.path.realpath(os.path.abspath(args.file)), os.path.realpath(os.getcwd()))
+    if rel.startswith("..") or rel.split(os.sep)[0] == ".eaos":
+        sys.exit(0)
+    key = args.idempotency_key if args.idempotency_key not in (None, "", "hook:") else None
+    with project_lock(), task_lock(task_id):
+        state = load_state(task_id)
+        if not (state.get("gate") or {}).get("on") or state.get("kind") == "goal":
+            sys.exit(0)
+        w = read_writer() or {}
+        holder = (state.get("units") or {}).get(w.get("unit"), {}) if w.get("task") == task_id else {}
+        if holder.get("status") in ("active", "stale", "asked"):
+            sys.exit(0)
+        done = state.setdefault("lead_edits", [])
+        if key and any(e.get("key") == key for e in done):
+            sys.exit(0)
+        if len(done) >= limit:
+            if not (key and key in (state.get("lead_edits_refused_keys") or [])):
+                state["lead_edits_refused"] = state.get("lead_edits_refused", 0) + 1
+                if key:
+                    state["lead_edits_refused_keys"] = (state.get("lead_edits_refused_keys") or [])[-20:] + [key]
+                save_state(task_id, state)
+            print(f"LEAD EDITS: {task_id}: you have made {len(done)} edit(s) yourself and routing.yaml allows "
+                  f"{limit}. A builder makes the rest: eaos unit start {task_id} --kind build|edit "
+                  f"--title \"<item>\" --criterion AC-n --decided \"<what you settled>\"")
+            sys.exit(1)
+        done.append({"file": rel, "at": now_iso(), "key": key})
+        save_state(task_id, state)
+    sys.exit(0)
+
 def cmd_ctx(args):
     with task_lock(args.id):
         state = load_state(args.id)
@@ -5530,6 +5572,11 @@ def build_parser():
     p_spawn.add_argument("--unit", default=None, help="T-nnn/U-nnn, read from the brief in the spawn's prompt")
     p_spawn.add_argument("--idempotency-key", dest="idempotency_key", default=None)
     p_spawn.set_defaults(func=cmd_spawn)
+    p_le = sub.add_parser("lead-edit", help="the guard hook's count of the lead's own edits")
+    p_le.add_argument("--session", default=None)
+    p_le.add_argument("--file", required=True)
+    p_le.add_argument("--idempotency-key", dest="idempotency_key", default=None)
+    p_le.set_defaults(func=cmd_lead_edit)
 
     p_loop = sub.add_parser("loopback")
     p_loop.add_argument("id")
