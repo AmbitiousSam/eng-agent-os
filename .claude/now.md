@@ -1,10 +1,33 @@
 # Now — EAOS
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-04_
+
+## Next: execute the delegation plan (2026-12-04)
+Designed with Siva, approved, planned. **Nothing built, no runs.** Start from
+`.claude/handoff.md`; it has the task table, how to run it and what is not verified.
+- Spec `lab/specs/2026-12-04-delegation-and-role-models-design.md`, plan
+  `lab/plans/2026-12-04-delegation-and-role-models.md` (13 tasks, 8 parts). Both committed on
+  `feat/gate-and-learned-rules` with this note, one commit above `95efcd3`; no code changed.
+- What it builds: the runtime writes the builder's brief (the ask, criteria, decided, unknown, rules); a
+  builder can stop with a question and go on after `unit answer`; a READY handoff runs the checks and rules
+  itself and prints a five-line final message; `unit start` claims the pen; `eaos index` names an index that
+  already exists; a model per unit kind in `routing.yaml`; the guard counts the lead's own edits.
+- Decided: lead delegates by default (`lead_edits: 2`); lead and checker inherit, `build` sonnet, `edit` and
+  `read` haiku, `map` sonnet, `mode: inherit` is the way back; a builder asks "narrow, early"; the host
+  advisor is neither set nor stripped. No Haiku run is on record: those defaults are judged in real use.
+- This replaces the unbuilt `2026-11-27-builder-first-design.md` and the note that delegation is unnecessary
+  for simple work. A unit turn cost 22.7k against the lead's 52k on the same model.
+- Execution chosen by Siva: a fresh session, branch `feat/delegation-and-role-models`, one subagent at a
+  time, local commits, no push, `./setup.sh` only at Task 12 on a yes.
+- Verified so far: `eaos_roles.py` and six tests (Python 3.13 and 3.9.6); the new front door is about 1,992
+  tokens. Every runtime, hook and installer change in the plan is unrun.
+- **After it is merged: Claude plugin packaging.** Siva's directory submission blocked on a missing
+  `plugin.json` (it validated `main`, v4.5.8). No stub manifest; own branch and spec; read the host's plugin
+  documentation first. "Auto-publish passing versions" is ticked there; unticking was suggested, not answered.
 
 ## State
-- **Installed on this machine: branch `feat/gate-and-learned-rules`, the one-prompt build** (over v4.5.8), installed
-  2026-11-30 with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
+- **Installed on this machine: branch `feat/gate-and-learned-rules`, the one-prompt build** (over v4.5.8), content
+  of `a5fb390`, with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
   Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
 - `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
 - Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 167, reach 90, ask reader 14, hooks 133, installer 37, validator 140).
@@ -45,8 +68,9 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. Push or merge `feat/gate-and-learned-rules` (local only, HEAD `edf8167` plus this note). Yes or no to the
-   Opus-lead feature.
+0. Push or merge `feat/gate-and-learned-rules` (local only, one commit above `95efcd3`). The Opus-lead question is
+   answered by the 2026-12-04 design. New: install the delegation build after Task 12's replay; untick
+   auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own

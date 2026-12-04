@@ -242,3 +242,24 @@ off by up to 2 times. (4) Every report ended with another proposed run; Siva: "w
 **What held up:** telling the lead specific things early changes the work; checking late on the same weak model
 does not.
 **Next:** real use. Read `.eaos/` after about ten real tasks. No floor runs unless one would change a decision.
+
+## 2026-12-03 to 2026-12-04: delegation and role models, designed and planned
+
+**Designed with Siva, no code, no runs.** Spec `lab/specs/2026-12-04-delegation-and-role-models-design.md`:
+the runtime writes the builder's brief; a builder may ask once before its first edit and once more for a hard
+conflict; a unit's final message is the deliverable; a `map` reader explores first and `eaos index` names an
+index that already exists; a model per unit kind in `routing.yaml` (lead and checker inherit, build sonnet,
+mechanical edits and lookups haiku); `lead_edits: 2`, then the guard says "start a unit".
+**Planned.** `lab/plans/2026-12-04-delegation-and-role-models.md`, 13 tasks. Only `eaos_roles.py` with its six
+tests and the front door's size (about 1,992 tokens) were run; every runtime, hook and installer change is
+unrun. Reading the code changed eight points of the spec (the mode is `tiered`; the installer writes the model
+line; `--decided` only on a gated task; READY also refused for a broken learned rule).
+**Mistakes.** (1) I told Siva a small edit is cheaper done by the lead; they asked "why must lead edit?", and
+the records said the opposite (a unit turn 22.7k, a lead turn 52k). The design became delegate by default.
+(2) The handoff said checker = inherit reverses the never-pin rule; the records show inherit was already
+Siva's answer, and the builder and reader pins are what reverse it. (3) The spec named a mode `roles` before
+I had read that the validator and installer already know `tiered`.
+**Also.** Siva's Claude plugin directory submission blocked on a missing `plugin.json`; it validated `main`
+(v4.5.8). Decided: delegation first, merged, then real plugin packaging on its own branch; no stub manifest.
+**Next:** a fresh session executes the plan from `.claude/handoff.md`, one subagent at a time, then asks
+before installing.
