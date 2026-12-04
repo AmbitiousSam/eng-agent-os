@@ -2949,9 +2949,84 @@ def _unit_answer(args):
     sys.exit(0)
 
 
+def _handoff_gate(args):
+    """What a READY handoff of a writing unit is held against on a gated task: the
+    repository's checks for what the task changed, and the learned rules. Run before any lock
+    is taken, because each check takes the task lock itself. The checks are the ones `finish`
+    runs, through `eaos check`, so a check that passes here is not run again by `finish` on
+    the same tree. -> None when there is nothing to hold it against (no gate, not a writing
+    unit, no such unit); else {"files": [...] or None, "problems": [...], "checks": [...]}."""
+    state = load_state(args.id)
+    u = (state.get("units") or {}).get(args.uid)
+    gate = state.get("gate") or {}
+    if not u or u.get("kind") not in WRITING_KINDS or not gate.get("on"):
+        return None
+    R, repo, user, problem = _load_rules(strict=False)
+    if problem:
+        return {"files": None, "problems": [_rules_problem_line(problem)], "checks": []}
+    X = _mod("eaos_reach")
+    cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+    base = gate.get("baseline") or {}
+    claimed = _claimed(R, base, state.get("paths"))
+    ch = X.change(dict(base, dirty={p: h for p, h in base["dirty"].items() if p not in claimed}) if claimed else base)
+    if ch.get("error"):
+        return {"files": None, "problems": [_one_line(f"what changed could not be read: {ch['error']}", 300)],
+                "checks": []}
+    files = ch["files"]
+    applied = R.apply(R.active_rules(repo, user), files, ch["added"], set())
+    to_run = (R.checks_for(repo, files) + [{"name": r["id"], "category": r.get("category") or "other", "cmd": r["cmd"]}
+                                           for r in applied["require"]]) if files else []
+    me = [sys.executable, os.path.abspath(__file__)]
+    current = compute_snapshot(cfg)
+    start = _read_start_checks(args.id)
+    problems, ran, seen = [], [], set()
+    for c in to_run:
+        if c["cmd"] in seen:
+            continue
+        seen.add(c["cmd"])
+        here = [rec for rec in state.get("checks", []) if rec.get("cmd") == c["cmd"] and rec.get("stable")
+                and rec.get("snapshot_after") == current]
+        if any(rec.get("exit") == 0 for rec in here):
+            ran.append(f"{c['name']} passed")
+            continue
+        if any(rec.get("as_before") for rec in here):
+            ran.append(f"{c['name']} fails as it did before the task")
+            continue
+        cat = c["category"] if c["category"] in CHECK_CATEGORIES else "other"
+        r = subprocess.run(me + ["check", args.id, "--category", cat, "--unit", args.uid, "--timeout",
+                                 str(GATE_CHECK_TIMEOUT), "--cmd", c["cmd"]], capture_output=True, text=True)
+        if r.returncode == 0:
+            ran.append(f"{c['name']} passed")
+            continue
+        said = _failed_check(args.id, R, c, start.get(c["cmd"]),
+                             (r.stdout.strip().splitlines() or ["no output"])[-1], current)
+        if said is None:
+            ran.append(f"{c['name']} fails as it did before the task")
+        else:
+            ran.append(f"{c['name']} FAILED")
+            problems += said
+    problems += [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. Why: {v['rule'].get('why') or '-'}"
+                 for v in applied["violations"]]
+    return {"files": files, "problems": problems, "checks": ran}
+
+def handoff_message(u, status, pre, assumed, not_done):
+    """A unit's final message, built by the runtime: the unit returns it unchanged and the lead
+    reads it instead of working the unit's result out again."""
+    files = (pre or {}).get("files")
+    if files is None:
+        changed = "not read"
+    else:
+        changed = ", ".join(files[:12]) + (f" (+{len(files) - 12} more)" if len(files) > 12 else "") or "nothing"
+    return [f"{u['id']} {status}",
+            f"Changed: {changed}",
+            "Checks: " + ("; ".join((pre or {}).get("checks") or []) or "none ran here"),
+            "Assumed: " + ("; ".join(assumed) or "none"),
+            "Not done: " + ("; ".join(not_done) or "none")]
+
 def cmd_unit(args):
     if args.unit_cmd == "answer":
         return _unit_answer(args)
+    pre = _handoff_gate(args) if args.unit_cmd == "handoff" and args.ready else None
     cfg = load_config()
     # Canonical lock order project -> task, taken BEFORE the first mutation (v4 review 2,
     # finding 2: a blocked handoff saved task state, then blocked on the project lock while
@@ -3084,6 +3159,8 @@ def cmd_unit(args):
                           "unstable": f"the latest '{cat}' check changed product files"}[status]
                 problems.append(f"required '{cat}' evidence for snapshot "
                                 f"{snapshot_short(current)}: {detail}")
+            if pre:
+                problems += pre["problems"]
             pending = unreconciled_entries(state, u)
             if pending:
                 problems.append("unreconciled in-scope board changes since this unit "
@@ -3093,12 +3170,17 @@ def cmd_unit(args):
                 print("HANDOFF REFUSED (not ready):")
                 for p in problems:
                     print(f"  - {p}")
-                print("A blocked handoff is always available: --blocked --reason '<why>'")
+                print("Fix it and hand off again. If the fix must leave your paths or break a rule, ask: "
+                      "--question \"...\". A blocked handoff is always available: --blocked --reason '<why>'")
                 sys.exit(1)
             u["status"] = "ready"
+            assumed = [_one_line(a, 300) for a in (args.assumed or []) if a and a.strip()]
+            not_done = [_one_line(a, 300) for a in (args.not_done or []) if a and a.strip()]
             u["handoff"] = {"kind": "ready", "at": ts, "snapshot": current,
                             "seq": next_seq(state), "waived": waived,
-                            "waive_reason": args.reason if waived else None}
+                            "waive_reason": args.reason if waived else None,
+                            "assumed": assumed, "not_done": not_done,
+                            "changed": (pre or {}).get("files")}
             save_state(args.id, state)
             release_workspace_writer(args.id, args.uid)
             warroom_log(args.id, f"[{ts}] UNIT HANDOFF {args.uid} READY snapshot="
@@ -3106,6 +3188,10 @@ def cmd_unit(args):
                                   + (f" WAIVED={waived} reason={args.reason}" if waived else ""))
             print(f"OK: {args.uid} READY for review at snapshot {snapshot_short(current)}"
                   + (f" — WAIVED {waived} (auditable; completion will be CONDITIONAL)" if waived else ""))
+            if pre is not None:
+                for line in handoff_message(u, "READY", pre, assumed, not_done):
+                    print(line)
+                print("Return the five lines above unchanged, and nothing else.")
             sys.exit(0)
 
 def unreconciled_entries(state, unit):

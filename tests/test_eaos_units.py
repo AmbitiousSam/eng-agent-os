@@ -214,5 +214,60 @@ class AskPath(UnitCase):
         self.assertIn("exactly one", err)
 
 
+class Handoff(UnitCase):
+    def test_ready_runs_the_checks_and_prints_the_message(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready",
+                                 "--assumed", "2 is a number", "--not-done", "the docs still say 1")
+        self.assertEqual(rc, 0, out + err)
+        lines = out.splitlines()
+        at = lines.index("U-001 READY")
+        self.assertTrue(lines[at + 1].startswith("Changed: "))
+        self.assertIn("src/plan.ts", lines[at + 1])
+        self.assertTrue(lines[at + 2].startswith("Checks: "))
+        self.assertIn("passed", lines[at + 2])
+        self.assertEqual(lines[at + 3], "Assumed: 2 is a number")
+        self.assertEqual(lines[at + 4], "Not done: the docs still say 1")
+        st = self.state(t)
+        self.assertEqual(st["units"]["U-001"]["status"], "ready")
+        self.assertEqual(st["units"]["U-001"]["handoff"]["assumed"], ["2 is a number"])
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+
+    def test_finish_does_not_run_a_check_again_on_the_same_tree(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
+        before = len(self.state(t)["checks"])
+        self.assertGreater(before, 0)
+        self.eaos("finish", t, "--verdict", "AC-1=verified: read src/plan.ts, the plan is 2")
+        self.assertEqual(len(self.state(t)["checks"]), before)
+
+    def test_ready_is_refused_for_a_broken_learned_rule(self):
+        t = self.start("--learn", json.dumps({"form": "forbid", "scope": ["src/**"],
+                                              "pattern": "eslint-disable", "why": "fix it, do not silence it"}))
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "// eslint-disable-next-line\nexport const plan = 2\n")
+        rc, out, _ = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 1)
+        self.assertIn("HANDOFF REFUSED", out)
+        self.assertIn("(forbid)", out)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "active")
+
+    def test_ready_is_refused_for_a_check_the_task_broke(self):
+        self.write("package.json", json.dumps({"scripts": {"lint": "true", "test": "test ! -f src/broken"}}))
+        self.commit("a test that fails when src/broken exists")
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.write("src/broken", "x")
+        rc, out, _ = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 1)
+        self.assertIn("HANDOFF REFUSED", out)
+        self.assertIn("failed", out)
+
+
 if __name__ == "__main__":
     unittest.main()

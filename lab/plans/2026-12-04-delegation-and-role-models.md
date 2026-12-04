@@ -1236,7 +1236,7 @@ git commit -m "feat(units): a builder can ask; the lead's answer is a board deci
 - Modify: `eaos/runtime/eaos` (`cmd_unit` top and `--ready` branch)
 - Modify: `tests/test_eaos_units.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/test_eaos_units.py`, above `if __name__`:
 
@@ -1296,12 +1296,12 @@ class Handoff(UnitCase):
         self.assertIn("failed", out)
 ```
 
-- [ ] **Step 2: Run to see them fail**
+- [x] **Step 2: Run to see them fail**
 
 Run: `python3 tests/test_eaos_units.py Handoff 2>&1 | tail -4`
 Expected: FAIL (`'U-001 READY' is not in list`; the two refusals exit 0 or 1 for the wrong reason).
 
-- [ ] **Step 3: the checks and rules, run before any lock**
+- [x] **Step 3: the checks and rules, run before any lock**
 
 Add above `def cmd_unit(args):`:
 
@@ -1381,7 +1381,7 @@ def handoff_message(u, status, pre, assumed, not_done):
             "Not done: " + ("; ".join(not_done) or "none")]
 ```
 
-- [ ] **Step 4: `cmd_unit` uses them**
+- [x] **Step 4: `cmd_unit` uses them**
 
 At the top of `cmd_unit`, after the `answer` lines from Task 5 and before `cfg = load_config()`, add:
 
@@ -1440,14 +1440,14 @@ Directly before the final `sys.exit(0)` of the `--ready` branch add:
                 print("Return the five lines above unchanged, and nothing else.")
 ```
 
-- [ ] **Step 5: Run**
+- [x] **Step 5: Run**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -3`
 Expected: `Ran 23 tests`, `OK`.
 
 If `test_ready_is_refused_for_a_check_the_task_broke` fails because the drafted rules file names its test check differently, read `eaos.rules.json` in the test's repository and keep the assertion on `HANDOFF REFUSED` and `failed` only; do not weaken the runtime.
 
-- [ ] **Step 6: The gate, then commit**
+- [x] **Step 6: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 
