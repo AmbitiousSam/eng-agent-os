@@ -1710,10 +1710,10 @@ def require_status(state):
     units = state.get("units", {}) or {}
     unfinished = [f"{u['id']} is {u['status'].upper()}"
                   + (f" ({(u.get('handoff') or {}).get('reason')})" if u.get('status') == 'blocked' else "")
-                  for u in units.values() if u.get("status") in ("active", "stale", "blocked")]
+                  for u in units.values() if u.get("status") in ("active", "stale", "blocked", "asked")]
     if unfinished:
         return (False, "unit(s) not finished: " + "; ".join(unfinished) +
-                " — hand each off as READY, or `eaos unit cancel --reason` if it is out of "
+                " — hand each off as READY, answer one that ASKED (`eaos unit answer`), or `eaos unit cancel --reason` if it is out of "
                 "scope", [], [])
     live_builds = [u for u in units.values()
                    if u.get("kind") in WRITING_KINDS and u.get("status") != "cancelled"]
@@ -2908,7 +2908,50 @@ def unit_brief_lines(task_id, state, u):
                  f"[--not-done \"...\"]; return what it prints, unchanged.")
     return lines
 
+def _unit_answer(args):
+    """`eaos unit answer <task> <unit> --text ... [--from person]`: the lead's answer to a unit
+    that asked. The unit is active again, and each answer goes on the board as a decision, so
+    a sibling and the checker see it. The board is written after the locks are let go: `board
+    post` takes them itself."""
+    answers = [_one_line(a, 320) for a in (args.text or []) if a and a.strip()]
+    if not answers:
+        die("unit answer: --text is empty", 2)
+    with project_lock(), task_lock(args.id):
+        state = load_state(args.id)
+        u = units_of(state).get(args.uid)
+        if not u:
+            die(f"no such unit: {args.uid}", 2)
+        open_q = next((q for q in reversed(u.get("questions") or []) if not q.get("answered")), None)
+        if u.get("status") != "asked" or open_q is None:
+            print(f"ANSWER REFUSED: {args.uid} did not ask (it is {u.get('status')}).")
+            sys.exit(1)
+        ts = now_iso()
+        open_q["answered"] = {"at": ts, "by": args.from_, "text": answers}
+        u.setdefault("answers", []).extend(answers)
+        u["status"] = "active"
+        u["handoff"] = None
+        asks = state.setdefault("asks", {"lead": 0, "person": 0})
+        asks[args.from_] = asks.get(args.from_, 0) + 1
+        scope = ",".join(u.get("scope") or [])
+        save_state(args.id, state)
+        warroom_log(args.id, f"[{ts}] UNIT ANSWER {args.uid} by={args.from_} x{len(answers)}")
+    me = [sys.executable, os.path.abspath(__file__)]
+    lost = 0
+    for a in answers:
+        r = subprocess.run(me + ["board", "post", args.id, "--type", "decision", "--unit", args.uid,
+                                 "--summary", _one_line(f"answer to {args.uid} ({args.from_}): {a}", 400)]
+                           + (["--scope", scope] if scope else []), capture_output=True, text=True)
+        lost += r.returncode != 0
+    print(f"OK: {args.uid} answered by the {args.from_} and active again"
+          + (f" ({lost} answer(s) could not be put on the board; the unit's brief still carries them)" if lost else ""))
+    print(f"Continue the same builder with the answer. A host that cannot: spawn again with "
+          f"`eaos unit brief {args.id} {args.uid}`.")
+    sys.exit(0)
+
+
 def cmd_unit(args):
+    if args.unit_cmd == "answer":
+        return _unit_answer(args)
     cfg = load_config()
     # Canonical lock order project -> task, taken BEFORE the first mutation (v4 review 2,
     # finding 2: a blocked handoff saved task state, then blocked on the project lock while
@@ -2982,8 +3025,27 @@ def cmd_unit(args):
             print(f"OK: {args.uid} cancelled ({args.reason})")
             sys.exit(0)
         if args.unit_cmd == "handoff":
-            if bool(args.ready) == bool(args.blocked):
-                die("unit handoff: need exactly one of --ready or --blocked --reason", 2)
+            asking = [q.strip() for q in (args.question or []) if q and q.strip()]
+            if sum(map(bool, (args.ready, args.blocked, asking))) != 1:
+                die("unit handoff: need exactly one of --ready, --blocked --reason, or --question", 2)
+            if asking:
+                if len(u.get("questions") or []) >= MAX_UNIT_ASKS:
+                    print(f"QUESTION REFUSED: {args.uid} has asked {MAX_UNIT_ASKS} times. Decide, and say so "
+                          f"with --ready --assumed \"...\", or hand off --blocked --reason \"...\".")
+                    sys.exit(1)
+                asking = [_one_line(q, 400) for q in asking]
+                u["status"] = "asked"
+                u.setdefault("questions", []).append({"at": ts, "seq": next_seq(state), "text": asking,
+                                                      "answered": None})
+                u["handoff"] = {"kind": "question", "at": ts, "seq": next_seq(state)}
+                save_state(args.id, state)      # the pen stays with the unit: it goes on after the answer
+                warroom_log(args.id, f"[{ts}] UNIT HANDOFF {args.uid} QUESTION x{len(asking)}")
+                print(f"{args.uid} QUESTION")
+                for i, q in enumerate(asking, 1):
+                    print(f"Q{i}: {q}")
+                print("Stop here and return these lines unchanged. You keep the pen; you go on when "
+                      "the lead answers.")
+                sys.exit(0)
             if args.blocked:
                 if not args.reason:
                     die("unit handoff: --blocked requires --reason", 2)
@@ -3579,7 +3641,7 @@ def print_packet(task_id, state, cfg):
         if len(criteria) > 15:
             print(f"  (+{len(criteria) - 15} more)")
     units = units_of(state)
-    live = [u for u in units.values() if u.get("status") in ("active", "stale", "ready")]
+    live = [u for u in units.values() if u.get("status") in ("active", "stale", "ready", "asked")]
     if live:
         print("units:")
         for u in live[:8]:
@@ -3624,6 +3686,10 @@ def print_packet(task_id, state, cfg):
     for u in units.values():
         if u.get("status") == "ready":
             nxt.append(f"check {u['id']} (ready for review)")
+    for u in units.values():
+        if u.get("status") == "asked":
+            q = next((x for x in reversed(u.get("questions") or []) if not x.get("answered")), {})
+            nxt.append(_one_line(f"answer {u['id']} (it asked: {'; '.join(q.get('text') or [])})", 300))
     if not ok:
         nxt.append("resolve: " + reason)
     print("next: " + ("; ".join(nxt) if nxt else "continue the current unit"))
@@ -5487,6 +5553,12 @@ def build_parser():
     p_uh.add_argument("--ready", action="store_true")
     p_uh.add_argument("--blocked", action="store_true")
     p_uh.add_argument("--reason", default=None)
+    p_uh.add_argument("--question", action="append", default=None,
+                      help="ask the lead (repeatable: one batch); the unit waits and keeps the pen")
+    p_uh.add_argument("--assumed", action="append", default=None,
+                      help="something the unit decided for itself (repeatable)")
+    p_uh.add_argument("--not-done", dest="not_done", action="append", default=None,
+                      help="something asked of the unit that it did not do (repeatable)")
     p_uh.add_argument("--waive", default=None,
                       help="comma-separated required check categories to waive for THIS "
                            "handoff; needs --reason; auditable; completion becomes CONDITIONAL")
@@ -5500,6 +5572,12 @@ def build_parser():
     p_ub.add_argument("id")
     p_ub.add_argument("uid")
     p_ub.set_defaults(func=cmd_unit)
+    p_ua = unit_sub.add_parser("answer")
+    p_ua.add_argument("id")
+    p_ua.add_argument("uid")
+    p_ua.add_argument("--text", action="append", required=True, help="one answer (repeatable)")
+    p_ua.add_argument("--from", dest="from_", choices=("lead", "person"), default="lead")
+    p_ua.set_defaults(func=cmd_unit)
 
     p_board = sub.add_parser("board")
     board_sub = p_board.add_subparsers(dest="board_cmd", required=True)

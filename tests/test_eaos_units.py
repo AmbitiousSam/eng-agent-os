@@ -136,5 +136,83 @@ class SpawnModel(UnitCase):
         self.assertEqual(rc, 0, out)
 
 
+class AskPath(UnitCase):
+    def ask(self, t, *qs):
+        args = []
+        for q in qs:
+            args += ["--question", q]
+        return self.eaos("unit", "handoff", t, "U-001", *args)
+
+    def test_a_question_makes_the_unit_wait_and_keeps_the_pen(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, out, err = self.ask(t, "Is the plan a number or a string?", "Does 2 replace 1 everywhere?")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(out.splitlines()[0], "U-001 QUESTION")
+        self.assertIn("Q1: Is the plan a number or a string?", out)
+        self.assertIn("Q2: Does 2 replace 1 everywhere?", out)
+        st = self.state(t)
+        self.assertEqual(st["units"]["U-001"]["status"], "asked")
+        self.assertEqual(st["writer"]["unit"], "U-001")
+        self.assertTrue(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+
+    def test_the_answer_becomes_a_decision_and_the_unit_goes_on(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.ask(t, "Is the plan a number or a string?")
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--text", "A number.", "--from", "person")
+        self.assertEqual(rc, 0, out + err)
+        st = self.state(t)
+        u = st["units"]["U-001"]
+        self.assertEqual(u["status"], "active")
+        self.assertEqual(u["questions"][0]["answered"]["by"], "person")
+        self.assertEqual(st["asks"], {"lead": 0, "person": 1})
+        decisions = [e for e in st["board"]["entries"].values() if e["type"] == "decision"]
+        self.assertEqual(len(decisions), 1)
+        self.assertIn("A number.", decisions[0]["summary"])
+        rc, out, _ = self.eaos("unit", "brief", t, "U-001")
+        self.assertIn("Answered:", out)
+        self.assertIn("  - A number.", out)
+
+    def test_an_answer_to_a_unit_that_did_not_ask_is_refused(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, out, _ = self.eaos("unit", "answer", t, "U-001", "--text", "x")
+        self.assertEqual(rc, 1)
+        self.assertIn("did not ask", out)
+
+    def test_a_third_question_is_refused(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        for q in ("first?", "second?"):
+            self.assertEqual(self.ask(t, q)[0], 0)
+            self.assertEqual(self.eaos("unit", "answer", t, "U-001", "--text", "yes")[0], 0)
+        rc, out, _ = self.ask(t, "third?")
+        self.assertEqual(rc, 1)
+        self.assertIn("QUESTION REFUSED", out)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "active")
+
+    def test_finish_refuses_and_every_view_says_the_unit_waits(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.ask(t, "Is the plan a number or a string?")
+        self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran the tests")
+        rc, out, _ = self.eaos("verify", t, "--require")
+        self.assertEqual(rc, 1)
+        self.assertIn("U-001 is ASKED", out)
+        rc, out, _ = self.eaos("status", "--packet", t)
+        self.assertIn("U-001 asked", out)
+        self.assertIn("answer U-001", out)
+        rc, out, _ = self.eaos("audit", t)
+        self.assertEqual(rc, 0, out)
+
+    def test_question_with_ready_is_a_usage_error(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, _, err = self.eaos("unit", "handoff", t, "U-001", "--ready", "--question", "x?")
+        self.assertEqual(rc, 2)
+        self.assertIn("exactly one", err)
+
+
 if __name__ == "__main__":
     unittest.main()

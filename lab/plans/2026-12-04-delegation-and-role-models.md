@@ -990,7 +990,7 @@ git commit -m "feat(roles): a spawn that carries a unit's brief runs on that uni
 - Modify: `eaos/runtime/eaos` (`cmd_unit` top and handoff branch; `require_status` 1699; `print_packet` 3478 and 3516-3522; `build_parser`)
 - Modify: `tests/test_eaos_units.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/test_eaos_units.py`, above `if __name__`:
 
@@ -1072,12 +1072,12 @@ class AskPath(UnitCase):
         self.assertIn("exactly one", err)
 ```
 
-- [ ] **Step 2: Run to see them fail**
+- [x] **Step 2: Run to see them fail**
 
 Run: `python3 tests/test_eaos_units.py AskPath 2>&1 | tail -3`
 Expected: errors (`--question`: unrecognized arguments).
 
-- [ ] **Step 3: parser**
+- [x] **Step 3: parser**
 
 After `p_uh.add_argument("--reason", default=None)` add:
 
@@ -1101,7 +1101,7 @@ After the `p_ub` lines from Task 3 add:
     p_ua.set_defaults(func=cmd_unit)
 ```
 
-- [ ] **Step 4: the question**
+- [x] **Step 4: the question**
 
 In `cmd_unit`, replace
 
@@ -1138,7 +1138,7 @@ with
                 sys.exit(0)
 ```
 
-- [ ] **Step 5: the answer**
+- [x] **Step 5: the answer**
 
 At the very top of `cmd_unit`, before `cfg = load_config()`, add:
 
@@ -1191,7 +1191,7 @@ def _unit_answer(args):
     sys.exit(0)
 ```
 
-- [ ] **Step 6: a waiting unit reaches the completion check and the packet**
+- [x] **Step 6: a waiting unit reaches the completion check and the packet**
 
 In `require_status` replace `for u in units.values() if u.get("status") in ("active", "stale", "blocked")]` with `for u in units.values() if u.get("status") in ("active", "stale", "blocked", "asked")]`, and the text `" — hand each off as READY, or `eaos unit cancel --reason` if it is out of "` with `" — hand each off as READY, answer one that ASKED (`eaos unit answer`), or `eaos unit cancel --reason` if it is out of "`.
 
@@ -1212,12 +1212,12 @@ add:
             nxt.append(_one_line(f"answer {u['id']} (it asked: {'; '.join(q.get('text') or [])})", 300))
 ```
 
-- [ ] **Step 7: Run**
+- [x] **Step 7: Run**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -3`
 Expected: `Ran 19 tests`, `OK`. If `audit` exits 1 on the waiting unit, read what it printed: the audit is naming a state it does not know. Add `"asked"` beside `"active"` at the place it names, and say so in the commit message.
 
-- [ ] **Step 8: The gate, then commit**
+- [x] **Step 8: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 
