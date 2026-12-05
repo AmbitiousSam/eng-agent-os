@@ -1707,7 +1707,7 @@ git commit -m "feat(guard): the lead's own edits on a gated task are counted and
 - Modify: `eaos/runtime/eaos` (new `index_lines`, `cmd_index`; `gate_begin`; `build_parser`)
 - Modify: `tests/test_eaos_units.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/test_eaos_units.py`, above `if __name__`:
 
@@ -1750,12 +1750,12 @@ class Index(UnitCase):
         self.assertNotIn("pass it", out)
 ```
 
-- [ ] **Step 2: Run to see them fail**
+- [x] **Step 2: Run to see them fail**
 
 Run: `python3 tests/test_eaos_units.py Index 2>&1 | tail -3`
 Expected: errors (`invalid choice: 'index'`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add above `def gate_begin(`:
 
@@ -1810,12 +1810,12 @@ In `build_parser`, before `p_rules = sub.add_parser("rules", ...)`, add:
     p_index.set_defaults(func=cmd_index)
 ```
 
-- [ ] **Step 4: Run**
+- [x] **Step 4: Run**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -3`
 Expected: `Ran 34 tests`, `OK`. If `eaos index` exits non-zero because `main()` wants an initialised project for every verb, look at how `snapshot` (which also needs no task) is let through there, and let `index` through the same way.
 
-- [ ] **Step 5: The gate, then commit**
+- [x] **Step 5: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 

@@ -321,5 +321,43 @@ class LeadEdits(UnitCase):
             self.assertEqual(self.edit(k)[0], 0)
 
 
+class Index(UnitCase):
+    def test_none_found_is_said_plainly_with_the_map_readers_model(self):
+        rc, out, _ = self.eaos("index")
+        self.assertEqual(rc, 0)
+        self.assertIn("index: none found", out)
+        self.assertIn("map reader: eaos-reader, model sonnet (pass it at the spawn)", out)
+
+    def test_a_tracked_codemap_says_how_far_behind_it_is(self):
+        self.write("CODEMAP.md", "# map\n")
+        self.commit("add the codemap")
+        rc, out, _ = self.eaos("index")
+        self.assertIn("index: CODEMAP.md (codemap; up to date with HEAD)", out)
+        self.write("src/plan.ts", "export const plan = 3\n")
+        self.commit("move on")
+        rc, out, _ = self.eaos("index")
+        self.assertIn("index: CODEMAP.md (codemap; 1 commit(s) behind HEAD)", out)
+
+    def test_an_untracked_graph_is_found(self):
+        self.write("graphify-out/GRAPH_REPORT.md", "# graph\n")
+        rc, out, _ = self.eaos("index")
+        self.assertIn("index: graphify-out (graphify graph;", out)
+
+    def test_the_start_call_prints_the_index_line(self):
+        self.write("CODEMAP.md", "# map\n")
+        self.commit("add the codemap")
+        rc, out, _ = self.eaos("task", "new", "t", "--brief", "--paths", "src/plan.ts", "--criterion", "AC-1: x")
+        self.assertIn("index: CODEMAP.md", out)
+
+    def test_under_inherit_the_map_reader_takes_no_model(self):
+        path = os.path.join(self.tmp.name, "routing.yaml")
+        with open(path, "w") as f:
+            f.write("models:\n  mode: inherit\n")
+        self.env["EAOS_ROUTING"] = path
+        rc, out, _ = self.eaos("index")
+        self.assertIn("map reader: eaos-reader, model inherit", out)
+        self.assertNotIn("pass it", out)
+
+
 if __name__ == "__main__":
     unittest.main()

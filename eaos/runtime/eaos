@@ -4759,6 +4759,41 @@ LATE = {"changed": ("the code changed since this task was created, so the checke
         "unknown": ("this task has no starting snapshot to compare with, so the checker will run",
                     "edits made before this task's gate was turned on cannot be ruled out (no starting snapshot)")}
 
+INDEX_NAMES = (("graphify-out", "graphify graph"), ("CODEMAP.md", "codemap"),
+               ("docs/CODEMAP.md", "codemap"), ("codemap.md", "codemap"), ("docs/codemap.md", "codemap"))
+
+def index_lines():
+    """An index of this repository that already exists, with how far behind HEAD it is. EAOS
+    builds none. A tracked index is dated by its last commit; an untracked one by its file
+    time. Nothing found is said in so many words: it is not the same as nothing to find."""
+    X = _mod("eaos_reach")
+    git = X.is_git()
+    out, seen = [], []
+    for rel, what in INDEX_NAMES:
+        if not os.path.exists(rel) or any(os.path.samefile(rel, s) for s in seen):
+            continue
+        seen.append(rel)
+        behind = None
+        if git:
+            last = (X.git("log", "-1", "--format=%H", "--", rel) or "").strip()
+            if last:
+                n = (X.git("rev-list", "--count", f"{last}..HEAD") or "").strip()
+            else:   # not tracked: commits made since the file was written
+                n = (X.git("rev-list", "--count", f"--since={int(os.path.getmtime(rel))}", "HEAD") or "").strip()
+            behind = int(n) if n.isdigit() else None
+        age = ("how far behind HEAD it is could not be told" if behind is None
+               else "up to date with HEAD" if behind == 0 else f"{behind} commit(s) behind HEAD")
+        out.append(f"index: {rel} ({what}; {age}). Read it before you search.")
+    return out or ["index: none found (no graphify-out/, no codemap file). Search the repository itself."]
+
+def cmd_index(args):
+    for line in index_lines():
+        print(line)
+    M, routing = _roles()
+    print(f"map reader: eaos-reader, model {M.model_for(routing, 'map')}"
+          + (" (pass it at the spawn)" if M.spawn_model(routing, "map") else ""))
+    sys.exit(0)
+
 def gate_begin(task_id, planned, learn=None, created=False):
     """Turn the gate on for a task and return the start-call lines: what the workspace looks
     like, and what applies to the paths the lead plans to change. On a task whose gate is
@@ -4868,6 +4903,7 @@ def gate_begin(task_id, planned, learn=None, created=False):
             state["gate"]["applies"] = [_one_line(line, 320) for line in lines[mark + 1:]
                                         if not line.startswith("that is many paths")][:24]
             save_state(task_id, state)
+    lines += [line for line in index_lines() if not line.startswith("index: none found")]
     already = _already_failing_line(task_id)
     if already:
         lines.append(already)
@@ -5831,6 +5867,10 @@ def build_parser():
     p_fin.add_argument("--learn", action="append", default=None,
                        help="a lesson as JSON (repeatable): see eaos_rules.py")
     p_fin.set_defaults(func=cmd_finish)
+
+    p_index = sub.add_parser("index", help="an index of this repository that already exists, and "
+                                           "the model the opening map reader runs on")
+    p_index.set_defaults(func=cmd_index)
 
     p_rules = sub.add_parser("rules", help="the rules that apply to a task; with --paths, a "
                                            "goal item's start call")
