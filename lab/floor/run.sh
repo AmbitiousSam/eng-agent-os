@@ -6,6 +6,10 @@
 #   telling the lead to hand the whole task over. No EAOS. The unit is agents/<arm>.json when
 #   that file exists, otherwise agents/delegate.json.
 #   FLOOR_MODEL (default sonnet) is the model alias for every turn of every arm.
+#   FLOOR_LEAN=1 starts the lead with five tools and no MCP servers (plugins, skills and hooks
+#   stay on). Measured 2026-12-05: a lead response then starts at about 20k tokens, not 53k,
+#   because 22 built-in host tools the lead never calls are not sent. The two flags go together:
+#   limiting the tools with MCP servers on sends every MCP tool definition whole (136k).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TASK="${1:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
@@ -18,6 +22,9 @@ case "$ARM" in delegate*) [ -f "$AGENTS" ] || AGENTS="$HERE/agents/delegate.json
 # Any arm may carry its own unit definitions (agents/<arm>.json), for example an EAOS arm whose
 # checker runs on another model than the lead.
 [ -f "$AGENTS" ] && EXTRA=(--agents "$AGENTS")
+if [ "${FLOOR_LEAN:-0}" = "1" ]; then
+  EXTRA+=(--tools "Task,Bash,Read,Edit,Write" --strict-mcp-config --mcp-config '{"mcpServers":{}}')
+fi
 HANDOVER="Hand this whole task to the builder agent in one Agent call, with the task text word for word. Run it in the foreground and wait for it; do not run it in the background. Do not read, search or edit files yourself. When it returns, report to me what was done.
 
 Task: "
