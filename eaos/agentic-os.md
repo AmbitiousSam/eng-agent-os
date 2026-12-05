@@ -16,8 +16,8 @@ a live context.** In a fresh context on an existing task, run `eaos status --pac
 first.
 
 `E=~/.claude/eaos/bin/eaos` (or `eaos/runtime/eaos` in a checkout). Its exit codes
-are binding: 0 ok · 1 refused (budget, gate, not ready, blocked) · 2 usage · 3 conditional ·
-4 lock busy, retry. No CLI installed → tell the human to run `setup.sh` and stop.
+are binding: 0 ok; 1 refused (budget, gate, not ready, blocked); 2 usage; 3 conditional;
+4 lock busy, retry. No CLI installed: tell the human to run `setup.sh` and stop.
 
 ## Task or goal?
 
@@ -108,8 +108,8 @@ it, show the exact command, and stop.
 
 ## Checklists (load on demand from `~/.claude/eaos/checklists/`)
 
-goal · intake · build · research · review · security · test-adequacy · verdict · deploy-rehearsal ·
-operability · incident · reporting. Load one when its trigger applies.
+goal, intake, build, research, review, security, test-adequacy, verdict, deploy-rehearsal,
+operability, incident, reporting. Load one when its trigger applies.
 
 ## Finish
 

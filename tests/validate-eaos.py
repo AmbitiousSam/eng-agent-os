@@ -86,7 +86,7 @@ for d in ["agents", "checklists", "templates", "adapters"]:
 cmd_rel = "commands/agentic-os.md"
 if exists(cmd_rel):
     text = read(P(cmd_rel))
-    est = len(text) // 4
+    est = len(text.encode("utf-8")) // 4
     (ok if est <= 2000 else err)(f"{cmd_rel}: bootstrap ~{est} tokens (budget 2000, v4 C-1)")
     fm = frontmatter(text) or {}
     (ok if "model" not in fm else err)(f"{cmd_rel}: frontmatter pins no model (inherit)")
@@ -96,10 +96,12 @@ if exists(cmd_rel):
 
 # ---------- 3. boundary agent definitions: exactly three, scoped tools, no personas ----------
 BOUNDARIES = {"eaos-builder": {"Write", "Edit"}, "eaos-reader": set(), "eaos-checker": set()}
-# front door token budget: the same estimate the doctor uses (chars / 4), so the gate catches
-# a front door that grew past its own bootstrap budget BEFORE a release, not after (v4.5.1).
+# front door token budget: the same estimate the doctor uses (bytes / 4, as `wc -c` counts), so
+# the gate catches a front door that grew past its own bootstrap budget BEFORE a release, not
+# after (v4.5.1). Bytes, not characters: a front door with non-ASCII characters passed here at
+# 7,990 characters and failed the doctor at 8,011 bytes.
 _fd = read(P(cmd_rel))
-_est = len(_fd) // 4
+_est = len(_fd.encode("utf-8")) // 4
 (ok if _est <= 2000 else err)(f"front door ~{_est} tokens (bootstrap budget 2000)")
 
 agent_dir = P("agents")
