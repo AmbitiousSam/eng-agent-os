@@ -3140,6 +3140,24 @@ class TestWhatTheLeadSeesAgrees(GoalBase):
         self.assertIn(f"NEXT: {a}", run(self.cwd, "goal", "next", self.gid)[1])
         self.views_agree(a)
 
+    def test_an_asked_unit_is_shown_as_waiting_with_the_way_out(self):
+        self.lock()
+        a = self.item("expiry", "R-1"); self.item("404s", "R-2")
+        self.assertEqual(run(self.cwd, "unit", "start", a, "--title", "build", "--kind", "build")[0], 0)
+        rc, out, err = run(self.cwd, "unit", "handoff", a, "U-001", "--question", "7 days from creation or from last use?")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("U-001 waits on an answer", run(self.cwd, "status", a)[1])
+        packet = run(self.cwd, "status", "--packet", a)[1]
+        self.assertIn("U-001 asked", packet)
+        self.assertIn("answer U-001", packet)
+        self.assertIn("U-001 waits on an answer", run(self.cwd, "audit", a)[1])
+        self.views_agree(a)
+        self.assertEqual(run(self.cwd, "unit", "answer", a, "U-001", "--text", "from creation")[0], 0)
+        for view in (("status", a), ("audit", a)):
+            self.assertNotIn("waits on an answer", run(self.cwd, *view)[1])
+        self.assertNotIn("answer U-001", run(self.cwd, "status", "--packet", a)[1])
+        self.views_agree(a)
+
 
 class TestLedger(EaosTestCase):
     """`eaos ledger record|show`: measure only. Never blocks, never touches task state."""

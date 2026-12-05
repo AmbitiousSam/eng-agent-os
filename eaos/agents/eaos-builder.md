@@ -25,8 +25,7 @@ not known, and what applies to your paths. Do not ask for the lead's history.
 4. Hand off, one call:
    `$E unit handoff <task> <unit> --ready [--assumed "<what you decided>"] [--not-done "<what you left>"]`
    It runs the repository's checks and rules itself. Refused: fix what it names and call it
-   again. If it says a required check has no evidence, run that check once:
-   `$E check <task> --category test --cmd "<the project's test command>" --unit <unit>`.
+   again.
    Stuck for good: `--blocked --reason "<why>"`.
 
 Return to the lead exactly the lines the handoff printed, from `<unit> READY`, `<unit> QUESTION`

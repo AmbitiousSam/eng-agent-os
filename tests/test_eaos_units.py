@@ -95,6 +95,28 @@ class Brief(UnitCase):
         self.assertEqual(rc, 0)
         self.assertIn("model=inherit", out)
 
+    def test_a_rule_learned_in_the_start_call_is_in_the_brief(self):
+        t = self.start("--learn", json.dumps({"form": "forbid", "scope": ["src/**"],
+                                              "pattern": "eslint-disable", "why": "fix it, do not silence it"}))
+        rid = next(r["id"] for r in self.rules()["rules"] if r.get("pattern") == "eslint-disable")
+        rc, out, err = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 0, out + err)
+        brief = out[out.index("The start call said of these paths:"):] if "The start call said" in out else ""
+        self.assertIn(rid, brief, out)
+        self.assertIn("fix it, do not silence it", brief, out)
+
+    def test_a_task_closed_with_a_live_unit_leaves_no_pen_behind(self):
+        t1 = self.start()
+        self.assertEqual(self.unit(t1, "--decided", "none")[0], 0)
+        rc, out, err = self.eaos("episode", "close", t1, "--abandon", "--reason", "x")
+        self.assertEqual(rc, 0, out + err)
+        t2 = self.start()
+        rc, out, err = self.unit(t2, "--decided", "none")
+        self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(self.cwd, ".eaos", "writer.json"), encoding="utf-8") as f:
+            w = json.load(f)
+        self.assertEqual((w["task"], w["unit"]), (t2, "U-001"))
+
     def test_a_task_without_the_gate_is_as_before(self):
         rc, out, _ = self.eaos("task", "new", "old shape")
         t = re.search(r"^T-\d+$", out, re.M).group(0)
@@ -205,6 +227,77 @@ class AskPath(UnitCase):
         self.assertIn("answer U-001", out)
         rc, out, _ = self.eaos("audit", t)
         self.assertEqual(rc, 0, out)
+        self.assertIn("U-001 waits on an answer", out)
+        rc, out, _ = self.eaos("status", t)
+        self.assertIn("U-001 waits on an answer", out)
+        rc, out, _ = self.eaos("finish", t, "--verdict", "AC-1=verified: ran the tests")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("U-001 is ASKED", out)
+        self.assertNotEqual(self.state(t)["status"], "closed")
+
+    def test_a_unit_that_handed_off_ready_cannot_ask(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
+        rc, out, _ = self.ask(t, "too late?")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("QUESTION REFUSED", out)
+        u = self.state(t)["units"]["U-001"]
+        self.assertEqual((u["status"], u["questions"]), ("ready", []))
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+
+    def test_a_cancelled_unit_cannot_ask(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.eaos("unit", "cancel", t, "U-001", "--reason", "not needed")
+        rc, out, _ = self.ask(t, "still there?")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("QUESTION REFUSED", out)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "cancelled")
+
+    def test_a_second_question_before_the_answer_is_refused(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.assertEqual(self.ask(t, "first?")[0], 0)
+        rc, out, _ = self.ask(t, "second?")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("QUESTION REFUSED", out)
+        u = self.state(t)["units"]["U-001"]
+        self.assertEqual((u["status"], len(u["questions"])), ("asked", 1))
+
+    def test_cancelling_an_asked_unit_releases_the_pen(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.ask(t, "first?")
+        self.assertEqual(self.eaos("unit", "cancel", t, "U-001", "--reason", "restart as build")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+
+    def test_reconcile_does_not_wake_a_unit_that_asked(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, out, err = self.eaos("board", "post", t, "--type", "finding", "--summary", "plan is used elsewhere",
+                                 "--scope", "src/plan.ts", "--invalidates", "U-001")
+        self.assertEqual(rc, 0, out + err)
+        eid = self.state(t)["units"]["U-001"]["stale_by"]
+        self.assertEqual(self.ask(t, "does that change the plan?")[0], 0)
+        rc, out, err = self.eaos("board", "reconcile", t, "U-001", "--entry", eid, "--disposition", "acted")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "asked")
+
+    def test_an_answer_on_a_blocked_task_is_refused(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.ask(t, "first?")
+        rc, out, _ = self.eaos("loopback", t, "--edge", "BUILD->VERIFY", "--class", "hard_blocker",
+                               "--attempt", "1", "--issue", "no spawn slot")
+        self.assertEqual(rc, 1, out)
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--text", "yes")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("BLOCKED", err)
+        st = self.state(t)
+        self.assertEqual(st["units"]["U-001"]["status"], "asked")
+        self.assertEqual([e for e in st["board"]["entries"].values() if e["type"] == "decision"], [])
 
     def test_question_with_ready_is_a_usage_error(self):
         t = self.start()
@@ -267,6 +360,66 @@ class Handoff(UnitCase):
         self.assertEqual(rc, 1)
         self.assertIn("HANDOFF REFUSED", out)
         self.assertIn("failed", out)
+
+    def finish_closes(self, t):
+        verdict = "AC-1=verified: read src/plan.ts, the plan is 2"
+        rc, out, err = self.eaos("finish", t, "--verdict", verdict)
+        if "CHECKER REQUIRED" in out:
+            self.answer_checker(t)
+            rc, out, err = self.eaos("finish", t)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["status"], "closed", out)
+
+    def test_a_repository_with_no_test_check_hands_off_and_finishes(self):
+        self.write("package.json", json.dumps({"scripts": {"lint": "true"}}))
+        self.commit("lint only")
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("U-001 READY", out)
+        self.finish_closes(t)
+
+    def test_a_check_failing_as_before_the_task_does_not_block_the_handoff(self):
+        self.set_rules(checks=[{"name": "lint", "category": "lint", "cmd": "true"},
+                               {"name": "test", "category": "test", "cmd": "echo 'legacy.spec: 1 failing'; exit 1"}])
+        self.commit("a test that already fails")
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        checks = next(ln for ln in out.splitlines() if ln.startswith("Checks: "))
+        self.assertIn("test fails as it did before the task", checks)
+        self.assertIn("lint passed", checks)
+
+    def test_a_bad_mix_of_flags_runs_no_check(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, _, err = self.eaos("unit", "handoff", t, "U-001", "--ready", "--blocked", "--reason", "x")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("exactly one", err)
+        self.assertEqual(self.state(t).get("checks") or [], [])
+
+    def test_outside_git_the_message_does_not_say_nothing_changed(self):
+        plain = os.path.join(self.tmp.name, "plain")
+        os.makedirs(os.path.join(plain, "src"))
+        with open(os.path.join(plain, "src", "plan.ts"), "w") as f:
+            f.write("export const plan = 1\n")
+        self.eaos_in(plain, "init")
+        rc, out, err = self.eaos_in(plain, "task", "new", "t", "--brief", "--paths", "src/plan.ts",
+                                    "--criterion", "AC-1: ok")
+        self.assertIn("not a git repository", out)
+        t = re.search(r"^T-\d+$", out, re.M).group(0)
+        self.assertEqual(self.eaos_in(plain, "unit", "start", t, "--kind", "build", "--title", "x",
+                                      "--decided", "none")[0], 0)
+        with open(os.path.join(plain, "src", "plan.ts"), "w") as f:
+            f.write("export const plan = 2\n")
+        rc, out, err = self.eaos_in(plain, "unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Changed: not read", out.splitlines())
 
 
 class LeadEdits(UnitCase):

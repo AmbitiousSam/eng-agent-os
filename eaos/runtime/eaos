@@ -1717,7 +1717,7 @@ def require_status(state):
                 "scope", [], [])
     live_builds = [u for u in units.values()
                    if u.get("kind") in WRITING_KINDS and u.get("status") != "cancelled"]
-    if live_builds:
+    if live_builds and not (state.get("gate") or {}).get("on"):     # gated: the rule below, as for no unit
         cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
         current = compute_snapshot(cfg)
         for cat in cfg.get("required_checks", []):
@@ -1919,6 +1919,9 @@ def cmd_status(args):
     if state.get("status") == "blocked" and state.get("blocked"):
         b = state["blocked"]
         print(f"  BLOCKED: issue={b.get('issue')} reason={b.get('reason')} at={b.get('at')}")
+    for u in (state.get("units") or {}).values():
+        if u.get("status") == "asked":
+            print(f"  ASKED: {u['id']} waits on an answer: eaos unit answer {state['id']} {u['id']} --text \"...\"")
     history = " -> ".join(h["phase"] for h in state["phase_history"])
     print(f"Phase history: {history}")
     if read_episode_lines_for_task(state["id"]):
@@ -2394,6 +2397,8 @@ def cmd_audit(args):
         i_bad.append("status=blocked with no blocked record")
     add("hard_blocker_state_consistency", not i_bad,
         "; ".join(i_bad) if i_bad else "none")
+    waiting = [u["id"] for u in (state.get("units") or {}).values() if u.get("status") == "asked"]
+    add("units_waiting", True, "; ".join(f"{uid} waits on an answer" for uid in waiting) or "none")
 
     # (j) fix B: runs.jsonl reconciliation for this task — duplicate (task,
     # close_revision) pairs, a close_revision sequence that isn't strictly increasing in
@@ -2918,6 +2923,8 @@ def _unit_answer(args):
         die("unit answer: --text is empty", 2)
     with project_lock(), task_lock(args.id):
         state = load_state(args.id)
+        if state.get("status") == "blocked":
+            ensure_not_blocked(state, args.id)
         u = units_of(state).get(args.uid)
         if not u:
             die(f"no such unit: {args.uid}", 2)
@@ -2972,8 +2979,8 @@ def _handoff_gate(args):
     if ch.get("error"):
         return {"files": None, "problems": [_one_line(f"what changed could not be read: {ch['error']}", 300)],
                 "checks": []}
-    files = ch["files"]
-    applied = R.apply(R.active_rules(repo, user), files, ch["added"], set())
+    files = ch["files"] if ch.get("git") else None     # outside git what changed is not read
+    applied = R.apply(R.active_rules(repo, user), files or [], ch["added"], set())
     to_run = (R.checks_for(repo, files) + [{"name": r["id"], "category": r.get("category") or "other", "cmd": r["cmd"]}
                                            for r in applied["require"]]) if files else []
     me = [sys.executable, os.path.abspath(__file__)]
@@ -3026,6 +3033,10 @@ def handoff_message(u, status, pre, assumed, not_done):
 def cmd_unit(args):
     if args.unit_cmd == "answer":
         return _unit_answer(args)
+    if args.unit_cmd == "handoff":     # before any check runs: a usage error costs nothing
+        asking = [q.strip() for q in (args.question or []) if q and q.strip()]
+        if sum(map(bool, (args.ready, args.blocked, asking))) != 1:
+            die("unit handoff: need exactly one of --ready, --blocked --reason, or --question", 2)
     pre = _handoff_gate(args) if args.unit_cmd == "handoff" and args.ready else None
     cfg = load_config()
     # Canonical lock order project -> task, taken BEFORE the first mutation (v4 review 2,
@@ -3100,10 +3111,12 @@ def cmd_unit(args):
             print(f"OK: {args.uid} cancelled ({args.reason})")
             sys.exit(0)
         if args.unit_cmd == "handoff":
-            asking = [q.strip() for q in (args.question or []) if q and q.strip()]
-            if sum(map(bool, (args.ready, args.blocked, asking))) != 1:
-                die("unit handoff: need exactly one of --ready, --blocked --reason, or --question", 2)
             if asking:
+                waiting = any(not q.get("answered") for q in u.get("questions") or [])
+                if u.get("status") not in ("active", "stale") or waiting:
+                    print(f"QUESTION REFUSED: {args.uid} " + ("has a question not answered yet; wait for "
+                          "`eaos unit answer`." if waiting else f"is {u.get('status')}; only a unit at work can ask."))
+                    sys.exit(1)
                 if len(u.get("questions") or []) >= MAX_UNIT_ASKS:
                     print(f"QUESTION REFUSED: {args.uid} has asked {MAX_UNIT_ASKS} times. Decide, and say so "
                           f"with --ready --assumed \"...\", or hand off --blocked --reason \"...\".")
@@ -3141,8 +3154,8 @@ def cmd_unit(args):
             current = compute_snapshot(cfg)
             waived = []
             for cat in cfg.get("required_checks", []):
-                if u.get("kind") not in WRITING_KINDS:
-                    break
+                if pre is not None or u.get("kind") not in WRITING_KINDS:
+                    break       # on a gated task the handoff is held against what _handoff_gate found
                 status, rec = evidence_status(state, cat, current)
                 if status == "pass":
                     continue
@@ -3338,7 +3351,8 @@ def cmd_board(args):
                 u["reconciled"].append(args.entry)
             if u.get("stale_by") == args.entry:
                 u["stale_by"] = None
-                u["status"] = "active"
+                if u.get("status") == "stale":     # a unit that asked still waits on its answer
+                    u["status"] = "active"
             save_state(args.id, state)
             warroom_log(args.id, f"[{ts}] RECONCILE {args.uid} {args.entry} "
                                   f"{args.disposition}{(' — ' + args.note) if args.note else ''}")
@@ -3430,7 +3444,7 @@ def release_workspace_writer(task_id, unit_id):
     """Drops the workspace lease if (task, unit) holds it. Caller MUST already hold the
     project lock (cmd_unit takes project -> task before any mutation); this helper takes
     no lock of its own. Crash between the task-state write and this removal leaves a
-    lease held by a non-active unit; cmd_writer treats such a holder as stale and
+    lease held by a non-active unit; _claim_pen treats such a holder as stale and
     recovers it (logged)."""
     w = read_writer()
     if w and w.get("task") == task_id and w.get("unit") == unit_id:
@@ -3450,7 +3464,8 @@ def _claim_pen(task_id, state, uid, scope, ts):
         try:
             hstate = load_state(w["task"]) if w.get("task") != task_id else state
             hunit = (hstate.get("units") or {}).get(w.get("unit"), {})
-            stale = hunit.get("status") not in ("active", "stale", "asked")
+            stale = (hunit.get("status") not in ("active", "stale", "asked")
+                     or hstate.get("status") == "closed")     # as the guard hook judges a closed holder
         except SystemExit:
             stale = True   # holder task no longer exists
         if stale:
@@ -4918,12 +4933,8 @@ def gate_begin(task_id, planned, learn=None, created=False):
             lines.append("that is many paths for one task: consider a goal (checklists/goal.md)")
     else:
         lines.append("no planned paths given: pass --paths to see what applies before you edit")
-    if planned:     # kept for the unit's brief: what applies to these paths, as the lead saw it
-        with task_lock(task_id):
-            state = load_state(task_id)
-            state["gate"]["applies"] = [_one_line(line, 320) for line in lines[mark + 1:]
-                                        if not line.startswith("that is many paths")][:24]
-            save_state(task_id, state)
+    applies = ([_one_line(line, 320) for line in lines[mark + 1:] if not line.startswith("that is many paths")][:24]
+               if planned else None)
     lines += [line for line in index_lines() if not line.startswith("index: none found")]
     already = _already_failing_line(task_id)
     if already:
@@ -4932,6 +4943,14 @@ def gate_begin(task_id, planned, learn=None, created=False):
     less = []
     lines += apply_learn(R, X, repo, user, learn, task_id, problem, lessened=less)
     _rules_took_away(task_id, less)
+    if planned:     # kept for the unit's brief: what applies to these paths, with what this call learned
+        had = {r.get("id") for r in rules}
+        applies += R.brief([r for r in R.active_rules(repo, user) if r.get("id") not in had],
+                           None, planned, [], [], _lead_budget())[0]
+        with task_lock(task_id):
+            state = load_state(task_id)
+            state["gate"]["applies"] = applies
+            save_state(task_id, state)
     if learn and fresh:     # a user-level rule this call just learned is in force from here on
         with task_lock(task_id):
             state = load_state(task_id)
