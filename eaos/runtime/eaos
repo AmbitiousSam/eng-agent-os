@@ -927,6 +927,12 @@ def cmd_init(args):
             save_task_idempotency({})
 
     print(f"OK: eaos initialized (config: {cfg_status}, memory-index: {seeded})")
+    try:        # from routing.yaml alone: asked before anything is read, so the lead reads no more than its part
+        hint = who_builds_hint({}, _roles()[1])
+    except Exception:
+        hint = None
+    if hint:
+        print(hint)
     sys.exit(0)
 
 # ---------- task new ----------
@@ -2678,7 +2684,11 @@ BOARD_SUMMARY_MAX = 400
 UNIT_KINDS = ("build", "edit", "read", "map", "check")
 WRITING_KINDS = ("build", "edit")      # the kinds that edit product files and hold the pen
 MAX_UNIT_ASKS = 2
-MAX_BRIEF_TOKENS = 1000     # a unit's brief, in characters / 4 (the front door's measure)
+MAX_BRIEF_TOKENS = 1000     # a unit's brief, in characters / 4 (the front door's measure): over it, a note
+REFUSE_BRIEF_TOKENS = 1500  # over this it is refused. A refusal costs the lead a whole response; a note does not
+# After a builder's READY the lead proves nothing before `finish`: where a checker runs, the lead's
+# verdicts are not used, and where none runs `finish` says which criteria it must prove.
+FINISH_FIRST = "run nothing first: it runs the checks and says who proves each criterion"
 
 def _tokens(lines):
     return len("\n".join(lines)) // 4
@@ -2921,14 +2931,18 @@ def who_builds(state, routing):
                     f"a builder would only add cost")
 
 def who_builds_hint(state, routing):
-    """The one line the start call prints, from routing.yaml alone: the lead's model is not
-    known yet when it runs. None for a goal."""
+    """The one line `init` and the start call print, from routing.yaml alone: the lead's model
+    is not known yet when they run. It also says how much a lead that hands the work over should
+    read first: a lead that read the code to plan it paid for that reading in every later
+    response, and the builder read it again. None for a goal."""
     M = _mod("eaos_roles")
     if state.get("kind") == "goal":
         return None
     limit = routing.get("lead_edits")
+    thin = "find which files change and do not read them through: the builder reads the code"
     handed = (f"who builds: a builder (unit start)"
-              + (f"; you may edit {limit} file{'s' if limit != 1 else ''} yourself." if limit is not None else "."))
+              + (f"; you may edit {limit} file{'s' if limit != 1 else ''} yourself." if limit is not None else ".")
+              + f" Before it, {thin}.")
     goal = state.get("goal")
     mode = routing.get("delegate") or "tier"
     if (isinstance(goal, str) and goal) or mode == "always":
@@ -2938,8 +2952,8 @@ def who_builds_hint(state, routing):
         return "who builds: you."
     if M.tier_of(routing, build) is None:
         return handed
-    return (f"who builds: you, if you run on {build} or a cheaper model (a builder on {build} would only "
-            f"add cost); a builder, if you run on a dearer one (then: unit start).")
+    return (f"who builds: you, if you run on {build} or a cheaper model. A builder, if you run on a dearer one "
+            f"(unit start): then {thin}.")
 
 ASK_RULES = [
     "Ask: once, in one batch, after reading and before your first edit, and only what the "
@@ -3239,10 +3253,14 @@ def cmd_unit(args):
             if gated and (unit["decided"] or unit["unknown"]):
                 size = _tokens(unit_brief_lines(args.id, state, unit))
                 own = max(0, size - _tokens(unit_brief_lines(args.id, state, dict(unit, decided=[], unknown=[]))))
-                if size > MAX_BRIEF_TOKENS and size - own <= MAX_BRIEF_TOKENS:     # nothing was saved: the unit does not exist
-                    die(f"unit start: the brief is {size} tokens, over the limit of {MAX_BRIEF_TOKENS}; your "
+                if size > REFUSE_BRIEF_TOKENS and size - own <= REFUSE_BRIEF_TOKENS:     # nothing was saved: the unit does not exist
+                    die(f"unit start: the brief is {size} tokens, over the limit of {REFUSE_BRIEF_TOKENS}; your "
                         f"--decided and --unknown lines take {own} of them. Shorten them, or put the detail "
                         f"in a file and name the file in one line", 2)
+                if size > MAX_BRIEF_TOKENS:     # accepted: said once, on stderr, so it is not pasted into the brief
+                    sys.stderr.write(f"note: the brief is {size} tokens (your --decided and --unknown lines: {own}); "
+                                     f"aim under {MAX_BRIEF_TOKENS}. A builder reads the code itself: give it "
+                                     f"what is settled, not a plan.\n")
             if writes:
                 held = _claim_pen(args.id, state, uid, scope, ts)
                 if held:        # nothing was saved: the unit does not exist
@@ -3381,9 +3399,8 @@ def cmd_unit(args):
             print(f"OK: {args.uid} READY for review at snapshot {snapshot_short(current)}"
                   + (f" — WAIVED {waived} (auditable; completion will be CONDITIONAL)" if waived else ""))
             if pre is not None:
-                missing = _unverdicted(state)
                 for line in handoff_message(u, "READY", pre, assumed, not_done,
-                                            " ".join([f"next: eaos finish {args.id}", _verdict_flags(missing)]).strip()):
+                                            f"next: eaos finish {args.id}   ({FINISH_FIRST})"):
                     print(line)
                 print("Return the lines above unchanged, and nothing else.")
             sys.exit(0)
@@ -5778,6 +5795,12 @@ def gate_run(args):
             print("verdicts passed to finish were not recorded: the checker graded this task")
     else:
         _record_inline_verdicts(args.id, verdicts)
+        left = _unverdicted(load_state(args.id))
+        if left:        # finish was called before any proof, as the front door says: now the proof is the lead's
+            print(_one_line(f"VERDICTS NEEDED: {args.id}. No checker runs on this change, so the proof is yours. "
+                            f"Run what shows {', '.join(left)}, then: eaos finish {args.id} {_verdict_flags(left)}", 900))
+            print("Nothing was reported or closed.")
+            sys.exit(1)
     for r in R.flagged(rules):
         print(f"FLAG: rule {r['id']} has been waived {len(r['waived'])} times ({r.get('why')}). "
               f"Ask the human: keep it or remove it?")

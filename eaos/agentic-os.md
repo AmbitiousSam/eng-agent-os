@@ -26,13 +26,13 @@ argument is `next`, `status` or `accept`, it means the open goal: `$E goal next|
 
 ## Two calls
 
-If the ask and a command or two (a search, the failing check) name the files to change, go on.
-If not: `$E index`, then one `eaos-reader` (model as printed, `run_in_background: false`) with
-the ask and nothing more. It locates, it does not design: files to change, tied files, tests,
-what it could not settle. Ask the person, once, what no record settles. **Immediately before the
-first edit**, one call:
+Run `$E init` with your first search: it says who builds, so how much you read. Read several
+files in one call, never one a response. If no search or failing check names the files to
+change: `$E index`, then one `eaos-reader` (model as printed, `run_in_background: false`) with
+the ask alone. It locates, it does not design. Ask the person, once, what no record settles.
+**Immediately before the first edit**, one call:
 
-`$E init && $E task new "<title>" --brief --kind feature|bug|chore|incident|question --paths <files you plan to change, comma-separated> --criterion "AC-1: <what must be true>" [--scenario "<title> | <given> | <when> | <then>"]`
+`$E task new "<title>" --brief --kind feature|bug|chore|incident|question --paths <files you plan to change, comma-separated> --criterion "AC-1: <what must be true>" [--scenario "<title> | <given> | <when> | <then>"]`
 
 It answers for those paths: work already in the tree that is not yours (never stage, commit or
 revert it; new branch unless told otherwise), rules this repository has learned, files history says move with yours, critical paths
@@ -44,16 +44,17 @@ there** ("Recent activity lists the latest events", not "there is a Recent activ
 Where the ask leaves something open, decide, and say so in it. Add scenarios (end-to-end expectations) when behaviour
 changes; builders never read them.
 
-When the work is done, one call:
-`$E finish <task> --verdict "AC-1=verified: <what ran, what happened>"`
-It runs the checks, applies the learned rules, looks at what the change reaches, and decides
-by rule whether an independent checker runs:
+When the work is done, one call, **before you prove anything**: `$E finish <task>`
+It runs the checks itself (do not run them first), applies the learned rules, and decides by
+rule who proves the criteria:
 - `NOT READY` (1): a check has failures it did not have before the task, or a learned rule is
   broken. Fix and call again; a rule that truly does not apply here: `--waive R-nnn="why"`.
-- `CHECKER REQUIRED` (1): start `eaos-checker` **in the foreground** (`run_in_background: false`)
-  with exactly the brief printed plus `checklists/verdict.md`, **never your transcript or claims**.
-  On approval it closes the task itself: report, with no further call. `finish` again only
-  after fixing a rejection, or if its reply does not say closed.
+- `CHECKER REQUIRED` (1): the checker proves them, not you. Start `eaos-checker` **in the
+  foreground** with exactly the brief printed plus `checklists/verdict.md`, **never your
+  transcript or claims**. On approval it closes the task: report. `finish` again only after
+  fixing a rejection, or if its reply does not say closed.
+- `VERDICTS NEEDED` (1): no checker runs, so you prove them: run what shows each, then the
+  command it prints.
 - closed: 0 verified, 3 conditional. Nothing to do after all?
   `$E episode close <task> --abandon --reason "..."`.
 
@@ -89,18 +90,17 @@ for the task, more only for independent parts.
      (host cannot: spawn again with `$E unit brief`). An `edit` unit asking for
      judgement: `$E unit cancel <task> U-nnn --reason "<why>"`, start it as `build`.
    - `READY`: settle every `Assumed` and `Not done` line, then run its `next:`. Do not redo its
-     work or its checks.
+     work or its checks, or prove its result.
    - `BLOCKED`: the reason is yours to resolve.
 
-Also: `eaos-reader` for a lookup (`checklists/research.md`); `eaos-checker` only when `finish`
-says CHECKER REQUIRED.
+Also: `eaos-reader` for a lookup (`checklists/research.md`).
 Board, for a sibling or the checker:
 `$E board post <task> --type finding|decision|risk --summary "<≤400 chars>" --ref <file>`.
 
 If this host cannot start a fresh context, say the check needs a new chat and stop. Never
 grade your own work.
 
-The spawn budget follows the work: read it from `$E status`, never from `config.json`. If no checker slot remains, the
+The spawn budget follows the work: read it from `$E status`. If no checker slot remains, the
 task is BLOCKED on the human (`$E loopback --class hard_blocker`), never "checked by me".
 
 **Human gate, always, before doing any of these:** push or merge to a shared branch, deploy,

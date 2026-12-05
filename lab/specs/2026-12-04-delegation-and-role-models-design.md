@@ -39,6 +39,16 @@ ask path and "go ahead with 2" for `lead_edits`. **Built on `feat/delegation-and
   change of three hunks had been cut in the middle); READY and a `finish` refusal print the next command;
   the checker's brief names the checks already run on this exact tree and carries the exact `verify` and
   `board post` forms. Why, with sources: `lab/research/2026-12-05-harness-loop-graph-research.md`.
+- **After `eaos11` and the Fable-lead run (good work, no saving; the bill is the count of lead responses),
+  2026-12-05, Siva's order.** (1) `finish` comes before proof. Where a checker runs, the lead's verdicts
+  were never used, yet the front door and the READY line asked for them and a Fable lead spent five
+  responses proving what the checker then proved again. Now `finish` is called bare; it answers CHECKER
+  REQUIRED (the checker proves the criteria) or VERDICTS NEEDED (no checker: the lead proves them, with the
+  command printed). READY's `next:` is the bare `finish`. (2) `init` says who builds before anything is
+  read, and tells a lead that hands the work over to find which files change and not read them through;
+  the front door asks for several files in one call. (3) A brief over 1,000 tokens starts with a note on
+  stderr; the refusal moves to 1,500 (a refusal cost a whole lead response). This reverses "refuse a brief
+  over 1,000", decided with Siva on 2026-12-04, on his word.
 
 ## Why
 

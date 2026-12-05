@@ -1887,8 +1887,9 @@ exit 1
         out = self.start()
         self.assertEqual([re.sub(r"\(branch \S+\)$", "(branch B)", ln) for ln in out.splitlines()],
                          ["T-001", "tree: clean (branch B)",
-                          "who builds: you, if you run on sonnet or a cheaper model (a builder on sonnet would only "
-                          "add cost); a builder, if you run on a dearer one (then: unit start).",
+                          "who builds: you, if you run on sonnet or a cheaper model. A builder, if you run on a "
+                          "dearer one (unit start): then find which files change and do not read them through: the "
+                          "builder reads the code.",
                           "planned: src/lonely.ts", "gate will run: lint, test", "when done: eaos finish T-001"])
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)

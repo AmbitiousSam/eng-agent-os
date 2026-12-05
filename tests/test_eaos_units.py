@@ -490,15 +490,35 @@ class WaiveThroughAnswer(UnitCase):
 
 
 class BriefSize(UnitCase):
-    def test_a_brief_over_the_limit_is_refused_when_the_leads_lines_can_bring_it_under(self):
+    def test_a_brief_over_the_aim_and_under_the_limit_starts_with_a_note(self):
+        # F2 with a Fable lead: a brief of 1,179 tokens was refused at 1,000 and the second
+        # `unit start` cost a whole lead response. Up to 1,500 it starts, and says so on stderr.
         t = self.start()
         long = ["settled point %d: " % i + "the plan value is kept as a number in every layer " * 6 for i in range(12)]
+        rc, out, err = self.unit(t, *[a for d in long for a in ("--decided", d)])
+        self.assertEqual(rc, 0, out + err)
+        m = re.search(r"note: the brief is (\d+) tokens \(your --decided and --unknown lines: (\d+)\); aim under 1000", err)
+        self.assertTrue(m, err)
+        self.assertGreater(int(m.group(1)), 1000)
+        self.assertLessEqual(int(m.group(1)), 1500)
+        self.assertNotIn("note:", out)                 # the brief the builder is given does not carry it
+        self.assertEqual(list(self.state(t)["units"]), ["U-001"])
+
+    def test_a_brief_under_the_aim_says_nothing(self):
+        t = self.start()
+        rc, out, err = self.unit(t, "--decided", "use a number")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("note:", err)
+
+    def test_a_brief_over_the_limit_is_refused_when_the_leads_lines_can_bring_it_under(self):
+        t = self.start()
+        long = ["settled point %d: " % i + "the plan value is kept as a number in every layer " * 9 for i in range(12)]
         args = [a for d in long for a in ("--decided", d)]
         rc, out, err = self.unit(t, *args)
         self.assertEqual(rc, 2, out + err)
-        m = re.search(r"brief is (\d+) tokens.*limit of 1000.*take (\d+)", err, re.S)
+        m = re.search(r"brief is (\d+) tokens.*limit of 1500.*take (\d+)", err, re.S)
         self.assertTrue(m, err)
-        self.assertGreater(int(m.group(1)), 1000)
+        self.assertGreater(int(m.group(1)), 1500)
         self.assertGreater(int(m.group(2)), 0)
         self.assertIn("name the file", err)
         self.assertEqual(self.state(t).get("units") or {}, {})
@@ -545,39 +565,53 @@ class Handoff(UnitCase):
         self.assertIn("passed", lines[at + 2])
         self.assertEqual(lines[at + 3], "Assumed: 2 is a number")
         self.assertEqual(lines[at + 4], "Not done: the docs still say 1")
-        # the message is six lines since the lead is told its next command: it was five
-        self.assertEqual(lines[at + 5], f'next: eaos finish {t} --verdict "AC-1=verified: <what ran, what happened>"')
+        # the sixth line is the lead's next command: `finish`, before it proves anything
+        self.assertEqual(lines[at + 5], f"next: eaos finish {t}   (run nothing first: it runs the checks and says "
+                                        f"who proves each criterion)")
         self.assertEqual(lines[at + 6], "Return the lines above unchanged, and nothing else.")
         st = self.state(t)
         self.assertEqual(st["units"]["U-001"]["status"], "ready")
         self.assertEqual(st["units"]["U-001"]["handoff"]["assumed"], ["2 is a number"])
         self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
 
-    def test_the_ready_message_names_every_criterion_still_without_a_verdict(self):
+    def test_the_ready_message_asks_for_no_verdict(self):
+        # F2 with a Fable lead: READY printed the verdict flags, the lead spent five responses
+        # proving the criteria, and `finish` then threw its verdicts away because a checker ran.
         t = self.start("--criterion", "AC-2: the plan shows on the page")
         self.unit(t, "--decided", "none")
         self.write("src/plan.ts", "export const plan = 2\n")
         rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
         self.assertEqual(rc, 0, out + err)
-        form = '--verdict "{}=verified: <what ran, what happened>"'
-        self.assertIn(f"next: eaos finish {t} {form.format('AC-1')} {form.format('AC-2')}", out.splitlines())
+        mine = [ln for ln in out.splitlines() if ln.startswith("next:")]
+        self.assertEqual(mine, [f"next: eaos finish {t}   (run nothing first: it runs the checks and says who proves "
+                                f"each criterion)"])
+        self.assertNotIn("--verdict", out)
 
-    def test_a_criterion_that_has_its_verdict_is_not_in_the_next_line(self):
+    def test_finish_with_no_checker_and_no_verdict_says_the_proof_is_the_leads(self):
         t = self.start("--criterion", "AC-2: the plan shows on the page")
-        self.unit(t, "--decided", "none")
         self.write("src/plan.ts", "export const plan = 2\n")
-        self.assertEqual(self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "read it")[0], 0)
-        out = self.eaos("unit", "handoff", t, "U-001", "--ready")[1]
-        self.assertIn(f'next: eaos finish {t} --verdict "AC-2=verified: <what ran, what happened>"', out.splitlines())
-        self.assertNotIn("AC-1=", out)
+        rc, out, err = self.eaos("finish", t)
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("CHECKER REQUIRED", out)
+        line = next(ln for ln in out.splitlines() if ln.startswith("VERDICTS NEEDED"))
+        self.assertIn("No checker runs on this change, so the proof is yours", line)
+        self.assertIn(f'eaos finish {t} --verdict "AC-1=verified: <what ran, what happened>" '
+                      f'--verdict "AC-2=verified: <what ran, what happened>"', line)
+        self.assertIn("Nothing was reported or closed.", out)
+        self.assertNotEqual(self.state(t)["status"], "closed")
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: read src/plan.ts, the plan is 2",
+                                 "--verdict", "AC-2=verified: rendered the page, it shows 2")
+        self.assertIn(rc, (0, 3), out + err)
+        self.assertEqual(self.state(t)["status"], "closed")
 
-    def test_every_criterion_answered_leaves_a_bare_finish(self):
+    def test_finish_where_a_checker_runs_asks_the_lead_for_no_verdict(self):
         t = self.start()
-        self.unit(t, "--decided", "none")
-        self.write("src/plan.ts", "export const plan = 2\n")
-        self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "read it")
-        out = self.eaos("unit", "handoff", t, "U-001", "--ready")[1]
-        self.assertIn(f"next: eaos finish {t}", out.splitlines())
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.eaos("finish", t)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertNotIn("VERDICTS NEEDED", out)
 
     def test_finish_names_each_criterion_still_without_a_verdict_and_the_flag_for_it(self):
         t = self.start("--criterion", "AC-2: the plan shows on the page")
@@ -586,11 +620,11 @@ class Handoff(UnitCase):
         self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
         rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: read src/plan.ts, the plan is 2")
         self.assertEqual(rc, 1, out + err)
-        self.assertIn("UNVERIFIED", out)
+        self.assertIn("VERDICTS NEEDED", out)
         self.assertIn("AC-2", out)
         self.assertIn(f'eaos finish {t} --verdict "AC-2=verified: <what ran, what happened>"', out)
         self.assertNotIn('"AC-1=verified: <', out)       # the one it has is not asked for again
-        self.assertIn("FINISH STOPPED", out)
+        self.assertEqual(self.state(t)["criteria"]["AC-1"]["verdict"], "verified")     # and it was kept
 
     def test_finish_with_no_criteria_recorded_says_how_to_give_one(self):
         t = self.start()
@@ -1031,10 +1065,12 @@ class WhoBuilds(UnitCase):
                                      "--allow-duplicate", "--reason", "again, under another routing")
             self.assertEqual(rc, 0, out + err)
             return [ln for ln in out.splitlines() if ln.startswith("who builds:")]
-        self.assertEqual(start_line(), ["who builds: you, if you run on sonnet or a cheaper model (a builder on sonnet "
-                                        "would only add cost); a builder, if you run on a dearer one (then: unit start)."])
+        thin = "find which files change and do not read them through: the builder reads the code."
+        self.assertEqual(start_line(), ["who builds: you, if you run on sonnet or a cheaper model. A builder, if you run "
+                                        "on a dearer one (unit start): then " + thin])
         self.routing("always")
-        self.assertEqual(start_line(), ["who builds: a builder (unit start); you may edit 2 files yourself."])
+        self.assertEqual(start_line(), ["who builds: a builder (unit start); you may edit 2 files yourself. Before it, "
+                                        + thin])
         self.routing("never")
         self.assertEqual(start_line(), ["who builds: you."])
 
@@ -1056,6 +1092,15 @@ class WhoBuilds(UnitCase):
         self.lead_on(t, self.FABLE)
         self.assertIn("builds: builder (you run on claude-fable-5-2, which is dearer than the builder's sonnet",
                       self.eaos("status", t)[1])
+
+    def test_init_says_who_builds_before_anything_is_read(self):
+        rc, out, err = self.eaos("init")
+        self.assertEqual(rc, 0, out + err)
+        mine = [ln for ln in out.splitlines() if ln.startswith("who builds:")]
+        self.assertEqual(len(mine), 1, out)
+        self.assertIn("do not read them through", mine[0])
+        self.routing("never")
+        self.assertIn("who builds: you.", self.eaos("init")[1].splitlines())
 
     def test_a_task_without_the_gate_says_nothing_of_who_builds(self):
         rc, out, _ = self.eaos("task", "new", "old shape")
