@@ -328,6 +328,63 @@ context its first response was given. About 0.5M Haiku tokens in all.
 - Not measured: each tool's own share; whether a lead with five tools does the two tasks as well (it
   loses SendMessage, so a builder that asked a question is started again, not continued).
 
+## Lean start and checker bounds (`eaos13-lean`, build `ad8dca7`, harness `FLOOR_LEAN=1`, 2026-12-05)
+
+Two things are new in these runs at once: the lead starts with five tools and no MCP servers (a harness
+flag, the same for the bare arm), and the checker is told the size of the change, an aim in commands, and
+to install nothing. The per-agent rows keep them apart. One run each, one prompt.
+
+| Run | Lead / builder | Score | Value | Independent check | Lead | Units | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|
+| F1 bare | Sonnet | 5/5 | 3 deferrals left, 1 new warning, tests not run | none | 0.65M / 10 | 0 | 652,277 | $0.36 |
+| **F1 bare, lean** | Sonnet | 5/5 | 2 deferrals left, 1 new warning, tests not run | none | 0.49M / 14 | 0 | **489,514** | $0.34 |
+| F1 `eaos8` | Sonnet | 5/5 | 4 deferrals left | approved | 1.21M / 17 | 0.23M | 1,441,267 | $0.62 |
+| F1 `eaos12` | Sonnet / the lead | 5/5 | 0 deferrals | approved, 58 responses | 1.99M / 23 | 3.95M | 5,938,275 | $1.68 |
+| **F1 `eaos13-lean`** | Sonnet / the lead | 5/5 | 0 deferrals, 0 new warnings, tests run; behaviour left for a person, with the list | approved, 11 responses | **0.91M / 24** | 0.29M | **1,207,674** | **$0.70** |
+| F2 bare | Sonnet | 8/8 | skeleton stale, 0 tests | none | 1.19M / 17 | 0 | 1,194,798 | $0.55 |
+| **F2 bare, lean** | Sonnet | 8/8 | skeleton updated, 5 tests | none | 0.63M / 14 | 0 | **633,143** | $0.44 |
+| F2 `eaos8` | Sonnet | 8/8 | skeleton updated, 0 tests | approved | 0.90M / 11 | 0.19M | 1,099,026 | $0.60 |
+| F2 `eaos12` | Sonnet / the lead | 8/8 | 0 tests | rejected once | 1.49M / 17 | 0.50M | 1,995,246 | $0.93 |
+| **F2 `eaos13-lean`** | Sonnet / the lead | 8/8 | skeleton updated, 0 tests; a tablet layout question left for the person | approved, 13 responses | **0.72M / 17** | 0.34M | **1,058,401** | **$0.67** |
+| F2 `eaos11-fable` | Fable / Sonnet | 8/8 | 9 tests; a dead link refused | rejected once | 2.24M / 21 | 1.76M | 3,998,581 | $6.03 |
+| **F2 `eaos13-lean-fable`** | Fable / Sonnet | 8/8 | 0 tests; real service on in-memory Mongo, `next build`, Chrome at 360px | approved, 17 responses | **0.34M / 10** | 1.22M | **1,555,816** | **$3.35** |
+
+| Agent | Responses | Tokens | Context at start | Peak |
+|---|---|---|---|---|
+| F1 `eaos13-lean` lead | 24 | 913,328 | 17,303 | 57,363 |
+| F1 `eaos13-lean` checker | 11 | 294,346 | 9,320 | 36,457 |
+| F2 `eaos13-lean` lead | 17 | 718,892 | 17,393 | 59,494 |
+| F2 `eaos13-lean` checker | 13 | 339,509 | 8,613 | 36,904 |
+| F2 Fable lead | 10 | 335,391 | 18,828 | 47,381 |
+| F2 Fable run, Sonnet builder | 13 | 344,162 | 7,830 | 38,584 |
+| F2 Fable run, Fable checker | 17 | 876,263 | 10,885 | 75,052 |
+| F1 bare, lean | 14 | 489,514 | 14,420 | 48,084 |
+| F2 bare, lean | 14 | 633,143 | 14,458 | 64,136 |
+
+- **The lean start is the largest single effect in all these runs.** The lead starts at 17k where it
+  started at 53k and peaks under 60k where it peaked over 100k. The same number of lead responses (24 on
+  F1, 17 on F2) cost half.
+- **Both Sonnet runs are at or under `eaos8` in tokens for the first time**, with the independent check in
+  the price. Against the earlier bare runs (not lean): F1 1.9 times, F2 0.9 times.
+- **Bare gains as much.** Lean against lean, EAOS costs 2.5 times bare on F1 and 1.7 times on F2 in tokens
+  (2.0 and 1.5 in price). The lean start lowers both; it does not close the distance.
+- What the distance bought here. F1: no deferral left (bare left 2: a `setTimeout(…, 0)` and a microtask),
+  no new warning, the tests run, an independent check, and the list of what a person must click. F2: an
+  independent check; the score and the value lines are the same, and bare wrote 5 tests where EAOS wrote
+  none.
+- Where the distance is. F1: 10 more lead responses than bare (0.42M) and the checker (0.29M). F2: the
+  checker (0.34M) and 0.09M of lead.
+- **The checker bounds held in all three runs**: 11, 13 and 17 responses, nothing installed. On F1 the
+  checker graded behaviour `manual_confirmation_required` and posted that jsdom and a testing library would
+  make it runnable. On the Fable run it used in-memory Mongo and Chrome, which the project and the machine
+  already had.
+- **The Fable lead was thin**: 10 responses (21 before), 0.34M (2.24M before). `init`, three looks at file
+  names and link lists, the start call, one `unit start` (not refused), the builder, a bare `finish`, the
+  checker, the report. It proved nothing itself. The price fell from $6.03 to $3.35; the Fable checker is
+  now about two thirds of it. There is still no Fable-alone F2 to set it against.
+- One run a cell; the lead's response count is the same as in `eaos12` on both Sonnet tasks, which is the
+  one thing here that did not move by chance.
+
 ## Read across the first three runs (before `eaos11`)
 
 | | before delegation | delegation, changed build |

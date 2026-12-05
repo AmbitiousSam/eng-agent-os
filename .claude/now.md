@@ -49,7 +49,19 @@ Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
   with five tools, 16k this machine's plugins, skills and MCP servers, 2k the front door. `claude --tools
   "Task,Bash,Read,Edit,Write" --strict-mcp-config --mcp-config <empty>` starts at 20k with all plugins on.
   Limiting tools with MCP on sends every MCP tool whole: 136k. CLI flags only; the desktop app takes none.
-- **Waiting on Siva:** whether floor runs and real CLI sessions should start lean (five tools, no MCP), and
+- **Lean start measured on real runs (`FLOOR_LEAN=1`, checker bounds installed), one run each:**
+
+  | Run | Score | Value | Tokens | Price |
+  |---|---|---|---|---|
+  | F1 bare, lean | 5/5 | 2 deferrals, 1 new warning, tests not run | 0.49M | $0.34 |
+  | F1 `eaos13-lean` | 5/5 | 0 deferrals, checker approved in 11 responses | 1.21M | $0.70 |
+  | F2 bare, lean | 8/8 | 5 tests | 0.63M | $0.44 |
+  | F2 `eaos13-lean` | 8/8 | checker approved in 13 responses | 1.06M | $0.67 |
+  | F2 `eaos13-lean-fable` | 8/8 | Fable lead 10 responses, Sonnet builder, Fable checker | 1.56M | $3.35 |
+
+  First runs at or under `eaos8`. Lean against lean, EAOS is 2.5 times bare on F1 and 1.7 times on F2: the
+  checker is about half of that distance. The checker bounds held (11, 13, 17 responses, no install).
+- **Waiting on Siva:** how real sessions start lean (a shell alias for the CLI; the desktop app cannot);
   whether `delegate` stays `tier`.
 - Not tested: a Haiku `edit` or lookup unit; a goal.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
