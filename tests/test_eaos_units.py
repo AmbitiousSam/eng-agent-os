@@ -513,6 +513,19 @@ class BriefSize(UnitCase):
 
 
 class Handoff(UnitCase):
+    def test_a_long_assumed_line_reaches_the_lead_whole(self):
+        # F1 `eaos10`: an --assumed line was cut at 300 characters; the lead said "the truncated
+        # Assumed line" and spent three responses reading the unit's diff to learn the rest.
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        long = "the reset moved into the change handler; " * 9 + "the last word is okapi"
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready", "--assumed", long,
+                                 "--not-done", "n " * 200 + "and tapir")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("the last word is okapi", out)
+        self.assertIn("and tapir", out)
+        self.assertNotIn("…", out)
+
     def test_ready_runs_the_checks_and_prints_the_message(self):
         t = self.start()
         self.unit(t, "--decided", "none")

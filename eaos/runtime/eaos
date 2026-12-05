@@ -3272,8 +3272,10 @@ def cmd_unit(args):
                       "--question \"...\". A blocked handoff is always available: --blocked --reason '<why>'")
                 sys.exit(1)
             u["status"] = "ready"
-            assumed = [_one_line(a, 300) for a in (args.assumed or []) if a and a.strip()]
-            not_done = [_one_line(a, 300) for a in (args.not_done or []) if a and a.strip()]
+            # Whole, as the brief's lines are: the lead settles each of these, and one that lost
+            # its end to an ellipsis sent the lead to read the unit's diff instead (F1 `eaos10`).
+            assumed = [_whole_line(a) for a in (args.assumed or []) if a and a.strip()]
+            not_done = [_whole_line(a) for a in (args.not_done or []) if a and a.strip()]
             u["handoff"] = {"kind": "ready", "at": ts, "snapshot": current,
                             "seq": next_seq(state), "waived": waived,
                             "waive_reason": args.reason if waived else None,

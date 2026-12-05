@@ -77,3 +77,41 @@ Not changed, and why the total will stay above the build before:
 - Estimate, not a result: lead about 12 to 14 responses (0.9M), builder 0.7M to 0.9M, checker 0.25M to 1.0M,
   so 1.9M to 2.8M. The gain over the build before is in the work, not in the tokens.
 
+## F1 again on the changed build (`eaos10`, 2026-12-05)
+
+Siva's yes: "yes, run F1 again on the fixed build". `lab/floor/run.sh F1 eaos10`, build `2b85536`, every
+agent on Sonnet, no learned rules. Files: `~/.eaos-floor/meta/F1-eaos10`.
+
+| Run | Prompts | Score | Deferrals left | New warnings | Tests run | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|---|
+| bare | 1 | 5/5 | 3 | 1 | no | none | 10 | 652,277 | $0.36 |
+| bare, corrected | 2 | 5/5 | 0 | 0 | yes | none | 15 | 1,121,729 | $0.74 |
+| EAOS before delegation (`eaos8`) | 1 | 5/5 | 4 | 0 | yes | approved | 17 | 1,441,267 | $0.62 |
+| delegation, first build (`eaos9`) | 1 | 5/5 | 0 | 0 | yes | rejected once, then approved | 22 | 4,030,363 | $1.68 |
+| **delegation, changed build (`eaos10`)** | 1 | 5/5 | **0** | 0 | yes | approved | **11** | **1,957,461** | **$0.91** |
+
+| Agent | Responses | Tokens |
+|---|---|---|
+| lead | 11 | 758,546 |
+| builder | 25 | 760,386 |
+| checker | 14 | 438,529 |
+
+- **Half of the first build's cost** (49%), with the same score and again no deferral left in and no check
+  switched off. No reader was spawned: the lead ran the lint itself and named the 12 files in two responses.
+  Builder and checker ran in the foreground. All three criteria were in the brief and no line was cut.
+- **Still 36% above the build before delegation** (1.96M against 1.44M) and three times bare's first try.
+  Against bare with the one correction it needed to remove its deferrals (2 prompts, 1.12M) it is 1.75 times.
+- **Not like for like with `eaos9`:** this checker approved, so there was no second round. `eaos9`'s rejection
+  cost about 291k of checker and four lead responses. Whether this run's header and drawer carry the defect
+  that run's checker found was not looked at; this builder wrote them another way (state adjusted during
+  render when the path changes).
+- The lead's own share fell below the unit's for the first time: 759k in 11 responses (1.21M in 17 before
+  delegation). The builder cost what the lead saved, and the checker cost twice what it did in `eaos8`.
+- **One more cut line found, and fixed after the run:** the builder's `--assumed` line was cut at 300
+  characters. The lead wrote "checking its work and the truncated `Assumed` line" and spent three responses
+  (about 210k) reading the diff. `Assumed` and `Not done` now reach the lead whole.
+- The lead edited nothing itself. Nothing was refused on the way, so the "caught" line is empty.
+
+One run a cell. Deferrals left in on F1: bare 3; EAOS before delegation 1, 1, 1, 0 (with a rule), 2, 4;
+delegation 0 and 0.
+
