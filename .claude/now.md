@@ -2,10 +2,10 @@
 
 _Last updated: 2026-12-05_
 
-## Delegation and role models: built, not installed (2026-12-05)
+## Delegation and role models: built and installed (2026-12-05)
 Plan `lab/plans/2026-12-04-delegation-and-role-models.md`, Tasks 1 to 11 and Task 12 Step 1 done on
 branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `b0c1eb8`, local only.
-**Waiting on Siva: install it over `a5fb390` or not** (Task 12 Step 2). Task 13 (four things to watch in a
+**Installed 2026-12-05** (see State). Siva then asked to test how much better it is; which runs is not yet agreed. Task 13 (four things to watch in a
 real session) is not done and needs real use.
 - What a gated task now does: `unit start --decided/--unknown` prints a brief the runtime wrote (the ask,
   criteria, decided, unknown, learned rules, tied files, how to ask) and claims the pen; the pretool hook
@@ -40,9 +40,12 @@ real session) is not done and needs real use.
   "Auto-publish passing versions" is still ticked on the submission.
 
 ## State
-- **Installed on this machine: branch `feat/gate-and-learned-rules`, the one-prompt build** (over v4.5.8), content
-  of `a5fb390`, with Siva's yes, doctor Healthy. The delegation build is NOT installed.
-  Roll back to it after an install: `git worktree add ../eaos-prev a5fb390 && ../eaos-prev/setup.sh`.
+- **Installed on this machine since 2026-12-05: the delegation build**, branch
+  `feat/delegation-and-role-models`, content of `bad4e71`, on Siva's "install now", doctor Healthy (front door
+  ~1994 tokens; builder `model: sonnet`, reader `model: haiku`). Installed while synergina's goal T-042 was
+  still open (Siva's call). The first install failed the doctor: 8,011 bytes of front door; the validator
+  counted characters. Fixed in `bad4e71`.
+  Roll back: `git worktree add ../eaos-prev a5fb390 && ../eaos-prev/setup.sh`.
 - `main` is still v4.5.8. Unpushed and unmerged: `feat/token-economy-phase0`, `feat/gate-and-learned-rules`,
   `feat/delegation-and-role-models` (on top of the second).
 - Gate on `b0c1eb8`, run by the lead: `bash tests/run.sh` -> `ALL GATES PASSED` (validator 153, hooks 145,
@@ -84,9 +87,8 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. **Install the delegation build (tip `b0c1eb8`) over `a5fb390`?** Replay done, see the top. Not while
-   synergina's goal T-042 is open. Then: push or merge `feat/gate-and-learned-rules` and the branch on top of
-   it; untick auto-publish on the plugin submission.
+0. Which test of the delegation build to run (asked 2026-12-05). Push or merge `feat/gate-and-learned-rules` and
+   the branch on top of it; untick auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own

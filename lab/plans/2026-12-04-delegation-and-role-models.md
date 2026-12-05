@@ -2134,14 +2134,16 @@ python3 "$E" index
 
 Expected: every `audit` ends as it does with the installed build (`~/.claude/eaos/bin/eaos audit <t>` in the same directory gives the comparison); no packet names an unknown unit state; `goal next` prints its usual lines; `index` prints one or more `index:` lines and the `map reader:` line. Any difference in `audit` or the packet is a stop: report it.
 
-- [ ] **Step 2: Ask Siva**
+- [x] **Step 2: Ask Siva**
 
 Say what the replay showed, then ask: install this build over the one installed now (`a5fb390`)? Do not install while a goal is open in a project. Roll back: `git worktree add ../eaos-prev a5fb390 && ../eaos-prev/setup.sh`.
 
-- [ ] **Step 3: On yes, install and read the doctor**
+- [x] **Step 3: On yes, install and read the doctor**
 
 Run: `./setup.sh && bash eaos/runtime/eaos-doctor.sh`
 Expected: `Healthy`, with `agents run on the models routing.yaml names` and `front door ~1992 tokens (budget 2000)`. Read the whole output before saying it is installed.
+
+Done 2026-12-05 on Siva's "install now" (synergina goal T-042 still open; their call). The first doctor run failed: the front door was 8,011 bytes, and the doctor counts bytes where the validator counted characters. Fixed in `bad4e71` (validator counts bytes; front door 7,978 bytes), gate rerun green, installed again: `Healthy`, `front door ~1994 tokens`, builder `model: sonnet`, reader `model: haiku`.
 
 ### Task 13: what only a real session can show
 
