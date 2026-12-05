@@ -1666,8 +1666,11 @@ def require_status(state):
     unresolved_keys (blocked/not_reproducible) mean the implementation itself is NOT
     claimed complete for that criterion (fix 2 — honest conditional semantics)."""
     criteria = state.get("criteria", {})
+    tid = state.get("id") or "<task>"
     if not criteria:
-        return False, "zero criteria recorded", [], []
+        ids = _unverdicted(state) or ["AC-1"]
+        return (False, f"zero criteria recorded: give {', '.join(ids)} a verdict: "
+                f"eaos finish {tid} {_verdict_flags(ids)}", [], [])
     failed = [k for k, v in criteria.items() if v["verdict"] == "failed"]
     if failed:
         return False, f"failed criteria: {', '.join(failed)}", [], []
@@ -1691,12 +1694,13 @@ def require_status(state):
     dropped = [c for c in state.get("criteria_ids", []) if c not in criteria]
     if dropped:
         return (False, "criterion declared at intake without a verdict (dropped requirement?): "
-                + ", ".join(dropped), [], [])
+                + ", ".join(dropped) + f". Give each one: eaos finish {tid} {_verdict_flags(dropped)}", [], [])
     unserved = sorted({c for u in (state.get("units") or {}).values()
                        if u.get("status") != "cancelled"
                        for c in u.get("serves", []) if c not in criteria})
     if unserved:
-        return (False, "unit(s) serve a criterion that has no verdict: " + ", ".join(unserved), [], [])
+        return (False, "unit(s) serve a criterion that has no verdict: " + ", ".join(unserved)
+                + f". Give each one: eaos finish {tid} {_verdict_flags(unserved)}", [], [])
     if state.get("kind") == "goal":
         g_ok, g_reason = goal_completion(state)
         if not g_ok:
@@ -1747,10 +1751,12 @@ def require_status(state):
                     "--category lint --cmd \"<the project's command>\"` (any category; "
                     "`--category other` for a doc or config change)", [], [])
     if open_risks:
-        return (False, "high RISK(s) without a verdict: " + ", ".join(open_risks) +
-                " — test each (verify --criterion R-<msg> --verdict verified|failed) or "
-                "defer honestly (blocked|manual_confirmation_required); 'follow-up' is not "
-                "a verdict", [], [])
+        return (False, "high RISK(s) without a verdict: " + ", ".join(f"R-{m}" for m in open_risks) +
+                " — test each: " + "; ".join(
+                    f"eaos verify {tid} --criterion R-{m} --verdict verified|failed "
+                    f"--evidence \"<what ran, what happened>\"" for m in open_risks) +
+                ", or defer honestly (--verdict blocked|manual_confirmation_required); "
+                "'follow-up' is not a verdict", [], [])
     manual = [k for k, v in criteria.items() if v["verdict"] == MANUAL_CONFIRMATION_VERDICT]
     unresolved = [k for k, v in criteria.items() if v["verdict"] in UNRESOLVED_VERDICTS]
     return True, None, manual, unresolved
@@ -1901,6 +1907,13 @@ def cmd_verify(args):
 
 # ---------- status ----------
 
+def _builds_line(state):
+    """`builds: lead|builder|not known (why)` for a gated task that is open; None otherwise."""
+    if not (state.get("gate") or {}).get("on") or state.get("status") == "closed" or state.get("kind") == "goal":
+        return None
+    who, why = who_builds(state, _roles()[1])
+    return f"builds: {'not known' if who == 'unknown' else who} ({why})"
+
 def cmd_status(args):
     current = read_current()
     task_id = args.id or current
@@ -1917,6 +1930,9 @@ def cmd_status(args):
     print(f"Task: {state['id']} — {state['title']}")
     print(f"CURRENT: {current}" if current else "CURRENT: (none)")
     print(f"Status: {state['status']}   Phase: {state['phase']}")
+    line = _builds_line(state)
+    if line:
+        print(line)
     if state.get("status") == "blocked" and state.get("blocked"):
         b = state["blocked"]
         print(f"  BLOCKED: issue={b.get('issue')} reason={b.get('reason')} at={b.get('at')}")
@@ -2870,6 +2886,61 @@ def _roles():
     path = M.find(os.path.dirname(os.path.realpath(__file__)))
     return M, (M.read(path) if path else M.parse(""))
 
+def who_builds(state, routing):
+    """Who makes the edits of a gated task -> ("lead" | "builder" | "unknown", one line why).
+    Goal work is always handed over. Otherwise routing.yaml's `delegate` decides: `always` and
+    `never` say so; `tier` hands the work to a builder only when the lead's model (recorded
+    from the host's transcript by `ask record`) is dearer than the builder's. A model that
+    cannot be placed in `order`, or a lead whose model is not known yet, is "unknown": the
+    rules as they were before this one."""
+    M = _mod("eaos_roles")
+    goal = state.get("goal")
+    if state.get("kind") == "goal" or (isinstance(goal, str) and goal):
+        return "builder", "goal work is handed over to a builder"
+    mode = routing.get("delegate") or "tier"
+    if mode == "always":
+        return "builder", "routing.yaml says delegate: always"
+    if mode == "never":
+        return "lead", "routing.yaml says delegate: never, so you build"
+    build = M.model_for(routing, "build")
+    if not build or build == M.INHERIT:
+        return "lead", "a builder would run on your own model, so it would only add cost"
+    ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
+    # recorded when the chat was bound to the task; read now if the host had written no line then
+    lead = ask.get("lead_model") or (_lead_model(ask["transcript"]) if ask.get("transcript") else None)
+    if not lead:
+        return "unknown", f"the model you run on is not known yet (a builder runs on {build})"
+    lt, bt = M.tier_of(routing, lead), M.tier_of(routing, build)
+    if lt is None:
+        return "unknown", f"your model {lead} is not in routing.yaml's models.order"
+    if bt is None:
+        return "unknown", f"the builder's model {build} is not in routing.yaml's models.order"
+    if lt > bt:
+        return "builder", f"you run on {lead}, which is dearer than the builder's {build}"
+    return "lead", (f"you run on {lead}, which is not dearer than the builder's {build}: "
+                    f"a builder would only add cost")
+
+def who_builds_hint(state, routing):
+    """The one line the start call prints, from routing.yaml alone: the lead's model is not
+    known yet when it runs. None for a goal."""
+    M = _mod("eaos_roles")
+    if state.get("kind") == "goal":
+        return None
+    limit = routing.get("lead_edits")
+    handed = (f"who builds: a builder (unit start)"
+              + (f"; you may edit {limit} file{'s' if limit != 1 else ''} yourself." if limit is not None else "."))
+    goal = state.get("goal")
+    mode = routing.get("delegate") or "tier"
+    if (isinstance(goal, str) and goal) or mode == "always":
+        return handed
+    build = M.model_for(routing, "build")
+    if mode == "never" or not build or build == M.INHERIT:
+        return "who builds: you."
+    if M.tier_of(routing, build) is None:
+        return handed
+    return (f"who builds: you, if you run on {build} or a cheaper model (a builder on {build} would only "
+            f"add cost); a builder, if you run on a dearer one (then: unit start).")
+
 ASK_RULES = [
     "Ask: once, in one batch, after reading and before your first edit, and only what the "
     "repository cannot answer: two readings of the ask, a choice that is the person's, or an "
@@ -3075,9 +3146,21 @@ def _handoff_gate(args):
                  for v in applied["violations"]]
     return {"files": files, "problems": problems, "checks": ran}
 
-def handoff_message(u, status, pre, assumed, not_done):
+def _unverdicted(state):
+    """The criteria the task declared that have no verdict yet, in order: what `finish` must
+    still be given. The checker's own ids (CHK-1, P-nnn) are not the lead's to answer."""
+    done = state.get("criteria") or {}
+    declared = list(state.get("criteria_ids") or []) or sorted(state.get("criteria_text") or {})
+    return [c for c in declared if c not in done and c != "CHK-1" and not re.match(r"^P-\d+$", c)]
+
+def _verdict_flags(ids):
+    """The flags that give each id its verdict, in the form `finish` takes them."""
+    return " ".join(f'--verdict "{i}=verified: <what ran, what happened>"' for i in ids)
+
+def handoff_message(u, status, pre, assumed, not_done, next_line=None):
     """A unit's final message, built by the runtime: the unit returns it unchanged and the lead
-    reads it instead of working the unit's result out again."""
+    reads it instead of working the unit's result out again. next_line: the lead's next command,
+    when the message is for a READY handoff."""
     files = (pre or {}).get("files")
     if files is None:
         changed = "not read"
@@ -3087,7 +3170,7 @@ def handoff_message(u, status, pre, assumed, not_done):
             f"Changed: {changed}",
             "Checks: " + ("; ".join((pre or {}).get("checks") or []) or "none ran here"),
             "Assumed: " + ("; ".join(assumed) or "none"),
-            "Not done: " + ("; ".join(not_done) or "none")]
+            "Not done: " + ("; ".join(not_done) or "none")] + ([next_line] if next_line else [])
 
 def cmd_unit(args):
     if args.unit_cmd == "answer":
@@ -3118,6 +3201,14 @@ def cmd_unit(args):
                 die(f"unit start: --kind must be one of {', '.join(UNIT_KINDS)}", 2)
             gated = bool((state.get("gate") or {}).get("on"))
             writes = gated and args.kind in WRITING_KINDS
+            M, routing = _roles()
+            who, why = who_builds(state, routing) if writes else ("builder", "")
+            anyway = " ".join((args.anyway or "").split()) or None
+            if args.anyway is not None and not anyway:
+                die('unit start: --anyway needs the reason: --anyway "<why a builder, though you build>"', 2)
+            if who == "lead" and not anyway:    # nothing was saved: the unit does not exist
+                die(f"unit start: you build this one, not a builder: {why}. Make the edit yourself. "
+                    f"To hand it over anyway: --anyway \"<why>\" (the reason is kept on the unit)", 2)
             decided = [d.strip() for d in (args.decided or []) if d and d.strip()]
             if writes and not decided:
                 die("unit start: a build or edit unit needs --decided \"<what is already settled>\" "
@@ -3132,7 +3223,6 @@ def cmd_unit(args):
                 die(f"unit start: this task has no criterion {', '.join(missing)} "
                     f"(it has {', '.join(sorted(known))})", 2)
             uid = f"U-{len(units) + 1:03d}"
-            M, routing = _roles()
             scope = _split_scope(args.scope) or (list(state.get("paths") or []) if gated else [])
             unit = {"id": uid, "title": args.title, "kind": args.kind,
                     "scope": scope, "status": "active",
@@ -3144,6 +3234,8 @@ def cmd_unit(args):
                     "decided": [d for d in decided if d.lower() != "none"],
                     "unknown": [d.strip() for d in (args.unknown or []) if d and d.strip()],
                     "model": M.model_for(routing, args.kind), "questions": [], "answers": []}
+            if anyway:
+                unit["anyway"] = anyway
             if gated and (unit["decided"] or unit["unknown"]):
                 size = _tokens(unit_brief_lines(args.id, state, unit))
                 own = max(0, size - _tokens(unit_brief_lines(args.id, state, dict(unit, decided=[], unknown=[]))))
@@ -3289,9 +3381,11 @@ def cmd_unit(args):
             print(f"OK: {args.uid} READY for review at snapshot {snapshot_short(current)}"
                   + (f" — WAIVED {waived} (auditable; completion will be CONDITIONAL)" if waived else ""))
             if pre is not None:
-                for line in handoff_message(u, "READY", pre, assumed, not_done):
+                missing = _unverdicted(state)
+                for line in handoff_message(u, "READY", pre, assumed, not_done,
+                                            " ".join([f"next: eaos finish {args.id}", _verdict_flags(missing)]).strip()):
                     print(line)
-                print("Return the five lines above unchanged, and nothing else.")
+                print("Return the lines above unchanged, and nothing else.")
             sys.exit(0)
 
 def unreconciled_entries(state, unit):
@@ -3618,12 +3712,13 @@ def cmd_writer(args):
 
 def cmd_lead_edit(args):
     """`eaos lead-edit --session <id> --file <path>`: the guard hook's call before an Edit or
-    Write. It counts the lead's own edits to project files on a gated task and refuses the one
-    past `lead_edits` in routing.yaml. An edit made while a unit of this task holds the pen is
+    Write. It counts the files the lead itself edits on a gated task and refuses the edit to one
+    file past `lead_edits` in routing.yaml. An edit made while a unit of this task holds the pen is
     the unit's, and is not counted; so is an earlier call whose file never changed. On a goal
     the one open item whose gate is on is counted. Anything it cannot tell (no limit set, no task
     for this session, no gate, no single such item, a file outside the project or under .eaos)
-    is allowed."""
+    is allowed. The limit is on distinct files: a further edit to a file already counted is
+    allowed and recorded. Where who_builds says the lead builds, nothing is counted or refused."""
     M, routing = _roles()
     limit = routing.get("lead_edits")
     if limit is None:
@@ -3657,6 +3752,8 @@ def cmd_lead_edit(args):
         state = load_state(task_id)
         if not (state.get("gate") or {}).get("on") or state.get("kind") == "goal":
             sys.exit(0)
+        if who_builds(state, routing)[0] == "lead":     # a builder would only add cost: nothing is counted
+            sys.exit(0)
         w = read_writer() or {}
         holder = (state.get("units") or {}).get(w.get("unit"), {}) if w.get("task") == task_id else {}
         if holder.get("status") in ("active", "stale", "asked"):
@@ -3670,13 +3767,14 @@ def cmd_lead_edit(args):
             save_state(task_id, state)
         if key and any(e.get("key") == key for e in done):
             sys.exit(0)
-        if len(done) >= limit:
+        counted = {e.get("file") for e in done}     # the limit is on files: more edits to one are free
+        if rel not in counted and len(counted) >= limit:
             if not (key and key in (state.get("lead_edits_refused_keys") or [])):
                 state["lead_edits_refused"] = state.get("lead_edits_refused", 0) + 1
                 if key:
                     state["lead_edits_refused_keys"] = (state.get("lead_edits_refused_keys") or [])[-20:] + [key]
                 save_state(task_id, state)
-            print(f"LEAD EDITS: {task_id}: you have made {len(done)} edit(s) yourself and routing.yaml allows "
+            print(f"LEAD EDITS: {task_id}: you have edited {len(counted)} file(s) yourself and routing.yaml allows "
                   f"{limit}. A builder makes the rest: eaos unit start {task_id} --kind build|edit "
                   f"--title \"<item>\" --criterion AC-n --decided \"<what you settled>\"")
             sys.exit(1)
@@ -3820,10 +3918,35 @@ def cmd_ask(args):
         ask["transcript"] = os.path.abspath(args.transcript)
         if SESSION_ID_RE.match(args.session or ""):
             ask["session"] = args.session
+        lead = _lead_model(args.transcript)
+        if lead:        # refreshed on every call: the person can change the model mid-chat
+            ask["lead_model"] = lead
         state["ask"] = ask
         save_state(args.id, state)
     print(f"OK: ask kept for {args.id}")
     sys.exit(0)
+
+def _lead_model(path):
+    """The model the lead runs on: `message.model` of the last assistant line of the transcript
+    that is not a sub-agent's (no truthy `isSidechain`). None when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except (OSError, TypeError, ValueError):
+        return None
+    for line in reversed(lines):        # newest first: one line is parsed, not the whole chat
+        if '"assistant"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain"):
+            continue
+        m = d.get("message") if isinstance(d.get("message"), dict) else {}
+        if isinstance(m.get("model"), str) and m["model"].strip() and not m["model"].startswith("<"):
+            return m["model"].strip()       # "<synthetic>" is the host's own line, not a model
+    return None
 
 def _quoted(text):
     return '"' + " ".join(str(text).split()) + '"'
@@ -3945,6 +4068,9 @@ def print_packet(task_id, state, cfg):
             print(f"  {u['id']} {u['status']} {u['kind']} scope={u.get('scope')} :: {u['title']}")
     w = read_writer()
     print(f"writer: {w['task'] + '/' + w['unit'] if w else '(none)'}")
+    line = _builds_line(state)
+    if line:
+        print(line)
     cfg_b = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
     print(f"spawn budget: {state.get('spawns', {}).get('count', 0)}/{spawn_budget(cfg_b, state)} "
           f"(live: base + units + goal items + stakes; config.json holds only the base)")
@@ -5046,6 +5172,9 @@ def gate_begin(task_id, planned, learn=None, created=False):
         if late:
             tree.append(late[0])
         lines.append("tree: " + ("; ".join(tree) or "clean") + (f" (branch {branch})" if branch else ""))
+    hint = who_builds_hint(load_state(task_id), _roles()[1])
+    if hint:
+        lines.append(hint)
     lines += _ignored_lines(R, repo, user) + path_lines
     if planned:
         rules = R.active_rules(repo, user)
@@ -5610,10 +5739,20 @@ def gate_run(args):
             out.append(f"  scenarios: eaos scenario list {args.id} --for checker")
         out += [f"  board: eaos board view {args.id} --for checker",
                 f"  code: snapshot {snapshot_short(current)}; changed: " + ", ".join(files[:12])
-                + (f" (+{len(files) - 12} more)" if len(files) > 12 else ""),
-                "  checks the gate already ran and passed: "
-                + (", ".join(c["name"] for c in to_run if c["name"] not in same) or "none")
-                + (f"; {ALREADY_FAILING}: {', '.join(same)}" if same else "")]
+                + (f" (+{len(files) - 12} more)" if len(files) > 12 else "")]
+        if to_run:      # what finish ran (or found already run) against this snapshot: not the checker's to repeat
+            out.append("  already run against this exact tree, do not run again: "
+                       + ", ".join(c["name"] + (f" ({ALREADY_FAILING})" if c["name"] in same else "")
+                                   for c in to_run) + ". Spend your effort on behaviour.")
+        else:
+            out.append("  checks the gate ran: none")
+        if own:         # the CHK-1 and P-nnn forms below are the same call: this is for the ids they do not name
+            out.append(f"  grade each criterion above, and each risk on the board (R-B-nnn), the same way: "
+                       f"eaos verify {args.id} --criterion <id> --verdict verified|failed|blocked|not_reproducible|"
+                       f"manual_confirmation_required --evidence \"<file:line, command, output>\"")
+        out.append(f"  post what you find to the board: eaos board post {args.id} --type finding --summary \"<what is "
+                   f"wrong, in {BOARD_SUMMARY_MAX} characters or less>\" --ref <file:line>   (a risk is --type risk "
+                   f"--severity low|medium|high|blocking; --summary and --type are the only required flags)")
         for r in applied["check"]:
             out.append(f"  judge also ({r['id']}): {r.get('text')}")
         if places:
@@ -5905,6 +6044,9 @@ def build_parser():
                            "`none` when nothing). Required for a build or edit unit on a gated task")
     p_us.add_argument("--unknown", action="append", default=None,
                       help="what the lead could not settle (repeatable)")
+    p_us.add_argument("--anyway", default=None,
+                      help="why a build or edit unit starts although the lead builds (the lead's model "
+                           "is not dearer than the builder's, routing.yaml `delegate`)")
     p_us.set_defaults(func=cmd_unit)
     p_uh = unit_sub.add_parser("handoff")
     p_uh.add_argument("id")

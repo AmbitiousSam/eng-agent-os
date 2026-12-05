@@ -29,6 +29,16 @@ ask path and "go ahead with 2" for `lead_edits`. **Built on `feat/delegation-and
   refused (three flags had kept only the last). What the lead wrote for a unit is never cut in the brief (a
   long `--decided` line had lost its end to an ellipsis). The front door gives `unit cancel` its `--reason`.
   Record: `lab/evals/results/2026-12-delegation-runs.md`.
+- **After the second pair of runs (F1 and F2 `eaos10`: the same work at 1.4 and 2.5 times the tokens), an
+  experiment, 2026-12-05.** Delegation is by tier, not by default: `delegate: tier` in `routing.yaml` hands
+  the work to a builder only when the lead's model is dearer than `roles.build` (`models.order`, cheapest
+  first). The lead's model is read from the host's transcript. A lead on the builder's model or a cheaper one
+  builds itself: `lead_edits` does not count, and `unit start --kind build|edit` is refused without
+  `--anyway "<why>"`. `always` is the rule as it was; `never` turns delegation off. A goal item is always
+  handed over. An unknown model is the rule as it was. Also: `lead_edits` counts files, not edit calls (a
+  change of three hunks had been cut in the middle); READY and a `finish` refusal print the next command;
+  the checker's brief names the checks already run on this exact tree and carries the exact `verify` and
+  `board post` forms. Why, with sources: `lab/research/2026-12-05-harness-loop-graph-research.md`.
 
 ## Why
 

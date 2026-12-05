@@ -72,32 +72,32 @@ acceptance criterion. Never add `Co-Authored-By` or "Generated with" trailers un
 
 ## Work in units
 
-You may make `lead_edits` edits yourself (`routing.yaml`; the guard refuses the next). A builder
-builds the rest: one unit for the task, more only for independent parts or work too big for one
-context.
+The start call says who builds. **You**: edit, then `finish`; the rest here is for work too big
+for one context (`unit start --anyway "<why>"`). **A builder**: you give criteria and paths, not
+a plan, and do not read its diff (the checker does); you may edit `lead_edits` files. One unit
+for the task, more only for independent parts.
 
 1. `$E unit start <task> --kind build|edit --title "<item>" --criterion AC-1,AC-2 --decided "<one
    thing you settled>" [--unknown "<what you could not>"]` (`edit`: text, copy, renames, no logic;
-   `--decided` repeats, `none` if nothing, a plan goes in a file it names). It claims the pen and
-   prints the brief and the model.
+   `--decided` repeats, `none` if nothing). It prints the brief and the model.
 2. Spawn `eaos-builder` in the foreground with exactly that brief, and that model when one is
    named. **Nothing from your transcript.**
-3. Its reply is the deliverable, as the runtime printed it:
+3. Its reply is the deliverable:
    - `QUESTION`: answer from the ask, a decision or the repository. Pass to the person only what
      no record holds: once, with your recommended default. Then
      `$E unit answer <task> U-nnn --text "<answer>" [--from person] [--waive R-nnn="why"]` and continue the same builder
-     (host cannot: spawn again with `$E unit brief <task> U-nnn`). An `edit` unit asking for
+     (host cannot: spawn again with `$E unit brief`). An `edit` unit asking for
      judgement: `$E unit cancel <task> U-nnn --reason "<why>"`, start it as `build`.
-   - `READY`: settle every `Assumed` and `Not done` line before `finish`. Do not redo its work
-     or run its checks again.
+   - `READY`: settle every `Assumed` and `Not done` line, then run its `next:`. Do not redo its
+     work or its checks.
    - `BLOCKED`: the reason is yours to resolve.
 
-Also: `eaos-reader` for a lookup (the question, scope, `checklists/research.md`), and
-`eaos-checker` only when `finish` says CHECKER REQUIRED.
+Also: `eaos-reader` for a lookup (`checklists/research.md`); `eaos-checker` only when `finish`
+says CHECKER REQUIRED.
 Board, for a sibling or the checker:
 `$E board post <task> --type finding|decision|risk --summary "<≤400 chars>" --ref <file>`.
 
-If this host truly cannot start a fresh context, say the check needs a new chat and stop. Never
+If this host cannot start a fresh context, say the check needs a new chat and stop. Never
 grade your own work.
 
 The spawn budget follows the work: read it from `$E status`, never from `config.json`. If no checker slot remains, the

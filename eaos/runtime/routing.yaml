@@ -14,6 +14,7 @@ models:
   # 2026-09-09 run showed a pinned command running 68/68 command-origin turns on a model the
   # human had not chosen; one word here goes back to that rule.
   mode: tiered
+  order: [haiku, sonnet, opus, fable, mythos]    # cheapest first; a model's tier is the first name found in its id
   roles:
     lead: inherit
     build: sonnet
@@ -22,8 +23,15 @@ models:
     map: sonnet      # the opening map of a task
     check: inherit   # never weaker than the lead
 
-# The lead's own edits to project files while a task is open and no unit holds the pen. The
-# next one is refused with "start a unit". 0: the lead never edits. Absent: no limit.
+# Who builds on a gated task. tier: hand the work to a builder only when the lead's model is
+# dearer than `roles.build` (the same model, or a dearer one, would only add cost). always: the
+# lead_edits limit applies on every gated task. never: the lead always builds.
+delegate: tier
+
+# The lead's own edits to project files while a task is open and no unit holds the pen: up to
+# this many distinct files, further edits to a file already counted are free. The edit that
+# would be one file too many is refused with "start a unit". 0: the lead never edits. Absent: no
+# limit. Applies where delegate says a builder builds.
 lead_edits: 2
 
 # ---- Stakes: what breaks if this is wrong. Sets how much of the conscience fires. ----

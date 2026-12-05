@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """eaos_roles.py: which model each kind of unit runs on, read from routing.yaml.
 
-Pure: no state, no git, no third-party YAML. It reads two things from the file and nothing
-else: the `models:` block (`mode`, and under `roles:` one model per unit kind) and the
-top-level `lead_edits:` number. A file that is missing or cannot be read is `inherit` with no
-limit on the lead's edits: could not look is never "tiered".
+Pure: no state, no git, no third-party YAML. It reads four things from the file and nothing
+else: the `models:` block (`mode`, `order`: the model names, cheapest first, and under `roles:`
+one model per unit kind), the top-level `lead_edits:` number and the top-level `delegate:` word
+(tier, always, never). A file that is missing or cannot be read is `inherit` with no limit on
+the lead's edits: could not look is never "tiered".
 """
 import os
 
@@ -14,6 +15,8 @@ AGENT_FOR = {"build": "eaos-builder", "edit": "eaos-builder", "read": "eaos-read
 # the kind whose model the installer writes into each agent file as its `model:` line
 PIN_KIND = {"eaos-builder": "build", "eaos-reader": "read", "eaos-checker": "check"}
 INHERIT = "inherit"
+DEFAULT_ORDER = ("haiku", "sonnet", "opus", "fable", "mythos")    # cheapest first
+DELEGATE = ("tier", "always", "never")
 
 
 def find(here):
@@ -28,7 +31,7 @@ def find(here):
 
 
 def parse(text):
-    out = {"mode": INHERIT, "roles": {}, "lead_edits": None}
+    out = {"mode": INHERIT, "roles": {}, "lead_edits": None, "order": list(DEFAULT_ORDER), "delegate": "tier"}
     top, sub = None, None
     for raw in (text or "").splitlines():
         line = raw.split("#", 1)[0].rstrip()
@@ -43,10 +46,15 @@ def parse(text):
             top, sub = key, None
             if key == "lead_edits" and val.isdigit():
                 out["lead_edits"] = int(val)
+            elif key == "delegate" and val.lower() in DELEGATE:
+                out["delegate"] = val.lower()
         elif top == "models" and indent == 2:
             sub = key if not val else None
             if key == "mode" and val:
                 out["mode"] = val
+            elif key == "order" and val:
+                names = [n.strip().strip("'\"").lower() for n in val.strip("[]").split(",")]
+                out["order"] = [n for n in names if n] or list(DEFAULT_ORDER)
         elif top == "models" and sub == "roles" and indent == 4 and val:
             out["roles"][key] = val
     if out["mode"] not in (INHERIT, "tiered"):
@@ -67,6 +75,16 @@ def model_for(cfg, kind):
     if cfg.get("mode") != "tiered":
         return INHERIT
     return str(cfg.get("roles", {}).get(kind) or INHERIT)
+
+
+def tier_of(cfg, model):
+    """How dear a model is: the index in `order` (cheapest first) of the first name that occurs
+    in the model id, case-insensitive (`claude-sonnet-5-5` is sonnet). None when no name does."""
+    low = str(model or "").lower()
+    for i, name in enumerate(cfg.get("order") or DEFAULT_ORDER):
+        if name and name in low:
+            return i
+    return None
 
 
 def pin_for(cfg, agent):

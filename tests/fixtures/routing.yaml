@@ -2,6 +2,7 @@
 # so they test the mechanism, not the choice eaos/runtime/routing.yaml ships.
 models:
   mode: tiered
+  order: [haiku, sonnet, opus, fable, mythos]
   roles:
     lead: inherit
     build: sonnet
@@ -9,4 +10,7 @@ models:
     read: haiku
     map: sonnet
     check: inherit
+# tier: hand over only when the lead's model is dearer than `build`; always: the lead_edits
+# limit applies on every gated task; never: the lead always builds.
+delegate: tier
 lead_edits: 2

@@ -174,9 +174,12 @@ holder, a path under `.eaos/`, or a file outside any EAOS workspace: allowed. Li
 and generators are not gated.
 
 - **The lead's own edits.** On a task started with `--brief`, with no unit holding the pen, the
-  guard asks `eaos lead-edit`. The edit past `lead_edits` in `routing.yaml` is refused with
-  "start a unit". An attempt that did not change the file is not counted; on a goal the count is
-  on the open item whose gate is on. Not covered: `sed`, redirects, and an edit made while a unit
+  guard asks `eaos lead-edit`. The edit to a file past `lead_edits` distinct files in
+  `routing.yaml` is refused with "start a unit"; more edits to a file already counted are free.
+  An attempt that did not change the file is not counted; on a goal the count is on the open
+  item whose gate is on. When `delegate: tier` says the lead builds (its model, read from the
+  transcript by `eaos ask record`, is not dearer than `roles.build`), nothing is counted or
+  refused and `unit start --kind build|edit` needs `--anyway "<why>"`. Not covered: `sed`, redirects, and an edit made while a unit
   that asked a question still holds the pen.
 
 ## Token ledger (measure only)

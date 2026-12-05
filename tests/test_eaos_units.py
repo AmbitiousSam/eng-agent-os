@@ -128,7 +128,11 @@ class Brief(UnitCase):
             f.write("models:\n  mode: inherit\n")
         self.env["EAOS_ROUTING"] = path
         t = self.start()
-        rc, out, _ = self.unit(t, "--decided", "none")
+        # under inherit a builder runs on the lead's own model: it would only add cost, so the
+        # start is refused unless the lead says why (the tier rule; see WhoBuilds)
+        rc, out, err = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 2, out + err)
+        rc, out, _ = self.unit(t, "--decided", "none", "--anyway", "the item is large")
         self.assertEqual(rc, 0)
         self.assertIn("model=inherit", out)
 
@@ -541,10 +545,72 @@ class Handoff(UnitCase):
         self.assertIn("passed", lines[at + 2])
         self.assertEqual(lines[at + 3], "Assumed: 2 is a number")
         self.assertEqual(lines[at + 4], "Not done: the docs still say 1")
+        # the message is six lines since the lead is told its next command: it was five
+        self.assertEqual(lines[at + 5], f'next: eaos finish {t} --verdict "AC-1=verified: <what ran, what happened>"')
+        self.assertEqual(lines[at + 6], "Return the lines above unchanged, and nothing else.")
         st = self.state(t)
         self.assertEqual(st["units"]["U-001"]["status"], "ready")
         self.assertEqual(st["units"]["U-001"]["handoff"]["assumed"], ["2 is a number"])
         self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+
+    def test_the_ready_message_names_every_criterion_still_without_a_verdict(self):
+        t = self.start("--criterion", "AC-2: the plan shows on the page")
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        form = '--verdict "{}=verified: <what ran, what happened>"'
+        self.assertIn(f"next: eaos finish {t} {form.format('AC-1')} {form.format('AC-2')}", out.splitlines())
+
+    def test_a_criterion_that_has_its_verdict_is_not_in_the_next_line(self):
+        t = self.start("--criterion", "AC-2: the plan shows on the page")
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.assertEqual(self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "read it")[0], 0)
+        out = self.eaos("unit", "handoff", t, "U-001", "--ready")[1]
+        self.assertIn(f'next: eaos finish {t} --verdict "AC-2=verified: <what ran, what happened>"', out.splitlines())
+        self.assertNotIn("AC-1=", out)
+
+    def test_every_criterion_answered_leaves_a_bare_finish(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "read it")
+        out = self.eaos("unit", "handoff", t, "U-001", "--ready")[1]
+        self.assertIn(f"next: eaos finish {t}", out.splitlines())
+
+    def test_finish_names_each_criterion_still_without_a_verdict_and_the_flag_for_it(self):
+        t = self.start("--criterion", "AC-2: the plan shows on the page")
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: read src/plan.ts, the plan is 2")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("UNVERIFIED", out)
+        self.assertIn("AC-2", out)
+        self.assertIn(f'eaos finish {t} --verdict "AC-2=verified: <what ran, what happened>"', out)
+        self.assertNotIn('"AC-1=verified: <', out)       # the one it has is not asked for again
+        self.assertIn("FINISH STOPPED", out)
+
+    def test_finish_with_no_criteria_recorded_says_how_to_give_one(self):
+        t = self.start()
+        rc, out, err = self.eaos("verify", t, "--require")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("zero criteria recorded: give AC-1 a verdict", out)
+        self.assertIn(f'eaos finish {t} --verdict "AC-1=verified: <what ran, what happened>"', out)
+
+    def test_a_board_risk_without_a_verdict_is_named_with_the_command_for_it(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
+        rc, out, err = self.eaos("board", "post", t, "--type", "risk", "--severity", "high",
+                                 "--summary", "the plan may be read as a string elsewhere")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: read src/plan.ts, the plan is 2")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("high RISK(s) without a verdict: R-B-001", out)
+        self.assertIn(f'eaos verify {t} --criterion R-B-001 --verdict verified|failed --evidence "<what ran, what happened>"', out)
 
     def test_finish_does_not_run_a_check_again_on_the_same_tree(self):
         t = self.start()
@@ -669,19 +735,45 @@ class LeadEdits(UnitCase):
         args = ["lead-edit", "--session", sid, "--file", os.path.join(self.cwd, path)]
         return self.eaos(*(args + (["--idempotency-key", key] if key else [])))
 
-    def test_two_are_allowed_and_the_third_is_refused(self):
+    def test_two_files_are_allowed_and_a_third_is_refused(self):
+        # the limit counts files, not edit calls: three files here, so the third is the refused one
         t = self.start("--session", "s1")
         self.assertEqual(self.edit("k1")[0], 0)
         self.write("src/plan.ts", "export const plan = 2\n")   # the edit lands
-        self.assertEqual(self.edit("k2")[0], 0)
-        self.write("src/plan.ts", "export const plan = 3\n")
-        rc, out, _ = self.edit("k3")
+        self.assertEqual(self.edit("k2", path="src/user.ts")[0], 0)
+        self.write("src/user.ts", "export const user = 3\n")
+        rc, out, _ = self.edit("k3", path="src/other.ts")
         self.assertEqual(rc, 1)
         self.assertIn("LEAD EDITS", out)
+        self.assertIn("2 file(s)", out)
         self.assertIn("unit start", out)
         st = self.state(t)
         self.assertEqual(len(st["lead_edits"]), 2)
         self.assertEqual(st["lead_edits_refused"], 1)
+
+    def test_more_edits_to_one_file_are_free_and_count_as_one(self):
+        # a real run: three edits to one file were cut after the second and left it half-changed
+        t = self.start("--session", "s1")
+        for n, k in enumerate(("k1", "k2", "k3", "k4")):
+            self.assertEqual(self.edit(k)[0], 0, k)
+            self.write("src/plan.ts", f"export const plan = {n + 2}\n")
+        st = self.state(t)
+        self.assertEqual(len(st["lead_edits"]), 4)
+        self.assertEqual({e["file"] for e in st["lead_edits"]}, {"src/plan.ts"})
+        self.assertEqual(st.get("lead_edits_refused", 0), 0)
+
+    def test_a_third_file_is_refused_after_two_files_were_edited_several_times(self):
+        t = self.start("--session", "s1")
+        for n, (k, path) in enumerate((("k1", "src/plan.ts"), ("k2", "src/user.ts"), ("k3", "src/plan.ts"),
+                                       ("k4", "src/user.ts"))):
+            self.assertEqual(self.edit(k, path=path)[0], 0, k)
+            self.write(path, f"export const v = {n}\n")
+        rc, out, _ = self.edit("k5", path="src/other.ts")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("LEAD EDITS", out)
+        self.assertIn("2 file(s)", out)
+        self.assertEqual(self.state(t)["lead_edits_refused"], 1)
+        self.assertEqual(self.edit("k6", path="src/plan.ts")[0], 0)      # a file already counted still goes through
 
     def test_an_edit_that_never_changed_the_file_is_not_counted(self):
         t = self.start("--session", "s1")
@@ -709,10 +801,10 @@ class LeadEdits(UnitCase):
         item = self.eaos("goal", "item", g, "--title", "the plan", "--serves", "R-1")[1].strip().splitlines()[-1]
         self.assertEqual(self.eaos("rules", item, "--paths", "src/plan.ts")[0], 0)       # the item's gate
         self.assertEqual(self.eaos("unit", "start", item, "--kind", "read", "--title", "look")[0], 0)  # in progress
-        for n, k in enumerate(("k1", "k2")):
-            self.assertEqual(self.edit(k)[0], 0, k)
-            self.write("src/plan.ts", f"export const plan = {n + 2}\n")
-        rc, out, _ = self.edit("k3")
+        for n, (k, path) in enumerate((("k1", "src/plan.ts"), ("k2", "src/user.ts"))):    # files, not calls
+            self.assertEqual(self.edit(k, path=path)[0], 0, k)
+            self.write(path, f"export const plan = {n + 2}\n")
+        rc, out, _ = self.edit("k3", path="src/other.ts")
         self.assertEqual(rc, 1, out)
         self.assertIn(f"LEAD EDITS: {item}", out)
         self.assertEqual(len(self.state(item)["lead_edits"]), 2)
@@ -729,10 +821,10 @@ class LeadEdits(UnitCase):
         self.assertEqual(self.eaos("goal", "lock", g)[0], 0)
         item = self.eaos("goal", "item", g, "--title", "the plan", "--serves", "R-1")[1].strip().splitlines()[-1]
         self.assertEqual(self.eaos("rules", item, "--paths", "src/plan.ts")[0], 0)       # the item's start call only
-        for n, k in enumerate(("k1", "k2")):
-            self.assertEqual(self.edit(k)[0], 0, k)
-            self.write("src/plan.ts", f"export const plan = {n + 2}\n")
-        rc, out, _ = self.edit("k3")
+        for n, (k, path) in enumerate((("k1", "src/plan.ts"), ("k2", "src/user.ts"))):    # files, not calls
+            self.assertEqual(self.edit(k, path=path)[0], 0, k)
+            self.write(path, f"export const plan = {n + 2}\n")
+        rc, out, _ = self.edit("k3", path="src/other.ts")
         self.assertEqual(rc, 1, out)
         self.assertIn(f"LEAD EDITS: {item}", out)
         self.assertEqual(len(self.state(item)["lead_edits"]), 2)
@@ -771,6 +863,260 @@ class LeadEdits(UnitCase):
         self.start("--session", "s1")
         for k in ("a", "b", "c", "d"):
             self.assertEqual(self.edit(k)[0], 0)
+
+
+class WhoBuilds(UnitCase):
+    """Delegation by tier: a builder only when the lead's model is dearer than the builder's."""
+
+    SONNET, FABLE = "claude-sonnet-5-5", "claude-fable-5-2"
+    FILES = ("src/plan.ts", "src/user.ts", "src/other.ts", "src/lonely.ts")
+
+    def chat(self, model, name="chat.jsonl"):
+        """A transcript whose last assistant line of the main chain is on `model`: an earlier
+        main-chain line on another model and a later sub-agent line must not count."""
+        path = os.path.join(self.tmp.name, name)
+        rows = [{"type": "user", "promptId": "p0", "message": {"role": "user", "content": "change the plan to two"}},
+                {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": []}},
+                {"type": "assistant", "isSidechain": False, "message": {"model": model, "content": []}},
+                {"type": "assistant", "isSidechain": True, "message": {"model": "claude-haiku-5-0", "content": []}}]
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        return path
+
+    def lead_on(self, task, model):
+        rc, out, err = self.eaos("ask", "record", task, "--transcript", self.chat(model), "--session", "s-1")
+        self.assertEqual(rc, 0, out + err)
+
+    def routing(self, delegate):
+        with open(ROUTING, encoding="utf-8") as f:
+            text = f.read()
+        path = os.path.join(self.tmp.name, f"routing-{delegate}.yaml")
+        with open(path, "w") as f:
+            f.write(text.replace("delegate: tier", f"delegate: {delegate}"))
+        self.env["EAOS_ROUTING"] = path
+
+    def edit(self, key, path):
+        return self.eaos("lead-edit", "--session", "s1", "--file", os.path.join(self.cwd, path), "--idempotency-key", key)
+
+    def edits(self, n):
+        """n edits to n different files that all land -> the exit code of the last."""
+        rc = None
+        for i, path in enumerate(self.FILES[:n]):
+            rc = self.edit(f"k{i}", path)[0]
+            self.write(path, f"export const v = {i}\n")
+        return rc
+
+    def test_the_model_of_the_last_main_chain_line_is_kept(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.SONNET)
+        self.assertEqual(self.state(t)["ask"]["lead_model"], self.SONNET)
+        self.lead_on(t, self.FABLE)            # refreshed on a later call
+        self.assertEqual(self.state(t)["ask"]["lead_model"], self.FABLE)
+
+    def test_a_transcript_that_cannot_be_read_never_fails_the_call(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.SONNET)
+        rc, out, err = self.eaos("ask", "record", t, "--transcript", os.path.join(self.tmp.name, "gone.jsonl"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["ask"]["lead_model"], self.SONNET)      # what was known stays
+
+    def test_a_lead_on_the_builders_model_is_never_refused_and_a_builder_start_is(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.SONNET)
+        self.assertEqual(self.edits(4), 0)                      # four files, limit 2: nothing is counted
+        st = self.state(t)
+        self.assertEqual(st.get("lead_edits") or [], [])
+        self.assertEqual(st.get("lead_edits_refused", 0), 0)
+        rc, out, err = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("you build this one", err)
+        self.assertIn(self.SONNET, err)                         # who builds, and why
+        self.assertIn("--anyway", err)
+        self.assertEqual(self.state(t).get("units") or {}, {})  # nothing was saved
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+        rc, out, err = self.unit(t, "--decided", "none", "--anyway", "too big")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["anyway"], "too big")
+
+    def test_a_reader_or_map_unit_is_never_refused(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.SONNET)
+        for kind in ("read", "map", "check"):
+            rc, out, err = self.unit(t, kind=kind)
+            self.assertEqual(rc, 0, f"{kind}: {out}{err}")
+
+    def test_an_empty_anyway_is_not_a_reason(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.SONNET)
+        rc, out, err = self.unit(t, "--decided", "none", "--anyway", "  ")
+        self.assertEqual(rc, 2, out + err)
+        self.assertEqual(self.state(t).get("units") or {}, {})
+
+    def test_a_dearer_lead_is_held_to_the_limit_and_may_start_a_builder(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.FABLE)
+        self.assertEqual(self.edits(2), 0)
+        rc, out, _ = self.edit("k9", self.FILES[2])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("LEAD EDITS", out)
+        rc, out, err = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("anyway", self.state(t)["units"]["U-001"])
+
+    def test_with_no_transcript_it_is_as_before(self):
+        t = self.start("--session", "s1")
+        self.assertEqual(self.edits(2), 0)
+        self.assertEqual(self.edit("k9", self.FILES[2])[0], 1)
+        rc, out, err = self.unit(t, "--decided", "none")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_a_model_the_host_wrote_after_the_ask_was_kept_is_read_when_it_is_needed(self):
+        # the ask is recorded right after `task new`; a host that had written no line of its own
+        # by then must not leave the lead unknown for the rest of the task
+        t = self.start("--session", "s1")
+        path = self.chat(self.SONNET)
+        with open(path, encoding="utf-8") as f:
+            rows = [json.loads(ln) for ln in f if ln.strip()]
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows if r.get("type") != "assistant") + "\n")
+        rc, out, err = self.eaos("ask", "record", t, "--transcript", path, "--session", "s-1")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("lead_model", self.state(t)["ask"])
+        self.assertIn("builds: not known", self.eaos("status", t)[1])
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        self.assertIn("builds: lead", self.eaos("status", t)[1])
+        self.assertEqual(self.edits(4), 0)
+
+    def test_a_lead_model_that_is_not_in_the_order_is_as_before(self):
+        t = self.start("--session", "s1")
+        self.lead_on(t, "some-new-model-9")
+        self.assertEqual(self.edits(2), 0)
+        self.assertEqual(self.edit("k9", self.FILES[2])[0], 1)
+        self.assertEqual(self.unit(t, "--decided", "none")[0], 0)
+
+    def test_delegate_always_holds_a_lead_on_the_builders_model_to_the_limit(self):
+        self.routing("always")
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.SONNET)
+        self.assertEqual(self.edits(2), 0)
+        self.assertEqual(self.edit("k9", self.FILES[2])[0], 1)
+        self.assertEqual(self.unit(t, "--decided", "none")[0], 0)
+
+    def test_delegate_never_lets_even_a_dearer_lead_build(self):
+        self.routing("never")
+        t = self.start("--session", "s1")
+        self.lead_on(t, self.FABLE)
+        self.assertEqual(self.edits(4), 0)
+        self.assertEqual(self.unit(t, "--decided", "none")[0], 2)
+        self.assertEqual(self.unit(t, "--decided", "none", "--anyway", "isolation")[0], 0)
+
+    def test_a_goal_item_is_always_handed_over(self):
+        rc, out, err = self.eaos("task", "new", "a goal", "--kind", "goal", "--session", "s1")
+        g = out.strip().splitlines()[-1]
+        intent = os.path.join(self.tmp.name, "intent.md")
+        with open(intent, "w") as f:
+            f.write("# Intent\n## Requirements\n- R-1 the plan is 2.\n## Acceptance\n- A-1 it is.\n")
+        self.assertEqual(self.eaos("goal", "intent", g, "--file", intent)[0], 0)
+        self.assertEqual(self.eaos("goal", "lock", g)[0], 0)
+        item = self.eaos("goal", "item", g, "--title", "the plan", "--serves", "R-1")[1].strip().splitlines()[-1]
+        self.assertEqual(self.eaos("rules", item, "--paths", "src/plan.ts")[0], 0)
+        self.lead_on(item, self.SONNET)
+        self.assertEqual(self.eaos("unit", "start", item, "--kind", "build", "--title", "x", "--decided", "none")[0], 0)
+        self.assertIn("builds: builder (goal work is handed over", self.eaos("status", item)[1])
+
+    def test_the_start_call_says_who_builds_from_routing_alone(self):
+        def start_line():
+            rc, out, err = self.eaos("task", "new", "t", "--brief", "--paths", "src/plan.ts", "--criterion", "AC-1: x",
+                                     "--allow-duplicate", "--reason", "again, under another routing")
+            self.assertEqual(rc, 0, out + err)
+            return [ln for ln in out.splitlines() if ln.startswith("who builds:")]
+        self.assertEqual(start_line(), ["who builds: you, if you run on sonnet or a cheaper model (a builder on sonnet "
+                                        "would only add cost); a builder, if you run on a dearer one (then: unit start)."])
+        self.routing("always")
+        self.assertEqual(start_line(), ["who builds: a builder (unit start); you may edit 2 files yourself."])
+        self.routing("never")
+        self.assertEqual(start_line(), ["who builds: you."])
+
+    def test_the_start_call_says_you_build_when_the_builder_inherits(self):
+        path = os.path.join(self.tmp.name, "routing.yaml")
+        with open(path, "w") as f:
+            f.write("models:\n  mode: inherit\n")
+        self.env["EAOS_ROUTING"] = path
+        rc, out, err = self.eaos("task", "new", "t", "--brief", "--paths", "src/plan.ts", "--criterion", "AC-1: x")
+        self.assertIn("who builds: you.", out.splitlines())
+
+    def test_status_and_the_packet_say_who_builds(self):
+        t = self.start("--session", "s1")
+        self.assertIn("builds: not known (the model you run on is not known yet", self.eaos("status", t)[1])
+        self.lead_on(t, self.SONNET)
+        out = self.eaos("status", t)[1]
+        self.assertIn("builds: lead (you run on claude-sonnet-5-5, which is not dearer than the builder's sonnet", out)
+        self.assertIn("builds: lead (", self.eaos("status", "--packet", t)[1])
+        self.lead_on(t, self.FABLE)
+        self.assertIn("builds: builder (you run on claude-fable-5-2, which is dearer than the builder's sonnet",
+                      self.eaos("status", t)[1])
+
+    def test_a_task_without_the_gate_says_nothing_of_who_builds(self):
+        rc, out, _ = self.eaos("task", "new", "old shape")
+        t = re.search(r"^T-\d+$", out, re.M).group(0)
+        self.assertNotIn("builds:", self.eaos("status", t)[1])
+
+
+class CheckerBrief(UnitCase):
+    """What the checker is told at `finish`: the checks already run on this tree, and the exact
+    commands it needs, with the task id filled in."""
+
+    def first_round(self):
+        t = self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: ran it")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        return t, out
+
+    def test_the_checker_is_told_which_checks_already_ran_on_this_tree(self):
+        t, out = self.first_round()
+        mine = [ln.strip() for ln in out.splitlines() if "already run against this exact tree" in ln]
+        self.assertEqual(len(mine), 1, out)
+        self.assertRegex(mine[0], r"^already run against this exact tree, do not run again: lint, test\. "
+                                  r"Spend your effort on behaviour\.$")
+
+    def test_no_check_that_ran_means_no_such_line(self):
+        self.set_rules(checks=[])
+        t = self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: ran it")
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertNotIn("already run against this exact tree", out)
+
+    def test_the_brief_carries_the_exact_commands_with_the_task_id(self):
+        t, out = self.first_round()
+        self.assertIn(f"eaos verify {t} --criterion <id> --verdict verified|failed|blocked|not_reproducible|"
+                      f"manual_confirmation_required --evidence", out)
+        self.assertIn(f'eaos board post {t} --type finding --summary "<what is wrong, in 400 characters or less>" '
+                      f"--ref <file:line>", out)
+        self.assertIn("--type risk --severity low|medium|high|blocking", out)
+        # the verdict form for CHK-1 and P-nnn was already there, once
+        self.assertEqual(out.count(f"eaos verify {t} --criterion CHK-1"), 1)
+
+    def test_a_command_the_brief_prints_is_one_the_runtime_takes(self):
+        t, out = self.first_round()
+        rc, o, e = self.eaos("board", "post", t, "--type", "finding", "--summary", "a finding", "--ref", "src/new0.ts:1")
+        self.assertEqual(rc, 0, o + e)
+
+    def test_the_second_round_gets_the_same_line_and_the_commands(self):
+        t, first = self.first_round()
+        self.answer_checker(t)
+        self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "failed", "--evidence", "the list is empty")
+        self.write("src/new0.ts", "export const fixed = 1\n")
+        rc, second, err = self.eaos("finish", t)
+        self.assertEqual(rc, 1, second + err)
+        self.assertIn("second round", second)
+        self.assertIn("already run against this exact tree, do not run again: lint, test.", second)
+        self.assertIn(f"eaos board post {t} --type finding", second)
 
 
 class Index(UnitCase):

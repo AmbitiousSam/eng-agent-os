@@ -1615,7 +1615,7 @@ exit 1
         out = self.start()
         lines = out.splitlines()
         self.assertEqual(lines[-3:], ["gate will run: lint, test", self.ALREADY, "when done: eaos finish T-001"])
-        self.assertEqual(len(lines), 6, out)       # the five of a repository whose checks pass, and that one
+        self.assertEqual(len(lines), 7, out)       # the five of a repository whose checks pass, "who builds", and that one
         self.assertEqual(self.ran(), 1)
         lint = self.kept()["sh tools/lint.sh"]
         self.assertEqual((lint["name"], lint["exit"]), ("lint", 1))
@@ -1698,7 +1698,7 @@ exit 1
     def test_passing_before_and_failing_after_blocks_as_it_always_did(self):
         self.make_it_clean()
         out = self.start()
-        self.assertEqual(len(out.splitlines()), 5, out)
+        self.assertEqual(len(out.splitlines()), 6, out)         # five, and the "who builds" line
         self.assertNotIn("already failing", out)
         self.write("src/lonely.ts", "var d = 4\n")
         rc, out, err = self.finish("--verdict", self.OK)
@@ -1864,8 +1864,8 @@ exit 1
         self.assertIn("CHECKER REQUIRED", out)
         self.assertIn("check lint already failed at a start call made after 1 path(s) of this task were modified", out)
         self.assertEqual(len([p for p in self.places(out) if p.split()[1] == "src/lonely.ts"]), 1, out)
-        self.assertIn("  checks the gate already ran and passed: test; still failing as before the task, with no "
-                      "new failure lines: lint", out.splitlines())
+        self.assertIn("  already run against this exact tree, do not run again: lint (still failing as before "
+                      "the task, with no new failure lines), test. Spend your effort on behaviour.", out.splitlines())
         self.answer_checker()
         rc, out, err = self.finish()
         self.assertEqual(rc, 0, out + err)
@@ -1881,12 +1881,15 @@ exit 1
 
     def test_a_repository_whose_checks_pass_prints_what_it_printed_before(self):
         """Counted on the commit before the starting results existed (cd9b3e8): five lines from
-        the start call, six from finish. Not one more."""
+        the start call, six from finish. Not one more. The start call has since gained one line,
+        on purpose: who builds, from routing.yaml alone (delegation by tier)."""
         self.make_it_clean()
         out = self.start()
         self.assertEqual([re.sub(r"\(branch \S+\)$", "(branch B)", ln) for ln in out.splitlines()],
-                         ["T-001", "tree: clean (branch B)", "planned: src/lonely.ts", "gate will run: lint, test",
-                          "when done: eaos finish T-001"])
+                         ["T-001", "tree: clean (branch B)",
+                          "who builds: you, if you run on sonnet or a cheaper model (a builder on sonnet would only "
+                          "add cost); a builder, if you run on a dearer one (then: unit start).",
+                          "planned: src/lonely.ts", "gate will run: lint, test", "when done: eaos finish T-001"])
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 0, out + err)

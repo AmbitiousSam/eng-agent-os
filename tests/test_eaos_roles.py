@@ -35,6 +35,45 @@ class Roles(unittest.TestCase):
         self.assertEqual(c["roles"], {"lead": "inherit", "build": "sonnet", "edit": "haiku",
                                       "read": "haiku", "map": "sonnet", "check": "inherit"})
 
+    def test_order_and_delegate_are_read(self):
+        c = M.parse(TIERED.replace("  mode: tiered", "  mode: tiered\n  order: [Mini, haiku, 'sonnet', opus]")
+                    .replace("lead_edits: 2", "delegate: always\nlead_edits: 2"))
+        self.assertEqual(c["order"], ["mini", "haiku", "sonnet", "opus"])
+        self.assertEqual(c["delegate"], "always")
+        self.assertEqual(c["roles"]["build"], "sonnet")          # the lines around them still parse
+        self.assertEqual(M.parse(TIERED.replace("lead_edits: 2", "delegate: never"))["delegate"], "never")
+
+    def test_order_and_delegate_default_when_absent_or_not_understood(self):
+        for text in (TIERED, "", "delegate: sometimes\nmodels:\n  order:\n  mode: tiered\n"):
+            c = M.parse(text)
+            self.assertEqual(c["order"], ["haiku", "sonnet", "opus", "fable", "mythos"], text)
+            self.assertEqual(c["delegate"], "tier", text)
+        self.assertEqual(M.read("/nonexistent/routing.yaml")["delegate"], "tier")
+        self.assertEqual(M.parse("models:\n  order: [ , ]\n")["order"], list(M.DEFAULT_ORDER))
+
+    def test_delegate_is_only_read_at_the_top_level(self):
+        self.assertEqual(M.parse("models:\n  delegate: always\n")["delegate"], "tier")
+
+    def test_the_shipped_routing_has_both(self):
+        shipped = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "eaos", "runtime", "routing.yaml")
+        c = M.read(shipped)
+        self.assertEqual(c["order"], ["haiku", "sonnet", "opus", "fable", "mythos"])
+        self.assertEqual((c["delegate"], c["mode"], c["lead_edits"]), ("tier", "tiered", 2))
+
+    def test_tier_of_a_model_id(self):
+        c = M.parse(TIERED)
+        self.assertEqual(M.tier_of(c, "claude-sonnet-5-5"), 1)
+        self.assertEqual(M.tier_of(c, "claude-fable-5-2"), 3)
+        self.assertEqual(M.tier_of(c, "Claude-OPUS-4"), 2)
+        self.assertEqual(M.tier_of(c, "haiku"), 0)
+        for unknown in ("some-new-model-9", "inherit-ish", "", None):
+            self.assertIsNone(M.tier_of(c, unknown), unknown)
+        self.assertLess(M.tier_of(c, "claude-sonnet-5-5"), M.tier_of(c, "claude-fable-5-2"))
+
+    def test_tier_follows_the_order_the_file_gives(self):
+        c = M.parse("models:\n  order: [alpha, beta]\n")
+        self.assertEqual((M.tier_of(c, "x-beta-1"), M.tier_of(c, "alpha"), M.tier_of(c, "claude-sonnet-5-5")), (1, 0, None))
+
     def test_inherit_ignores_roles(self):
         c = M.parse(TIERED.replace("mode: tiered", "mode: inherit"))
         self.assertEqual(M.model_for(c, "build"), "inherit")
