@@ -2071,11 +2071,11 @@ git commit -m "feat(report): the cost line names the model that built and the mo
 - Modify: `eaos/runtime/HOOKS.md`, `eaos/adapters/README.md`
 - Modify: `.claude/project.md`
 
-- [ ] **Step 1: the spec**
+- [x] **Step 1: the spec**
 
 Under the spec's first paragraph add a section `**What was built differently from the draft below**` with the nine bullets of "Design points settled while writing it" from this plan, word for word, and change the opening line `**Not built. No runs.** A plan comes next.` to `**Built on `feat/delegation-and-role-models`; not yet installed.** Plan: `lab/plans/2026-12-04-delegation-and-role-models.md`.` In its section 1 code block change `mode: roles        # `inherit` still works...` to `mode: tiered       # `inherit` still works: every spawn on the session's model, as before`.
 
-- [ ] **Step 2: `HOOKS.md` and the adapters table**
+- [x] **Step 2: `HOOKS.md` and the adapters table**
 
 In `eaos/runtime/HOOKS.md` add, where the guard's two boundaries are described, a third:
 
@@ -2097,7 +2097,7 @@ and where the PreToolUse spawn hook is described:
 
 In `eaos/adapters/README.md` add two rows to the capability table in its own format: model per unit kind (Claude Code: enforced by the spawn hook; Cursor, Codex: advisory, the session's model unless the host's own subagent settings say otherwise) and the lead's edit allowance (Claude Code: enforced by the guard; Cursor, Codex: advisory).
 
-- [ ] **Step 3: `project.md`**
+- [x] **Step 3: `project.md`**
 
 In `.claude/project.md` under "Key decisions" add:
 
@@ -2108,7 +2108,7 @@ In `.claude/project.md` under "Key decisions" add:
   after this is merged (Siva, 2026-12-04).
 ```
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add lab/specs/2026-12-04-delegation-and-role-models-design.md eaos/runtime/HOOKS.md eaos/adapters/README.md .claude/project.md

@@ -17,6 +17,8 @@ rule), **absent**.
 | Spawn budget, session binding, stop-time audit | hook, fails open on infrastructure | absent |
 | Scenario store unreachable by tools; one writer per workspace | hook (not against a disguised shell command or `sed`) | absent |
 | Context ceiling | measured by hook; cannot force a reset | absent |
+| Model per unit kind (`routing.yaml > models`) | hook (the spawn's model must be the one named for that kind) | advisory (the session's model, unless the host's own subagent settings say otherwise) |
+| The lead's edit allowance (`lead_edits`) | hook (the guard refuses the edit past it) | advisory |
 
 `skill-head.md` is the header `setup.sh` puts in front of the front door when it generates the global
 skill for Cursor and Codex. A host with no way to start a fresh context gets one rule from the front

@@ -84,6 +84,11 @@ of a previous hook block, it exits 0 immediately rather than blocking again.
 `PostToolUse` can never block by contract; a failed bind only means the fallback rules
 above apply later.
 
+- **The model of a spawn.** When the spawn's prompt begins with a unit's brief (`EAOS UNIT BRIEF
+  T-nnn/U-nnn`), the hook passes the unit and the per-spawn model to `eaos spawn`, which refuses
+  a model other than the one `routing.yaml` names for that kind of unit. A spawn whose prompt
+  carries no brief is not checked.
+
 **Audit under concurrency.** `eaos audit` reads every input it compares (state, war
 room, revision journal, runs.jsonl, the parent-tree snapshot) under project lock → task
 lock — one coherent snapshot — and computes the checks after releasing both. A legitimate
@@ -167,6 +172,11 @@ Limit: a shell command that hides the path behind a variable or a glob is not ca
 different, still-active task than the one this session is bound to. No lease, no binding, a closed
 holder, a path under `.eaos/`, or a file outside any EAOS workspace: allowed. Limit: `sed`, redirects
 and generators are not gated.
+
+- **The lead's own edits.** On a task started with `--brief`, with no unit holding the pen, the
+  guard asks `eaos lead-edit`. The edit past `lead_edits` in `routing.yaml` is refused with
+  "start a unit". Not covered: `sed`, redirects, and an edit made while a unit that asked a
+  question still holds the pen.
 
 ## Token ledger (measure only)
 

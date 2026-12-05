@@ -35,6 +35,10 @@ four hook entries in `~/.claude/settings.json`.
   charged to the item in progress.
 - Every view a lead reads must tell one story (gate test `TestWhatTheLeadSeesAgrees`).
 - Local gates are the bar; GitHub CI was deleted as outdated.
+- The lead delegates by default (2026-12-04): `lead_edits: 2`, then a builder. A model per unit kind in
+  `routing.yaml` (`tiered`): builder sonnet, mechanical edits haiku, lookups haiku, the opening map sonnet,
+  lead and checker inherit. `mode: inherit` is the one-word way back. Distribution as a Claude plugin comes
+  after this is merged (Siva, 2026-12-04).
 
 ## On branch `feat/gate-and-learned-rules` (not on `main` yet; see `now.md` for what is installed)
 - A task is two runtime calls: the start call (`task new --brief --paths`) and `finish`. The gate lives in `finish`.

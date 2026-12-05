@@ -1,7 +1,19 @@
 # Design: the lead delegates, the builder can ask, and each role has a model
 
 Approved by Siva on 2026-12-04 ("approve all five, write the spec"), after "Narrow, early" for the
-ask path and "go ahead with 2" for `lead_edits`. **Not built. No runs.** A plan comes next.
+ask path and "go ahead with 2" for `lead_edits`. **Built on `feat/delegation-and-role-models`; not yet installed.** Plan: `lab/plans/2026-12-04-delegation-and-role-models.md`.
+
+**What was built differently from the draft below**
+
+- **The mode is called `tiered`, not `roles`.** `tests/validate-eaos.py` already accepts `inherit|tiered` and `setup.sh` already installs agent files unstripped under any mode but `inherit`.
+- **Agent files in the repository keep no `model:` line** (the validator requires that). `setup.sh` writes the line at install from `routing.yaml`.
+- **`--decided` is required only on a task whose gate is on.** No existing test starts a unit on such a task.
+- **A READY handoff is also refused for a broken learned rule**, not only a failing check. `finish` would refuse it anyway; the builder now hears it while it can still fix it. This is the `delegate2` failure (a rule switched off in 4 of 16 places) met at the unit.
+- **`finish` already skips a check that passed against the same tree** (`gate_run`, "this exact command already passed against this exact code"). The handoff runs the same commands through `eaos check`, so nothing more is needed for "not run twice".
+- **The models go on the report's cost line**, read from the ledger, so the report still ends with three lines and the front door's wording stands.
+- **A person's answers are already counted**: they are typed in the chat, and the prompts line counts follow-ups from the transcript.
+- **No new ledger fields.** Questions, answers, the lead's edits and restarted units are in each task's `state.json` (`units[].questions`, `lead_edits`, `lead_edits_refused`, a cancelled `edit` unit).
+- **`eaos index` is also printed by the start call.**
 
 ## Why
 
@@ -31,7 +43,7 @@ agent pins a model.
 
 ```yaml
 models:
-  mode: roles        # `inherit` still works: every spawn on the session's model, as before
+  mode: tiered       # `inherit` still works: every spawn on the session's model, as before
   roles:
     lead: inherit
     build: sonnet    # a builder
