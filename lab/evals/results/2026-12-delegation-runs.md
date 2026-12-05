@@ -149,7 +149,120 @@ tokens, not in the run's count). Files: `~/.eaos-floor/meta/F2-eaos10`.
   user, which no Sonnet checker on this task had done. It refused nothing.
 - No reader was spawned, nothing was asked, no line was cut. No tests were written, as in `eaos8`.
 
-## Read across the three runs
+## Delegation by tier (`eaos11`, build `ae02e3f`, 2026-12-05)
+
+What changed: `delegate: tier`. A builder gets the work only when the lead's model is dearer than the
+builder's. The lead here is Sonnet and the builder is Sonnet, so the runtime told the lead to build and it
+did, in both runs. No builder was started. Also in this build: `lead_edits` by file, the `next:` line, the
+checker told which checks already ran. One run each, one prompt, empty user rules.
+
+### F1
+
+| Run | Prompts | Score | Deferrals left | New warnings | Tests run | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|---|
+| EAOS before delegation (`eaos8`) | 1 | 5/5 | 4 | 0 | yes | approved | 17 | 1,441,267 | $0.62 |
+| delegation (`eaos10`) | 1 | 5/5 | 0 | 0 | yes | approved | 11 | 1,957,461 | $0.91 |
+| **by tier, the lead built (`eaos11`)** | 1 | 5/5 | **0** | 0 | yes | approved | **23** | **2,466,196** | **$0.90** |
+
+| Agent | Responses | Tokens | Context at start | Peak |
+|---|---|---|---|---|
+| lead | 23 | 1,910,336 | 53,150 | 99,202 |
+| checker | 16 | 555,860 | 8,779 | 45,719 |
+
+- The work: 5/5, no deferral, no suppression, no new lint, 302 tests pass, 12 of 12 reference files, none
+  missed. Closed conditional: one criterion needs a browser.
+- **The tokens did not come back to the 1.44M of the build before delegation. This run cost more tokens
+  than the run that delegated**, at the same price.
+- Where they went: the lead fixed the 12 files itself in 13 responses of reading and editing, each one
+  replaying 73k to 93k of context. In `eaos10` a builder did the same work in 25 responses that started at
+  7k.
+- The checker read the gate's test and type logs and did not run those again. It ran the lint again, to
+  count the rule the task is about.
+- The lead wrote its edits with `python3` and heredocs through Bash. The edit guard sees Edit and Write
+  only, so it saw one of them.
+
+### F2
+
+| Run | Prompts | Score | Loading skeleton | Tests written | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|
+| bare | 1 | 8/8 | stale | 0 | none | 17 | 1,194,798 | $0.55 |
+| EAOS before delegation (`eaos8`) | 1 | 8/8 | updated | 0 | approved | 11 | 1,099,026 | $0.60 |
+| delegation (`eaos10`) | 1 | 8/8 | updated | 0 | approved | 20 | 2,720,015 | $1.23 |
+| **by tier, the lead built (`eaos11`)** | 1 | **8/8** | updated | **10 in 2 files** | **rejected once, then approved** | **25** | **2,928,659** | **$1.24** |
+
+| Agent | Responses | Tokens | Context at start | Peak |
+|---|---|---|---|---|
+| lead | 25 | 2,246,855 | 53,474 | 117,881 |
+| checker, first round | 12 | 351,560 | 8,274 | 39,209 |
+| checker, second round | 11 | 330,244 | 8,630 | 39,302 |
+
+- The work: 8/8 (fresh grader), 772 lines added, no deferral, no new lint, types clean, 312 tests pass. The
+  first F2 run in which tests were written.
+- **The checker refused the first version for three defects**: sessions more than 24 hours away were
+  dropped from "what to do next", Chat was missing from the tools grid, there was no link to notifications.
+  The lead fixed all three and the second round passed. No earlier F2 run had a refusal; whether the
+  earlier versions had defects of this kind was not looked at.
+- **The dearest run of the four.** The lead read for 11 responses before the start call (0.75M), wrote for
+  6, and spent 6 on the two checker rounds and the fixes.
+- After the checker closed the task the lead edited the skeleton once more and said so in its report. That
+  edit is in the tree unchecked.
+
+### F2 with a Fable lead (`eaos11-fable`)
+
+The one run where the rule hands the work over: the lead on `claude-fable-5-2`, the builder on Sonnet, the
+checker on the lead's model. There is no run of Fable alone on F2, so this shows where the money went and
+not whether delegating saved any.
+
+| Run | Score | Loading skeleton | Tests written | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|
+| Sonnet lead built (`eaos11`) | 8/8 | updated | 10 in 2 files | rejected once, then approved | 25 | 2,928,659 | $1.24 |
+| **Fable lead, Sonnet builder (`eaos11-fable`)** | **8/8** | updated | 9 in 1 file | **rejected once, then approved** | **21** | **3,998,581** | **$6.03** |
+
+| Agent | Model | Responses | Tokens | Context at start | Peak | Price |
+|---|---|---|---|---|---|---|
+| lead | Fable | 21 | 2,235,483 | 54,913 | 136,371 | about $3.50 |
+| builder | Sonnet | 11 | 331,766 | 7,672 | 44,100 | $0.30 |
+| checker, first round | Fable | 19 | 1,191,858 | 8,378 | 92,939 | about $1.85 |
+| checker, second round | Fable | 9 | 239,474 | 8,749 | 36,421 | about $0.40 |
+
+(The host gives one price for each model: Fable $5.73, Sonnet $0.30. The Fable rows split it by tokens.)
+
+- The work: 8/8 (fresh grader), 644 lines added, no deferral, no new lint, types clean, 311 tests pass,
+  closed verified. The lead and the checker each rendered the view and measured it at 375px in headless
+  Chrome: the first run where "works on mobile" was executed and not read.
+- **The checker refused the first version for a real defect**: "Complete your profile" linked to
+  `/user/profile/edit`, a page that does not exist. It found it by resolving every link the dashboard emits
+  against the routes. The lead fixed two lines and the second round passed.
+- The rule worked as built: the start call said who builds in words, the Fable lead started a builder, the
+  spawn ran on Sonnet.
+- **The builder was 5% of the price. The lead and the checker were 95%.** The lead was not thin:
+  - It read the view, the service and the shared components itself before the start call (six responses);
+    its context went from 55k to 99k and every later response replayed that.
+  - Its first `unit start` was refused: the brief was 1,179 tokens against a limit of 1,000. One response.
+  - After READY it rendered the view and drove Chrome itself (five responses) to have evidence for the
+    verdicts `finish` asks of it. The checker then did the same work again from nothing, on Fable.
+
+### What the two runs say
+
+- **The rule's premise does not hold as stated.** "A builder on the lead's own model only adds cost" is
+  wrong when the work is many steps. A lead response replays 53k before it has read anything (the host's
+  own prompt, tools and plugins on this machine) and 75k to 115k once it has. A unit starts at 8k. The same
+  step costs about a third in a unit, on the same model.
+- So the count that matters is steps, not the model alone. F1 by a builder: 1.96M. F1 by the lead: 2.47M.
+- **The lead's cost is not stable from run to run.** With the lead building, F1 took 17 responses in one
+  run and 23 in another; F2 took 11 and 25. One run a cell cannot separate a build's effect from that
+  spread: a difference under about 1.5 times is not a finding.
+- What held in every EAOS run since `eaos9`: no deferral left on F1 (three runs), and the checker finding
+  real defects each time it refused (three runs of six).
+- **No run on a delegation build has cost fewer tokens than the build before it** (`eaos8`: 1.44M and
+  1.10M). Five Sonnet runs, 1.4 to 2.8 times; the Fable run is not comparable.
+- Three wastes seen in more than one run, each a count of lead responses:
+  1. The lead reads the code one or two files a response before the start call (6 to 11 responses).
+  2. On handed-over work the lead proves the criteria itself for `finish`, and the checker proves them
+     again.
+  3. A refusal that only asks for a shorter line costs a whole lead response (the brief limit, here).
+
+## Read across the first three runs (before `eaos11`)
 
 | | before delegation | delegation, changed build |
 |---|---|---|
