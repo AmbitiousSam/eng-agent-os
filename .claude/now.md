@@ -90,9 +90,12 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. After F1 and F2 on the fixed build (1.4 and 2.5 times the build before, same scores): go back to `a5fb390`
-   for daily work, or keep the delegation build installed? Asked 2026-12-05. Also: push or merge the branches;
-   untick auto-publish on the plugin submission.
+0. ANSWERED 2026-12-05: no rollback; Siva works only on EAOS now and wants it fixed ("lets keep on going to fix
+   eaos"). They asked why the lead was Sonnet (the floor harness passes `--model sonnet`; the lead inherited
+   it, so `build: sonnet` had no tier to gain) and for outside research. Research:
+   `lab/research/2026-12-05-harness-loop-graph-research.md`, six changes in order. **Asked, not answered:**
+   change 1, delegation by tier instead of by default (the lead builds itself when its model is the builder's
+   and the task fits one chat). Also: push or merge the branches; untick auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own
