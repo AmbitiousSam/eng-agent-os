@@ -286,3 +286,21 @@ closed; I stopped and waited for Siva.
 guard (peak 228 MB); a review after each half found real defects both times, and I stopped at two.
 **Next:** Siva's answer on installing. Then real use (Task 13's four observations), then plugin packaging.
 
+
+## 2026-12-05: delegation installed, fixed twice, measured six times
+
+**Done.** Installed the delegation build on Siva's word; F1 `eaos9` cost 4.03M. Read the transcripts, fixed
+six things (`2b85536`), then one more (`3c2ec90`); F1 and F2 `eaos10`: 1.96M and 2.72M. Research on
+harnesses, loops, graphs and factories (15 sources, `25108c8`). Built delegation by tier with a Sonnet
+implementer and my own review (`ae02e3f`, gate green, installed). F1 and F2 `eaos11` and F2 with a Fable
+lead: 2.47M, 2.93M, 4.00M ($6.03). All recorded in `lab/evals/results/2026-12-delegation-runs.md`.
+**What the runs say.** Good work every time; the checker's three refusals were all real defects. No saving:
+every delegation-build run cost more tokens than `eaos8`.
+**Mistakes.** (1) I predicted the tier build would bring Sonnet runs back near 1.44M and 1.10M; they came in
+at 2.47M and 2.93M. The premise I took from the research ("a same-model builder only adds cost") ignores that
+a lead response replays 53k to 135k and a unit starts at 8k. (2) I compared single runs as if the lead's
+response count were stable; it swings 11 to 25. (3) Estimates for `eaos9` were off by three times.
+**What held up:** reading every transcript response by response before changing anything; one process at a
+time under the memory guard; a fresh grader for F2.
+**Next:** Siva's call on which waste to cut (lead reading before the start call, double proof on handed-over
+work, refusals that cost a response) and whether `delegate` stays `tier`.

@@ -2,29 +2,41 @@
 
 _Last updated: 2026-12-05_
 
-## Delegation and role models: built and installed (2026-12-05)
-Plan `lab/plans/2026-12-04-delegation-and-role-models.md`, Tasks 1 to 11 and Task 12 Step 1 done on
-branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `b0c1eb8`, local only.
-**Installed 2026-12-05** (see State).
-- **First floor run, F1 `eaos9` (Siva: "F1 then F2"): better work, far dearer.** 5/5, 0 deferrals left (first
-  EAOS run to do that with no `forbid` rule), the Sonnet checker rejected a real defect (menu reopens on Back)
-  and approved the fix, one prompt. **4,030,363 tokens, $1.68, 22 lead responses** (`eaos8` 1.44M, bare
-  0.65M). Lead 1.72M, map reader 0.68M, builder 0.67M, checker 0.97M over two rounds. The lead did not get
-  lighter; the units are added to it. No Haiku unit ran. Record: `lab/evals/results/2026-12-delegation-runs.md`.
-- **Fixed after reading the five transcripts (`2b85536`, gate green, installed, doctor Healthy, front door
-  ~1998 tokens):** no forced map reader (the lead finds the files when the ask and a command or two name
-  them; a reader locates, never designs); reader and builder spawned in the foreground; `--criterion`
-  repeats and an unknown id is refused; the lead's own lines are never cut in the brief; `unit cancel
-  --reason` in the front door; "do not run its checks again" after READY.
-- **Measured on the fixed build, one run each (Sonnet lead and builder):** F1 `eaos10` 1,957,461 tokens,
-  $0.91, 5/5, 0 deferrals, 11 lead responses (before delegation 1.44M with 4 deferrals). F2 `eaos10`
-  2,720,015 tokens, $1.23, 8/8, skeleton updated, 20 lead responses (before delegation 1.10M, 8/8, the same
-  result). The builders are cheap (F2: 361k for 509 lines); the lead is not (F2: 1.70M, it read the code to
-  plan, then read the builder's output, then edited).
-- Installed now: `3c2ec90` (also: `Assumed` and `Not done` lines reach the lead whole).
-- **Open defect:** `lead_edits: 2` counts edit calls; in F2 it refused the third hunk of one change and left a
-  file half-changed, and a second builder had to finish.
-- Not tested: a dearer lead with a Sonnet builder; a Haiku `edit` or lookup unit; a goal.
+## Delegation: installed, six runs, good work and no saving (2026-12-05)
+Branch `feat/delegation-and-role-models`, local only. Record: `lab/evals/results/2026-12-delegation-runs.md`.
+Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
+- **Installed now: `ae02e3f`, delegation by tier, an experiment Siva agreed to** ("experiment for a while,
+  pivot back if wrong direction"). `delegate: tier` in `routing.yaml`: a builder only when the lead's model
+  is dearer than `roles.build`; otherwise the lead builds and `unit start` needs `--anyway`. Also:
+  `lead_edits` by file, a `next:` line on READY and on `finish` refusals, the checker told which checks ran
+  on this tree. Not built from the research list: `file:line` candidates in the brief.
+- **Every run, one each, one prompt:**
+
+  | Run | Lead / builder | Score | Value | Lead responses | Tokens | Price |
+  |---|---|---|---|---|---|---|
+  | F1 `eaos8` (before delegation) | Sonnet / none | 5/5 | 4 deferrals | 17 | 1.44M | $0.62 |
+  | F1 `eaos9` | Sonnet / Sonnet | 5/5 | 0 deferrals, checker refused once | 22 | 4.03M | $1.68 |
+  | F1 `eaos10` | Sonnet / Sonnet | 5/5 | 0 deferrals | 11 | 1.96M | $0.91 |
+  | F1 `eaos11` (tier) | Sonnet / the lead | 5/5 | 0 deferrals | 23 | 2.47M | $0.90 |
+  | F2 `eaos8` | Sonnet / none | 8/8 | skeleton updated | 11 | 1.10M | $0.60 |
+  | F2 `eaos10` | Sonnet / Sonnet | 8/8 | same | 20 | 2.72M | $1.23 |
+  | F2 `eaos11` (tier) | Sonnet / the lead | 8/8 | 10 tests, checker refused 3 real defects | 25 | 2.93M | $1.24 |
+  | F2 `eaos11-fable` | Fable / Sonnet | 8/8 | 9 tests, checker refused a dead link, mobile run in Chrome | 21 | 4.00M | $6.03 |
+
+- **Read:** the work is good each time and the checker's refusals were real each time (3 of 6). No run on
+  a delegation build cost fewer tokens than `eaos8`. The tier rule's premise ("a same-model builder only
+  adds cost") does not hold for many-step work: a lead response replays 53k before reading anything and 75k
+  to 135k later; a unit starts at 8k. The bill is the count of lead responses, and that count swings 11 to
+  25 for the same task and shape, so one run a cell shows nothing under about 1.5 times.
+- **Three wastes seen in more than one run:** the lead reads the code a file or two a response before the
+  start call (6 to 11 responses); on handed-over work the lead proves the criteria itself for `finish` and
+  the checker proves them again; a refusal that only wants a shorter line costs a lead response.
+- **Fable run:** builder $0.30 of $6.03. No Fable-alone F2 exists, so whether handing over saved money is
+  not known.
+- Seen, not fixed: the lead writes files through Bash (`python3`, heredocs), which the edit guard does not
+  see; in F2 `eaos11` the lead edited once after the checker closed the task.
+- **Waiting on Siva:** which of the three wastes to cut first, and whether `delegate` stays `tier`.
+- Not tested: a Haiku `edit` or lookup unit; a goal.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
   `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit
   line, `[ok] units_waiting: none`, on the 32 tasks that have a `state.json`. **The real data holds 0 gated
@@ -44,7 +56,7 @@ branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `
 
 ## State
 - **Installed on this machine since 2026-12-05: the delegation build**, branch
-  `feat/delegation-and-role-models`, content of `3c2ec90`, on Siva's "install now" and "lets fix the defects", doctor Healthy (front door
+  `feat/delegation-and-role-models`, content of `ae02e3f`, on Siva's "install now", "lets fix the defects" and "run F1 and F2 again once it's installed", doctor Healthy (front door
   ~1994 tokens; builder `model: sonnet`, reader `model: haiku`). Installed while synergina's goal T-042 was
   still open (Siva's call). The first install failed the doctor: 8,011 bytes of front door; the validator
   counted characters. Fixed in `bad4e71`.
