@@ -2,10 +2,12 @@
 
 _Last updated: 2026-12-05_
 
-## Delegation: installed, six runs, good work and no saving (2026-12-05)
+## Delegation: installed, eight runs, good work and no saving (2026-12-05)
 Branch `feat/delegation-and-role-models`, local only. Record: `lab/evals/results/2026-12-delegation-runs.md`.
 Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
-- **Installed now: `ae02e3f`, delegation by tier, an experiment Siva agreed to** ("experiment for a while,
+- **Installed now: `f347616`** (delegation by tier `ae02e3f`, then finish before proof, `init` says who
+  builds, batched reading, brief note at 1,000 and refusal at 1,500; Siva: "yes build 2 then 1 then 3").
+  **Delegation by tier is an experiment Siva agreed to** ("experiment for a while,
   pivot back if wrong direction"). `delegate: tier` in `routing.yaml`: a builder only when the lead's model
   is dearer than `roles.build`; otherwise the lead builds and `unit start` needs `--anyway`. Also:
   `lead_edits` by file, a `next:` line on READY and on `finish` refusals, the checker told which checks ran
@@ -22,6 +24,8 @@ Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
   | F2 `eaos10` | Sonnet / Sonnet | 8/8 | same | 20 | 2.72M | $1.23 |
   | F2 `eaos11` (tier) | Sonnet / the lead | 8/8 | 10 tests, checker refused 3 real defects | 25 | 2.93M | $1.24 |
   | F2 `eaos11-fable` | Fable / Sonnet | 8/8 | 9 tests, checker refused a dead link, mobile run in Chrome | 21 | 4.00M | $6.03 |
+  | F1 `eaos12` (finish first) | Sonnet / the lead | 5/5 | 0 deferrals, checker ran 16 behaviour tests, closed verified | 23 | 5.94M | $1.68 |
+  | F2 `eaos12` (finish first) | Sonnet / the lead | 8/8 | 0 tests, checker refused tap targets | 17 | 2.00M | $0.93 |
 
 - **Read:** the work is good each time and the checker's refusals were real each time (3 of 6). No run on
   a delegation build cost fewer tokens than `eaos8`. The tier rule's premise ("a same-model builder only
@@ -35,7 +39,11 @@ Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
   not known.
 - Seen, not fixed: the lead writes files through Bash (`python3`, heredocs), which the edit guard does not
   see; in F2 `eaos11` the lead edited once after the checker closed the task.
-- **Waiting on Siva:** which of the three wastes to cut first, and whether `delegate` stays `tier`.
+- **`eaos12`:** F2 lead read in 5 responses, not 11 (batched), 1.49M against 2.25M. F1 lead unchanged; the
+  F1 checker ran `npm i jsdom` in its scratch folder and worked 16 tests for 58 responses (3.95M; 0.56M in
+  `eaos11` on the same brief). **Nothing bounds a checker's effort or stops it installing packages.**
+- **Waiting on Siva:** whether to bound the checker (no installs; effort in proportion to the change), and
+  whether `delegate` stays `tier`.
 - Not tested: a Haiku `edit` or lookup unit; a goal.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
   `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit
