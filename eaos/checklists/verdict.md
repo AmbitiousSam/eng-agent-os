@@ -15,7 +15,8 @@ sources: [agents/verifier.md, commands/agentic-os.md (Step 10), orchestrator/loo
 ## Evidence per criterion
 - Grade each acceptance criterion separately. Record criterion, verdict, evidence.
 - Evidence is mandatory for every pass, not only for fails: a `file:line`, or a green test that names the criterion together with its actual output. A criterion without that is unverified, not passed.
-- Never grade from the diff alone when a check can prove it. Re-run the suite yourself and cite the real output.
+- Never grade from the diff alone when a check can prove it. Cite real output: the gate's log for this exact tree when the brief says a check already ran on it, your own run otherwise.
+- Use what the repository and the machine already have. Install nothing and build no test harness: what cannot be shown that way is `manual_confirmation_required`, with what a person must try. Keep the effort in proportion to the size of the change the brief gives.
 - Evidence is bound to the code it ran against (command, working directory, snapshot, exit status, output). A snapshot change invalidates all prior check evidence; re-run (v4 R-2, R-3).
 - A criterion that cannot be verified from spec, diff and checks is stated as such and marked; that is a spec bug (untestable criterion) and it blocks approval.
 

@@ -49,6 +49,16 @@ ask path and "go ahead with 2" for `lead_edits`. **Built on `feat/delegation-and
   the front door asks for several files in one call. (3) A brief over 1,000 tokens starts with a note on
   stderr; the refusal moves to 1,500 (a refusal cost a whole lead response). This reverses "refuse a brief
   over 1,000", decided with Siva on 2026-12-04, on his word.
+- **After F1 `eaos12` (a checker ran `npm i jsdom` in its scratch folder and worked a test harness for 58
+  responses, 3.95M tokens; the same brief had cost 0.56M the run before), 2026-12-05, Siva's word.** Every
+  checker's brief now gives the size of the change and an aim in commands (10, plus one a file, plus half
+  the listed places, at most 40), and says: install nothing; a short scratch script with what is installed
+  is fine, a harness that must be built is not, and what cannot be shown that way is
+  `manual_confirmation_required` with what a person must try. The agent file and the verdict checklist say
+  the same, forbid weakening one's own test to make it pass, and no longer tell the checker to run the suite
+  again when the brief says it already ran on this tree. The aim is told, not counted: a checker cut off
+  mid-way would leave no verdicts. Given up: on a project with no DOM test library, behaviour is again left
+  for a person to confirm.
 
 ## Why
 

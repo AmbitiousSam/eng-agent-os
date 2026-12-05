@@ -2684,6 +2684,7 @@ BOARD_SUMMARY_MAX = 400
 UNIT_KINDS = ("build", "edit", "read", "map", "check")
 WRITING_KINDS = ("build", "edit")      # the kinds that edit product files and hold the pen
 MAX_UNIT_ASKS = 2
+CHECKER_AIM_BASE, CHECKER_AIM_MAX = 10, 40      # the checker's aim, in commands: base + files + half the places
 MAX_BRIEF_TOKENS = 1000     # a unit's brief, in characters / 4 (the front door's measure): over it, a note
 REFUSE_BRIEF_TOKENS = 1500  # over this it is refused. A refusal costs the lead a whole response; a note does not
 # After a builder's READY the lead proves nothing before `finish`: where a checker runs, the lead's
@@ -5763,6 +5764,7 @@ def gate_run(args):
                                    for c in to_run) + ". Spend your effort on behaviour.")
         else:
             out.append("  checks the gate ran: none")
+        out += checker_bounds(len(files), ch.get("lines"), len(places))
         if own:         # the CHK-1 and P-nnn forms below are the same call: this is for the ids they do not name
             out.append(f"  grade each criterion above, and each risk on the board (R-B-nnn), the same way: "
                        f"eaos verify {args.id} --criterion <id> --verdict verified|failed|blocked|not_reproducible|"
@@ -5804,6 +5806,20 @@ def gate_run(args):
     for r in R.flagged(rules):
         print(f"FLAG: rule {r['id']} has been waived {len(r['waived'])} times ({r.get('why')}). "
               f"Ask the human: keep it or remove it?")
+
+def checker_bounds(n_files, n_lines, n_places):
+    """Two lines of every checker's brief: how big the change is and how much checking that is
+    worth, and that it uses what the repository has. One checker, given no bound, installed a DOM
+    library and worked a test harness for 58 responses (3.9M tokens) on a change another checker
+    had graded in 16. The number is an aim the checker is told, not something the runtime counts."""
+    aim = min(CHECKER_AIM_MAX, CHECKER_AIM_BASE + n_files + n_places // 2)
+    size = f"{n_files} file(s)" + (f", {n_lines} line(s)" if isinstance(n_lines, int) else "")
+    return [f"  size of the change: {size}. Stay in proportion: aim for about {aim} commands in all, and read or "
+            f"run several things in one command, never one a response.",
+            "  use what the repository and this machine already have: install nothing (no npm i, pip install, "
+            "download or new tool). A short scratch script outside the repository that uses what is installed is "
+            "fine; a test harness you would have to build is not. What cannot be shown that way is "
+            "manual_confirmation_required: say what a person must try, and post what would make it runnable as a finding."]
 
 def _record_inline_verdicts(task_id, verdicts):
     """`finish --verdict "AC-1=verified: what ran and what happened"`, one per criterion."""

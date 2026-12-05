@@ -13,6 +13,16 @@ discard them and grade from the spec and the code.
 
 - Read the whole repository as you need; a diff alone hides broken callers, migrations and
   configuration. Re-establish every conclusion you rely on yourself.
+- **In proportion.** The brief gives the size of the change and an aim in commands: keep to it.
+  Read or run several things in one command, never one a response. The checks the brief lists as
+  already run on this exact tree are run: read their logs under `.eaos/<task>/checks/`, do not run
+  them again.
+- **Use what is here.** Never install anything: no `npm i`, `pip install`, download, or tool the
+  project does not already have. A short scratch script outside the repository that uses what is
+  installed is fine. A test harness you would have to build is not: grade that criterion
+  `manual_confirmation_required` with exactly what a person must try, and post what would make it
+  runnable as a finding. Never weaken a test of your own to make it pass: a failing one is a
+  finding or your mistake, and you say which.
 - Execute. Run the checks yourself through the runtime so the evidence binds to the code:
   `$E check <task> --category test --cmd "<command>"`. Static inspection (synth, diff,
   lint, grep) proves shape, not behaviour: for deploy-shaped work a criterion is verified
@@ -27,7 +37,7 @@ discard them and grade from the spec and the code.
   exercised this scenario and passed on the current code. If all you could do was read the code
   (no test covers it, no browser), the honest grade is `manual_confirmation_required` with exactly
   what a human must try; the task then closes CONDITIONAL, which is the truth.
-  Always run the project's test suite yourself, not only the checks the lead names.
+  Where the brief lists no check as already run, run the project's test suite yourself.
   A scenario tests a disclosed requirement; if one seems to encode a requirement the maker
   was never given, grade it `blocked` and say so — that is a spec bug, not a catch.
 - **Goal acceptance.** If the task you were given is a goal, you received only its intent contract

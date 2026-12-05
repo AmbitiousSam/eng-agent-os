@@ -42,8 +42,10 @@ Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
 - **`eaos12`:** F2 lead read in 5 responses, not 11 (batched), 1.49M against 2.25M. F1 lead unchanged; the
   F1 checker ran `npm i jsdom` in its scratch folder and worked 16 tests for 58 responses (3.95M; 0.56M in
   `eaos11` on the same brief). **Nothing bounds a checker's effort or stops it installing packages.**
-- **Waiting on Siva:** whether to bound the checker (no installs; effort in proportion to the change), and
-  whether `delegate` stays `tier`.
+- **Checker bounds built on Siva's word, gate green, NOT installed yet** (commit after `f347616`): the brief
+  gives the change's size and an aim in commands, and says install nothing and build no harness.
+- **Waiting on Siva:** a yes to install the checker bounds; whether `delegate` stays `tier`. Not measured:
+  what is in the 53k every lead response starts with (host prompt, tools, plugins).
 - Not tested: a Haiku `edit` or lookup unit; a goal.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
   `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit

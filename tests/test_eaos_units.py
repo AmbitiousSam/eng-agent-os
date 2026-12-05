@@ -1128,6 +1128,35 @@ class CheckerBrief(UnitCase):
         self.assertRegex(mine[0], r"^already run against this exact tree, do not run again: lint, test\. "
                                   r"Spend your effort on behaviour\.$")
 
+    def test_the_checker_is_told_the_size_of_the_change_and_an_aim(self):
+        # F1 `eaos12`: a checker with no bound worked a test harness for 58 responses (3.9M tokens)
+        t, out = self.first_round()
+        mine = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("size of the change:")]
+        self.assertEqual(len(mine), 1, out)
+        m = re.match(r"size of the change: (\d+) file\(s\), (\d+) line\(s\)\. Stay in proportion: aim for about "
+                     r"(\d+) commands in all", mine[0])
+        self.assertTrue(m, mine[0])
+        self.assertEqual(int(m.group(1)), 4)
+        self.assertGreaterEqual(int(m.group(3)), 10 + 4)
+        self.assertLessEqual(int(m.group(3)), 40)
+        self.assertIn("several things in one command", mine[0])
+
+    def test_the_checker_is_told_to_install_nothing(self):
+        t, out = self.first_round()
+        mine = [ln for ln in out.splitlines() if "install nothing" in ln]
+        self.assertEqual(len(mine), 1, out)
+        self.assertIn("manual_confirmation_required", mine[0])
+        self.assertIn("test harness", mine[0])
+
+    def test_the_second_round_carries_the_bounds_too(self):
+        t, first = self.first_round()
+        self.answer_checker(t)
+        self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "failed", "--evidence", "the list is empty")
+        self.write("src/new0.ts", "export const fixed = 1\n")
+        rc, second, err = self.eaos("finish", t)
+        self.assertIn("install nothing", second)
+        self.assertIn("size of the change:", second)
+
     def test_no_check_that_ran_means_no_such_line(self):
         self.set_rules(checks=[])
         t = self.start()
