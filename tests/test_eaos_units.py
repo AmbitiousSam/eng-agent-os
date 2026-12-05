@@ -359,5 +359,32 @@ class Index(UnitCase):
         self.assertNotIn("pass it", out)
 
 
+from test_eaos_gate import runtime  # noqa: E402
+
+
+class Models(unittest.TestCase):
+    def rows(self, checker):
+        base = {"task": "T-001", "session": "s", "measured": True, "in": 1, "out": 1,
+                "cache_read": 0, "cache_create": 0, "responses": 1}
+        return [dict(base, chat="c1", agent="lead", role="lead", model="claude-opus-5-5"),
+                dict(base, chat="c2", agent="eaos-builder", role="builder", model="claude-sonnet-5-5"),
+                dict(base, chat="c3", agent="eaos-checker", role="checker", model=checker)]
+
+    def test_built_and_checked_models_are_named(self):
+        rt = runtime()
+        self.assertEqual(rt.models_note(self.rows("claude-opus-5-5"), "T-001"),
+                         " Built on claude-sonnet-5-5, checked on claude-opus-5-5.")
+
+    def test_the_same_model_building_and_checking_is_said(self):
+        rt = runtime()
+        self.assertEqual(rt.models_note(self.rows("claude-sonnet-5-5"), "T-001"),
+                         " Built on claude-sonnet-5-5, checked on claude-sonnet-5-5: the same model "
+                         "built it and checked it.")
+
+    def test_no_units_no_note(self):
+        rt = runtime()
+        self.assertEqual(rt.models_note(self.rows("x")[:1], "T-001"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

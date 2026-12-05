@@ -1970,7 +1970,7 @@ git commit -m "feat(front door): the lead delegates by default; builder and read
 - Modify: `eaos/runtime/eaos` (`closing_lines` 3446-3459)
 - Modify: `tests/test_eaos_units.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/test_eaos_units.py`, above `if __name__`:
 
@@ -2002,12 +2002,12 @@ class Models(unittest.TestCase):
         self.assertEqual(rt.models_note(self.rows("x")[:1], "T-001"), "")
 ```
 
-- [ ] **Step 2: Run to see it fail**
+- [x] **Step 2: Run to see it fail**
 
 Run: `python3 tests/test_eaos_units.py Models 2>&1 | tail -3`
 Expected: `AttributeError: module 'eaos_runtime' has no attribute 'models_note'`
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add above `def closing_lines(task_id, state):`:
 
@@ -2050,12 +2050,12 @@ and, directly after the statement that assigns `cost = (f"Cost up to this report
             cost += models_note(rows, task_id)
 ```
 
-- [ ] **Step 4: Run**
+- [x] **Step 4: Run**
 
 Run: `python3 tests/test_eaos_units.py 2>&1 | tail -3`
 Expected: `Ran 37 tests`, `OK`.
 
-- [ ] **Step 5: The gate, then commit**
+- [x] **Step 5: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 

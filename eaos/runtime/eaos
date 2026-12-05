@@ -3711,6 +3711,25 @@ def _tok(n):
         return f"{n / 1_000_000:.2f}M"
     return f"{round(n / 1000)}k" if n >= 1000 else str(n)
 
+def models_note(rows, task_id):
+    """One sentence for the cost line: the model that built and the model that checked, from
+    the ledger, and whether they are the same. "" when no builder or checker chat was read."""
+    by = {}
+    for r in rows:
+        if r.get("task") == task_id and r.get("measured") and r.get("role") in ("builder", "checker"):
+            by.setdefault(r["role"], [])
+            if r.get("model") and r["model"] not in by[r["role"]]:
+                by[r["role"]].append(str(r["model"]))
+    built, checked = by.get("builder") or [], by.get("checker") or []
+    if not built and not checked:
+        return ""
+    parts = ([f"Built on {', '.join(built)}"] if built else []) + ([f"checked on {', '.join(checked)}"] if checked else [])
+    note = " " + ", ".join(parts)
+    note = note[0] + note[1].upper() + note[2:]
+    same = built and checked and set(built) == set(checked)
+    return note + (": the same model built it and checked it." if same else ".")
+
+
 def closing_lines(task_id, state):
     """The three lines every report ends with: prompts the person had to type, what was caught
     before they saw the work, and what it cost. Built from state, the transcript and the
@@ -3740,7 +3759,8 @@ def closing_lines(task_id, state):
     cost = "Cost: not measured (no model response of this chat could be read)."
     try:
         L = _ledger()
-        t = L.task_totals(L.read_lines(ledger_path()), task_id)
+        rows = L.read_lines(ledger_path())
+        t = L.task_totals(rows, task_id)
         if t["records"]:
             lead, units = t["lead"], t["units"]
             read = lead.get("cache_read", 0) + units.get("cache_read", 0)
@@ -3748,6 +3768,7 @@ def closing_lines(task_id, state):
                     f"{lead.get('responses', 0)} lead response{'s' if lead.get('responses', 0) != 1 else ''}"
                     + (f", units {_tok(sum(units[k] for k in L.FIELDS))}" if units.get("responses") else "")
                     + ("; not exact, a chat could not be read in full" if t["unmeasured"] else "") + ".")
+            cost += models_note(rows, task_id)
     except Exception:
         pass
     return [said, _one_line(got, 900), cost]
