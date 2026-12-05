@@ -27,7 +27,10 @@ argument is `next`, `status` or `accept`, it means the open goal: `$E goal next|
 
 ## Two calls
 
-Explore read-only first. **Immediately before your first edit**, one call:
+Beyond an edit or two you already hold: run `$E index`, then spawn one `eaos-reader` (model as
+printed) with the ask. It returns a map: files to change, tied files, how it is tested, what it
+could not settle. Ask the person, once, what no record settles. **Immediately before the first
+edit**, one call:
 
 `$E init && $E task new "<title>" --brief --kind feature|bug|chore|incident|question --paths <files you plan to change, comma-separated> --criterion "AC-1: <what must be true>" [--scenario "<title> | <given> | <when> | <then>"]`
 
@@ -69,27 +72,28 @@ acceptance criterion. Never add `Co-Authored-By` or "Generated with" trailers un
 
 ## Work in units
 
-Trivial or small work: do it yourself. Otherwise cut the task into units of one plan item:
+You may make `lead_edits` edits yourself (`routing.yaml`; the guard refuses the next). A builder
+builds the rest: one unit for the task, more only for independent parts or work too big for one
+context.
 
-1. `$E unit start <task> --title "<item>" --kind build|read|check --scope <globs> --criterion AC-n` → `U-nnn`
-   (the criterion it serves: a unit serving nothing is scope creep, a criterion nobody serves is dropped)
-2. Build units claim the pen: `$E writer claim <task> --unit U-nnn`. **One writer per
-   workspace.** Parallel build units only on disjoint scopes in separate worktrees.
-3. Post what others need on the board, never in prose to yourself:
-   `$E board post <task> --type finding|decision|risk|question|claim --summary "<≤400 chars>" --ref <file> [--unit U-nnn] [--severity ...] [--invalidates U-nnn]`
-   A finding that breaks another unit's assumption carries `--invalidates` that unit.
-4. Before any handoff: `$E board diff <task> --unit U-nnn` and reconcile each entry
-   (`$E board reconcile <task> U-nnn --entry B-nnn --disposition acted|not-applicable --note`).
-5. Evidence, not claims: `$E check <task> --category test --cmd "<project test command>"`
-   (also lint, type, build, rehearsal). It binds to the code snapshot; edit the code and it
-   is void. Then `$E unit handoff <task> U-nnn --ready`, or `--blocked --reason` when stuck.
+1. `$E unit start <task> --kind build|edit --title "<item>" --criterion AC-n --decided "<what you
+   settled>" [--unknown "<what you could not>"]` (`edit`: text, copy, renames, no logic;
+   `--decided none` if nothing). It claims the pen and prints the brief and the model.
+2. Spawn `eaos-builder` with exactly that brief, and that model when one is named. **Nothing from
+   your transcript.**
+3. Its reply is the deliverable, as the runtime printed it:
+   - `QUESTION`: answer from the ask, a decision or the repository. Pass to the person only what
+     no record holds: once, with your recommended default. Then
+     `$E unit answer <task> U-nnn --text "<answer>" [--from person]` and continue the same builder
+     (host cannot: spawn again with `$E unit brief <task> U-nnn`). An `edit` unit asking for
+     judgement: `$E unit cancel`, start it as `build`.
+   - `READY`: settle every `Assumed` and `Not done` line before `finish`. Do not redo its work.
+   - `BLOCKED`: the reason is yours to resolve.
 
-Spawn help through the Agent tool with these definitions and **only** these inputs:
-- `eaos-builder` — a build unit. Give: the unit, criteria, `$E board view --for unit --unit U-nnn`,
-  `checklists/build.md`. Nothing from your transcript.
-- `eaos-reader` — research or a second opinion, read-only, any number in parallel within
-  `budget.max_parallel_readers`. Give: the question, scope, `checklists/research.md`.
-- `eaos-checker` — only when `finish` says CHECKER REQUIRED, as above.
+Also: `eaos-reader` for a lookup (the question, scope, `checklists/research.md`; parallel within
+`budget.max_parallel_readers`), and `eaos-checker` only when `finish` says CHECKER REQUIRED.
+Board, for a sibling or the checker:
+`$E board post <task> --type finding|decision|risk --summary "<≤400 chars>" --ref <file>`.
 
 If this host truly cannot start a fresh context, say the check needs a new chat and stop. Never
 grade your own work.

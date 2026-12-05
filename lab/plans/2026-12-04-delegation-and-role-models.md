@@ -1835,7 +1835,7 @@ git commit -m "feat(index): eaos index names an index that already exists and th
 - Modify: `eaos/agents/eaos-reader.md` (whole body)
 - Modify: `eaos/agentic-os.md` (one sentence in "Two calls"; the "Work in units" section)
 
-- [ ] **Step 1: `eaos-builder.md`**
+- [x] **Step 1: `eaos-builder.md`**
 
 Keep the frontmatter. Replace the body with:
 
@@ -1869,7 +1869,7 @@ Return to the lead exactly the lines the handoff printed, from `<unit> READY`, `
 or its BLOCKED line on. Nothing else: that message is your deliverable.
 ```
 
-- [ ] **Step 2: `eaos-reader.md`**
+- [x] **Step 2: `eaos-reader.md`**
 
 Keep the frontmatter. Replace the body with:
 
@@ -1903,7 +1903,7 @@ in this shape, and nothing else:
 return the unit id and the entry ids.
 ```
 
-- [ ] **Step 3: the front door**
+- [x] **Step 3: the front door**
 
 In `eaos/agentic-os.md` replace the sentence
 
@@ -1950,12 +1950,12 @@ Board, for a sibling or the checker:
 
 ```
 
-- [ ] **Step 4: Check the budget and the validator**
+- [x] **Step 4: Check the budget and the validator**
 
 Run: `python3 -c "print(len(open('eaos/agentic-os.md', encoding='utf-8').read()) // 4)" && python3 tests/validate-eaos.py | tail -1`
 Expected: `1992` (anything up to 2000 passes), and `0 errors`.
 
-- [ ] **Step 5: The gate, then commit**
+- [x] **Step 5: The gate, then commit**
 
 Run: `bash tests/run.sh` → `ALL GATES PASSED`
 
