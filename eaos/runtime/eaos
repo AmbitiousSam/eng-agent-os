@@ -2915,7 +2915,7 @@ def unit_brief_lines(task_id, state, u):
 
 def _unit_answer(args):
     """`eaos unit answer <task> <unit> --text ... [--from person]`: the lead's answer to a unit
-    that asked. The unit is active again, and each answer goes on the board as a decision, so
+    that asked. The unit is active again (stale if it was stale when it asked), and each answer goes on the board as a decision, so
     a sibling and the checker see it. The board is written after the locks are let go: `board
     post` takes them itself."""
     answers = [_one_line(a, 320) for a in (args.text or []) if a and a.strip()]
@@ -2935,7 +2935,7 @@ def _unit_answer(args):
         ts = now_iso()
         open_q["answered"] = {"at": ts, "by": args.from_, "text": answers}
         u.setdefault("answers", []).extend(answers)
-        u["status"] = "active"
+        u["status"] = "stale" if u.get("stale_by") else "active"   # a stale unit's READY is still refused
         u["handoff"] = None
         asks = state.setdefault("asks", {"lead": 0, "person": 0})
         asks[args.from_] = asks.get(args.from_, 0) + 1
@@ -2949,7 +2949,7 @@ def _unit_answer(args):
                                  "--summary", _one_line(f"answer to {args.uid} ({args.from_}): {a}", 400)]
                            + (["--scope", scope] if scope else []), capture_output=True, text=True)
         lost += r.returncode != 0
-    print(f"OK: {args.uid} answered by the {args.from_} and active again"
+    print(f"OK: {args.uid} answered by the {args.from_} and {u['status']} again"
           + (f" ({lost} answer(s) could not be put on the board; the unit's brief still carries them)" if lost else ""))
     print(f"Continue the same builder with the answer. A host that cannot: spawn again with "
           f"`eaos unit brief {args.id} {args.uid}`.")
@@ -3531,8 +3531,10 @@ def cmd_lead_edit(args):
     """`eaos lead-edit --session <id> --file <path>`: the guard hook's call before an Edit or
     Write. It counts the lead's own edits to project files on a gated task and refuses the one
     past `lead_edits` in routing.yaml. An edit made while a unit of this task holds the pen is
-    the unit's, and is not counted. Anything it cannot tell (no limit set, no task for this
-    session, no gate, a goal, a file outside the project or under .eaos) is allowed."""
+    the unit's, and is not counted; so is an earlier call whose file never changed. On a goal
+    the item in progress is counted. Anything it cannot tell (no limit set, no task for this
+    session, no gate, no single item in progress, a file outside the project or under .eaos)
+    is allowed."""
     M, routing = _roles()
     limit = routing.get("lead_edits")
     if limit is None:
@@ -3544,6 +3546,16 @@ def cmd_lead_edit(args):
     if rel.startswith("..") or rel.split(os.sep)[0] == ".eaos":
         sys.exit(0)
     key = args.idempotency_key if args.idempotency_key not in (None, "", "hook:") else None
+    # The session stays bound to a goal while the lead works its items: count on the item in
+    # progress, found the way `spawn` finds it. No single item in progress: allowed.
+    try:
+        gstate = load_state(task_id)
+    except SystemExit:
+        gstate = {}
+    if gstate.get("kind") == "goal":
+        task_id = goal_item_in_progress(gstate)
+        if not task_id:
+            sys.exit(0)
     with project_lock(), task_lock(task_id):
         state = load_state(task_id)
         if not (state.get("gate") or {}).get("on") or state.get("kind") == "goal":
@@ -3552,7 +3564,13 @@ def cmd_lead_edit(args):
         holder = (state.get("units") or {}).get(w.get("unit"), {}) if w.get("task") == task_id else {}
         if holder.get("status") in ("active", "stale", "asked"):
             sys.exit(0)
-        done = state.setdefault("lead_edits", [])
+        # The guard runs before the tool: an earlier call whose file is as it was then never
+        # landed (an old_string that did not match), and does not use up the allowance.
+        before = state.get("lead_edits") or []
+        done = state["lead_edits"] = [e for e in before
+                                      if not e.get("hash") or e["hash"] != _lead_edit_hash(e.get("file"))]
+        if len(done) != len(before):
+            save_state(task_id, state)
         if key and any(e.get("key") == key for e in done):
             sys.exit(0)
         if len(done) >= limit:
@@ -3565,9 +3583,23 @@ def cmd_lead_edit(args):
                   f"{limit}. A builder makes the rest: eaos unit start {task_id} --kind build|edit "
                   f"--title \"<item>\" --criterion AC-n --decided \"<what you settled>\"")
             sys.exit(1)
-        done.append({"file": rel, "at": now_iso(), "key": key})
+        done.append({"file": rel, "at": now_iso(), "key": key, "hash": _lead_edit_hash(rel)})
         save_state(task_id, state)
     sys.exit(0)
+
+def _lead_edit_hash(rel):
+    """The content of a project file as it is now: "absent" when it does not exist, None when it
+    is too large to read cheaply (over 5 MB) or cannot be read."""
+    try:
+        path = os.path.join(os.getcwd(), rel or "")
+        if not os.path.lexists(path):
+            return "absent"
+        if os.path.getsize(path) > 5 * 1024 * 1024:
+            return None
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except (OSError, ValueError):
+        return None
 
 def cmd_ctx(args):
     with task_lock(args.id):

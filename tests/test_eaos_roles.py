@@ -64,10 +64,26 @@ class Roles(unittest.TestCase):
         self.assertIsNone(M.mismatch(c, "build", "eaos-builder", ""))
         self.assertIsNone(M.mismatch(c, "edit", "eaos-builder", "haiku"))
         self.assertIn("model haiku", M.mismatch(c, "edit", "eaos-builder", ""))
+        self.assertIn("an edit unit runs on haiku", M.mismatch(c, "edit", "eaos-builder", ""))
+        self.assertIn("a build unit runs on sonnet", M.mismatch(c, "build", "eaos-builder", "opus"))
         self.assertIn("would run on opus", M.mismatch(c, "build", "eaos-builder", "opus"))
         self.assertIn("no model", M.mismatch(c, "check", "eaos-checker", "sonnet"))
         self.assertIsNone(M.mismatch(c, "check", "eaos-checker", None))
         self.assertIsNone(M.mismatch(c, "nonsense", "eaos-builder", "opus"))
+
+    def test_a_kind_on_inherit_behind_a_pinned_agent_cannot_be_spawned(self):
+        self.assertEqual(M.unspawnable(M.parse(TIERED)), [])
+        self.assertEqual(M.unspawnable(M.parse(TIERED.replace("mode: tiered", "mode: inherit")
+                                               .replace("edit: haiku", "edit: inherit"))), [])
+        lines = M.unspawnable(M.parse(TIERED.replace("edit: haiku", "edit: inherit")))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("roles.edit is inherit", lines[0])
+        self.assertIn("eaos-builder", lines[0])
+        lines = M.unspawnable(M.parse(TIERED.replace("map: sonnet", "map: inherit")))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("roles.map is inherit", lines[0])
+        self.assertEqual(M.unspawnable(M.parse(TIERED.replace("edit: haiku", "edit: inherit")
+                                               .replace("build: sonnet", "build: inherit"))), [])
 
 
 if __name__ == "__main__":

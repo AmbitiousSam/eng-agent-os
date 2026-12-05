@@ -177,6 +177,8 @@ if _r["mode"] == "tiered":
         (ok if _r["roles"].get(kind) else err)(f"routing.models.roles names a model for '{kind}'")
     (ok if _r["roles"].get("lead") == "inherit" else err)("routing.models.roles.lead is inherit (the host owns the lead's model)")
     (ok if _r["roles"].get("check") == "inherit" else err)("routing.models.roles.check is inherit (never weaker than the lead)")
+    for _line in eaos_roles.unspawnable(_r) or [None]:
+        (err if _line else ok)(_line or "routing.models.roles: every unit kind can be spawned on its model")
 (ok if _r["lead_edits"] is None or _r["lead_edits"] >= 0 else err)("routing.lead_edits is a number or absent")
 
 # ---------- 6. templates referenced by the front door / checklists / agents exist ----------

@@ -92,7 +92,23 @@ def mismatch(cfg, kind, agent, given):
     runs = (given or "").strip().lower() or pin_for(cfg, agent) or INHERIT
     if runs == want:
         return None
+    a = "an" if kind[0] in "aeiou" else "a"
     if want == INHERIT:
-        return f"a {kind} unit runs on the session's model: spawn {AGENT_FOR[kind]} with no model"
-    return (f"a {kind} unit runs on {want}: spawn {AGENT_FOR[kind]} with model {want} "
+        return f"{a} {kind} unit runs on the session's model: spawn {AGENT_FOR[kind]} with no model"
+    return (f"{a} {kind} unit runs on {want}: spawn {AGENT_FOR[kind]} with model {want} "
             f"(this spawn would run on {runs})")
+
+
+def unspawnable(cfg):
+    """One line per kind that cannot be spawned on its model: under `tiered`, a kind on
+    `inherit` whose agent file the installer pins to another kind's model. A spawn with no
+    model runs the pin, and the host has no way to pass "inherit" at a spawn."""
+    out = []
+    for kind in KINDS if cfg.get("mode") == "tiered" else ():
+        agent = AGENT_FOR[kind]
+        pin = pin_for(cfg, agent)
+        if pin and model_for(cfg, kind) == INHERIT:
+            out.append(f"routing.models.roles.{kind} is inherit but {agent} is pinned to {pin} "
+                       f"(roles.{PIN_KIND[agent]}): set {kind} to a model, or "
+                       f"{PIN_KIND[agent]} to inherit")
+    return out

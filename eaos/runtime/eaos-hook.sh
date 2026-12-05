@@ -22,10 +22,12 @@
 # unparseable stdin, no resolvable task, an eaos usage/exit-2 error, and — round 4
 # HIGH-2 — eaos exit 4 = LOCK CONTENTION) exits 0 silently. An accelerator that turns
 # into a wall on its own bugs, or on another process holding a lock for 2 seconds, is
-# worse than no accelerator. There are exactly two INTENTIONAL fail-closed cases, both
-# driven by a real eaos POLICY verdict, never by this script's own logic:
-#   pretool: eaos spawn exits 1 AND names the reason (BUDGET EXCEEDED or task BLOCKED)
-#            -> exit 2, which blocks the tool call — the ceiling is binding.
+# worse than no accelerator. The INTENTIONAL fail-closed cases are each driven by a named
+# POLICY verdict, never by this script's own logic:
+#   pretool: eaos spawn exits 1 AND names the reason (BUDGET EXCEEDED, task BLOCKED or MODEL
+#            MISMATCH) -> exit 2, which blocks the tool call — the ceiling is binding.
+#   guard:   the scenario store, the pen held by another task, or eaos lead-edit exiting 1
+#            with LEAD EDITS -> exit 2, which blocks the Edit/Write (see the guard below).
 #   stop:    eaos audit COMPLETED and exits 1 (bookkeeping drift found) -> exit 2, which
 #            tells the MODEL to reconcile and continues the turn (not a human wall).
 #
@@ -35,7 +37,7 @@
 # Stop carries stop_hook_active. Exit 0 = allow, exit 2 = block with stderr shown to the
 # model (PostToolUse cannot block), any other non-zero = non-blocking.
 #
-# Usage: eaos-hook.sh <pretool|posttool|stop>   (hook JSON arrives on stdin; nothing is
+# Usage: eaos-hook.sh <pretool|posttool|stop|guard>   (hook JSON arrives on stdin; nothing is
 # written to stdout on the fail-open or exit-0 paths, so a healthy run is silent).
 set -u
 
@@ -194,7 +196,8 @@ agent_name = str(agent_name).strip()[:40] or "unnamed"
 spawn_model = str(tool_input.get("model") or "").strip()[:40]
 if not re.match(r"^[A-Za-z0-9._-]*$", spawn_model):
     spawn_model = ""
-m_unit = re.search(r"EAOS UNIT BRIEF (T-\d+/U-\d+)\b", str(tool_input.get("prompt") or ""))
+# only a prompt that BEGINS with a brief spawns that unit; one that quotes it does not
+m_unit = re.match(r"\s*EAOS UNIT BRIEF (T-\d+/U-\d+)\b", str(tool_input.get("prompt") or ""))
 spawn_unit = m_unit.group(1) if m_unit else ""
 
 # posttool: did this Bash call run `eaos task new`, and which id did it print?

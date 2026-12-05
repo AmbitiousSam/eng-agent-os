@@ -50,11 +50,25 @@ grep -q "agents/architect.md" "$q/MANIFEST.txt" 2>/dev/null && ok "quarantine MA
 for f in commands/agentic-os.md agents/eaos-builder.md agents/eaos-checker.md agents/eaos-reader.md eaos/bin/eaos eaos/bin/eaos_ledger.py eaos/bin/eaos_rules.py eaos/bin/eaos_reach.py eaos/bin/eaos_ask.py eaos/bin/eaos_roles.py eaos/routing.yaml; do
   [ -e "$HOME_T/$f" ] && ok "installed: $f" || bad "missing after install: $f"
 done
-# models: under tiered, the installer writes each agent's model line from routing.yaml
-grep -q '^model: sonnet$' "$HOME_T/agents/eaos-builder.md" && ok "builder installed with model: sonnet" || bad "builder has no model: sonnet line"
-grep -q '^model: haiku$' "$HOME_T/agents/eaos-reader.md" && ok "reader installed with model: haiku" || bad "reader has no model: haiku line"
-grep -q '^model:' "$HOME_T/agents/eaos-checker.md" && bad "checker pins a model" || ok "checker installed with no model line"
-assert_eq "an agent file carries one model line at most" "1" "$(grep -c '^model:' "$HOME_T/agents/eaos-builder.md")"
+# models: the installer writes each agent's model line from routing.yaml, whatever it ships
+pin_of() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import eaos_roles as M
+print(M.pin_for(M.read(sys.argv[1] + "/routing.yaml"), sys.argv[2]) or "")' "$REPO/eaos/runtime" "$1"; }
+for a in eaos-builder eaos-reader eaos-checker; do
+  want="$(pin_of "$a")"
+  have="$(awk '/^model:/{print $2; exit}' "$HOME_T/agents/$a.md")"
+  assert_eq "$a installed with the model line routing.yaml gives it" "${want:-none}" "${have:-none}"
+  assert_eq "$a carries one model line at most" "$([ -n "$want" ] && echo 1 || echo 0)" "$(grep -c '^model:' "$HOME_T/agents/$a.md")"
+done
+# the doctor's model check, against this throwaway install only (CLAUDE_HOME is $HOME_T)
+doc="$(cd "$HOME_T" && bash "$REPO/eaos/runtime/eaos-doctor.sh" 2>&1)"
+case "$doc" in *"agents run on the models routing.yaml names"*) ok "doctor: the installed model lines match" ;; *) bad "doctor did not pass the model lines" ;; esac
+cp "$HOME_T/agents/eaos-reader.md" "$HOME_T/reader.keep"
+python3 -c 'import re, sys; p = sys.argv[1]; s = open(p).read()
+s = re.sub(r"(?m)^model:.*\n", "", s) if "\nmodel:" in s else s.replace("\n", "\nmodel: opus\n", 1)
+open(p, "w").write(s)' "$HOME_T/agents/eaos-reader.md"
+doc="$(cd "$HOME_T" && bash "$REPO/eaos/runtime/eaos-doctor.sh" 2>&1)"
+case "$doc" in *"agent model lines differ: eaos-reader("*) ok "doctor: a hand-changed model line is reported for its agent" ;; *) bad "doctor did not report the changed reader" ;; esac
+mv "$HOME_T/reader.keep" "$HOME_T/agents/eaos-reader.md"
 n_cl="$(ls "$HOME_T/eaos/checklists"/*.md 2>/dev/null | wc -l | tr -d ' ')"
 assert_eq "every repo checklist installed" "$(ls "$REPO/eaos/checklists"/*.md | wc -l | tr -d " ")" "$n_cl"
 echo "=== second run is a no-op ==="

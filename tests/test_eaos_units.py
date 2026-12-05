@@ -12,7 +12,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_eaos_gate import GateCase  # noqa: E402
 
 
+ROUTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "routing.yaml")
+
+
 class UnitCase(GateCase):
+    def setUp(self):
+        super().setUp()
+        self.env["EAOS_ROUTING"] = ROUTING   # the mechanism, not the shipped choice of models
+
     # GateCase has its own start(); this one replaces it for these tests and returns the task id.
     def start(self, *extra):
         rc, out, err = self.eaos("task", "new", "change the plan", "--brief", "--kind", "feature",
@@ -285,6 +292,20 @@ class AskPath(UnitCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.state(t)["units"]["U-001"]["status"], "asked")
 
+    def test_a_unit_that_was_stale_when_it_asked_is_stale_after_the_answer(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.eaos("board", "post", t, "--type", "finding", "--summary", "plan is used elsewhere",
+                  "--scope", "src/plan.ts", "--invalidates", "U-001")
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "stale")
+        self.assertEqual(self.ask(t, "does that change the plan?")[0], 0)
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--text", "no")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "stale")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("STALE", out + err)
+
     def test_an_answer_on_a_blocked_task_is_refused(self):
         t = self.start()
         self.unit(t, "--decided", "none")
@@ -430,7 +451,9 @@ class LeadEdits(UnitCase):
     def test_two_are_allowed_and_the_third_is_refused(self):
         t = self.start("--session", "s1")
         self.assertEqual(self.edit("k1")[0], 0)
+        self.write("src/plan.ts", "export const plan = 2\n")   # the edit lands
         self.assertEqual(self.edit("k2")[0], 0)
+        self.write("src/plan.ts", "export const plan = 3\n")
         rc, out, _ = self.edit("k3")
         self.assertEqual(rc, 1)
         self.assertIn("LEAD EDITS", out)
@@ -438,6 +461,41 @@ class LeadEdits(UnitCase):
         st = self.state(t)
         self.assertEqual(len(st["lead_edits"]), 2)
         self.assertEqual(st["lead_edits_refused"], 1)
+
+    def test_an_edit_that_never_changed_the_file_is_not_counted(self):
+        t = self.start("--session", "s1")
+        for k in ("k1", "k2", "k3"):
+            self.assertEqual(self.edit(k)[0], 0, k)
+        self.assertEqual(len(self.state(t)["lead_edits"]), 1)
+
+    def test_a_file_that_did_not_exist_and_then_does_counts(self):
+        self.start("--session", "s1")
+        self.assertEqual(self.edit("k1", path="src/new1.ts")[0], 0)
+        self.write("src/new1.ts", "x\n")
+        self.assertEqual(self.edit("k2", path="src/new2.ts")[0], 0)
+        self.write("src/new2.ts", "y\n")
+        self.assertEqual(self.edit("k3", path="src/new3.ts")[0], 1)
+
+    def test_on_a_goal_the_item_in_progress_is_counted(self):
+        rc, out, err = self.eaos("task", "new", "a goal", "--kind", "goal", "--session", "s1")
+        self.assertEqual(rc, 0, out + err)
+        g = out.strip().splitlines()[-1]
+        intent = os.path.join(self.tmp.name, "intent.md")
+        with open(intent, "w") as f:
+            f.write("# Intent\n## Requirements\n- R-1 the plan is 2.\n## Acceptance\n- A-1 it is.\n")
+        self.assertEqual(self.eaos("goal", "intent", g, "--file", intent)[0], 0)
+        self.assertEqual(self.eaos("goal", "lock", g)[0], 0)
+        item = self.eaos("goal", "item", g, "--title", "the plan", "--serves", "R-1")[1].strip().splitlines()[-1]
+        self.assertEqual(self.eaos("rules", item, "--paths", "src/plan.ts")[0], 0)       # the item's gate
+        self.assertEqual(self.eaos("unit", "start", item, "--kind", "read", "--title", "look")[0], 0)  # in progress
+        for n, k in enumerate(("k1", "k2")):
+            self.assertEqual(self.edit(k)[0], 0, k)
+            self.write("src/plan.ts", f"export const plan = {n + 2}\n")
+        rc, out, _ = self.edit("k3")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"LEAD EDITS: {item}", out)
+        self.assertEqual(len(self.state(item)["lead_edits"]), 2)
+        self.assertFalse(self.state(g).get("lead_edits"))
 
     def test_the_same_call_seen_twice_counts_once(self):
         t = self.start("--session", "s1")

@@ -1,0 +1,12 @@
+# The models block and lead_edits the unit and hook suites run against (through EAOS_ROUTING),
+# so they test the mechanism, not the choice eaos/runtime/routing.yaml ships.
+models:
+  mode: tiered
+  roles:
+    lead: inherit
+    build: sonnet
+    edit: haiku
+    read: haiku
+    map: sonnet
+    check: inherit
+lead_edits: 2

@@ -701,8 +701,12 @@ assert_eq "(y) no transcript: no ask is kept" "none" \
   "$(python3 -c 'import json,sys; print("ask" if json.load(open(sys.argv[1])).get("ask") else "none")' "$PROJ/.eaos/$TY2/state.json")"
 rm -rf "$PROJ" "$CHAT"
 
-# (model) a spawn whose prompt carries a unit's brief must run on that unit's model
+# (model) a spawn whose prompt carries a unit's brief must run on that unit's model. These and
+# the (lead) scenarios run against the fixture routing file (the mechanism, not the shipped
+# choice) and a throwaway user home (never the developer's ~/.eaos/rules.json).
+export EAOS_ROUTING="$REPO_ROOT/tests/fixtures/routing.yaml"
 new_project 5
+export EAOS_USER_HOME="$PROJ/userhome"
 TM="$(new_task "$PROJ" "model task")"
 ( cd "$PROJ" && python3 "$EAOS" unit start "$TM" --kind edit --title "copy edit" >/dev/null )
 sj() { python3 -c '
@@ -717,14 +721,24 @@ assert_eq "(model) an edit unit spawned with no model is blocked" "2" "$HOOK_RC"
 assert_contains "(model) the refusal names the model to pass" "$HOOK_ERR" "model haiku"
 run_hook pretool "$(sj "$PROJ" "$TM" "haiku")"
 assert_eq "(model) the same spawn with model haiku is allowed" "0" "$HOOK_RC"
+qj() { python3 -c '
+import json, sys
+ti = {"subagent_type": "eaos-checker", "prompt": "Check this unit. Its brief said:\nEAOS UNIT BRIEF %s/U-001 kind=edit model=haiku" % sys.argv[2]}
+print(json.dumps({"tool_name": "Agent", "cwd": sys.argv[1], "tool_use_id": "tu-quote", "tool_input": ti}))' "$@"; }
+run_hook pretool "$(qj "$PROJ" "$TM")"
+assert_eq "(model) a prompt that quotes a brief on a later line is not that unit's spawn" "0" "$HOOK_RC"
 
-# (lead) the lead's own edits on a gated task: two pass, the third is blocked, a unit lifts it
+# (lead) the lead's own edits on a gated task: two pass, the third is blocked, a unit lifts it.
+# Each allowed edit is made to land (the file changes): an attempt that never landed is not counted.
 new_project 5
+export EAOS_USER_HOME="$PROJ/userhome"
 TL="$( cd "$PROJ" && python3 "$EAOS" task new "lead edits" --brief --paths a.txt --criterion "AC-1: a is b" --session s1 | grep -E '^T-[0-9]+$' )"
 run_hook guard "$(gj Edit file_path "$PROJ/a.txt" s1 "$PROJ")"
 assert_eq "(lead) first edit by the lead is allowed" "0" "$HOOK_RC"
+echo a > "$PROJ/a.txt"
 run_hook guard "$(gj Write file_path "$PROJ/b.txt" s1 "$PROJ")"
 assert_eq "(lead) second edit by the lead is allowed" "0" "$HOOK_RC"
+echo b > "$PROJ/b.txt"
 run_hook guard "$(gj Edit file_path "$PROJ/c.txt" s1 "$PROJ")"
 assert_eq "(lead) third edit by the lead is blocked" "2" "$HOOK_RC"
 assert_contains "(lead) the refusal says to start a unit" "$HOOK_ERR" "unit start"
@@ -733,6 +747,14 @@ run_hook guard "$(gj Edit file_path "$PROJ/c.txt" s1 "$PROJ")"
 assert_eq "(lead) with a unit holding the pen the edit is allowed" "0" "$HOOK_RC"
 run_hook guard "$(gj Edit file_path "$PROJ/.eaos/$TL/artifacts/x.md" s1 "$PROJ")"
 assert_eq "(lead) a file under .eaos is never counted or blocked" "0" "$HOOK_RC"
+rm -rf "$PROJ"
+new_project 5
+export EAOS_USER_HOME="$PROJ/userhome"
+( cd "$PROJ" && python3 "$EAOS" task new "lead tries" --brief --paths a.txt --criterion "AC-1: a is b" --session s2 >/dev/null )
+echo a > "$PROJ/a.txt"
+for n in 1 2 3; do run_hook guard "$(gj Edit file_path "$PROJ/a.txt" s2 "$PROJ")"; done
+assert_eq "(lead) three edits that never changed the file are not blocked" "0" "$HOOK_RC"
+rm -rf "$PROJ"
 
 echo ""
 echo "========================================"
