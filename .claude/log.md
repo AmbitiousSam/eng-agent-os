@@ -263,3 +263,26 @@ I had read that the validator and installer already know `tiered`.
 (v4.5.8). Decided: delegation first, merged, then real plugin packaging on its own branch; no stub manifest.
 **Next:** a fresh session executes the plan from `.claude/handoff.md`, one subagent at a time, then asks
 before installing.
+
+## 2026-12-04 to 2026-12-05: delegation and role models, built
+
+**Built** on `feat/delegation-and-role-models` (15 commits above `898b59e`, tip `b0c1eb8`, local, not
+installed): plan Tasks 1 to 11, one `general-purpose` subagent at a time on Sonnet, the lead reading each diff;
+two code reviews; four fix passes. The runtime writes the builder's brief, a builder can ask, a READY handoff
+runs checks and learned rules and prints five lines, the guard counts the lead's edits, the spawn hook checks
+the model, `eaos index`, models on the report's cost line. Gate by the lead's own run: ALL GATES PASSED.
+**Replay** on copies of synergina's `.eaos`: old and new builds agree on all 48 task directories but for one
+new audit line. The real data has no gated task, so the new path was only walked on a throwaway task.
+**Decided with Siva:** a rule is waived through the lead's answer (`unit answer --waive`); `unit start`
+refuses a brief over 1,000 tokens.
+**Mistakes.** (1) The plan's own code, which I had written, could not hand off READY in a repository with no
+`test` check; no test in the plan used such a repository; the first review found it. (2) My fix "the brief
+header only at the start of a prompt" made a pasted `unit start` output (its `U-001` line first) skip the model
+check; the second review found it. (3) I told Siva the brief limit refuses only when the lead's lines can bring
+it under; the code did not do that until the second review said so. (4) An implementer's "no python3.9 on this
+machine" was wrong; I checked and ran the suites on 3.9.6. (5) A gate run was killed at 900 s with the lid
+closed; I stopped and waited for Siva.
+**What held up:** plan code pasted verbatim with exact-once anchors; one agent at a time under the memory
+guard (peak 228 MB); a review after each half found real defects both times, and I stopped at two.
+**Next:** Siva's answer on installing. Then real use (Task 13's four observations), then plugin packaging.
+

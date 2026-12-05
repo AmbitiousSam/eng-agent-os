@@ -13,7 +13,8 @@ permissions, subagents. EAOS does not manage agents. Personal tool for Siva; dis
 **Layout (three folders):**
 - `eaos/` the product, all the installer copies: `agentic-os.md` (front door, <2000 tokens, gate-enforced),
   `agents/` (eaos-builder, eaos-reader, eaos-checker), `checklists/` (12, on demand, incl. `goal.md`),
-  `runtime/` (`eaos` script ~3.9k lines, `eaos-hook.sh`, hook installer, doctor, `routing.yaml`),
+  `runtime/` (`eaos` script ~6k lines, helper modules `eaos_{roles,rules,reach,ledger,ask}.py`, `eaos-hook.sh`,
+  hook installer, doctor, `routing.yaml`),
   `adapters/` (skill header for Cursor/Codex, capability table), `templates/`.
 - `tests/` `bash tests/run.sh` = the whole gate. Pre-push runs it. Counts are in `now.md`.
 - `lab/` not product: specs, research, review records, `evals/results/` (run scorecard), E0 protocol.
@@ -40,7 +41,7 @@ four hook entries in `~/.claude/settings.json`.
   lead and checker inherit. `mode: inherit` is the one-word way back. Distribution as a Claude plugin comes
   after this is merged (Siva, 2026-12-04).
 
-## On branch `feat/gate-and-learned-rules` (not on `main` yet; see `now.md` for what is installed)
+## On branches `feat/gate-and-learned-rules` and, above it, `feat/delegation-and-role-models` (neither on `main`; see `now.md` for what is installed)
 - A task is two runtime calls: the start call (`task new --brief --paths`) and `finish`. The gate lives in `finish`.
 - `eaos/runtime/eaos_rules.py` (rules file, pure) and `eaos_reach.py` (git reads; never writes the index).
 - `eaos.rules.json` per repository, `~/.eaos/rules.json` per user (`EAOS_USER_HOME` overrides; tests and

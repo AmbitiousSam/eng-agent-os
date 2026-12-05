@@ -2121,7 +2121,7 @@ git commit -m "docs: delegation and role models: what was built, the hooks, the 
 
 ### Task 12: replay on real state, then install (needs Siva's yes)
 
-- [ ] **Step 1: Replay on a copy of real `.eaos` state**
+- [x] **Step 1: Replay on a copy of real `.eaos` state**
 
 ```bash
 R="$(mktemp -d)" && cp -R /Users/sivakumar/Documents/westyre/synergina-app/.eaos "$R/.eaos" && cd "$R" && git init -q

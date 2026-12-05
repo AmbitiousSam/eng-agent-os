@@ -1,37 +1,53 @@
 # Now — EAOS
 
-_Last updated: 2026-12-04_
+_Last updated: 2026-12-05_
 
-## Next: execute the delegation plan (2026-12-04)
-Designed with Siva, approved, planned. **Nothing built, no runs.** Start from
-`.claude/handoff.md`; it has the task table, how to run it and what is not verified.
-- Spec `lab/specs/2026-12-04-delegation-and-role-models-design.md`, plan
-  `lab/plans/2026-12-04-delegation-and-role-models.md` (13 tasks, 8 parts). Both committed on
-  `feat/gate-and-learned-rules` with this note, one commit above `95efcd3`; no code changed.
-- What it builds: the runtime writes the builder's brief (the ask, criteria, decided, unknown, rules); a
-  builder can stop with a question and go on after `unit answer`; a READY handoff runs the checks and rules
-  itself and prints a five-line final message; `unit start` claims the pen; `eaos index` names an index that
-  already exists; a model per unit kind in `routing.yaml`; the guard counts the lead's own edits.
-- Decided: lead delegates by default (`lead_edits: 2`); lead and checker inherit, `build` sonnet, `edit` and
-  `read` haiku, `map` sonnet, `mode: inherit` is the way back; a builder asks "narrow, early"; the host
-  advisor is neither set nor stripped. No Haiku run is on record: those defaults are judged in real use.
-- This replaces the unbuilt `2026-11-27-builder-first-design.md` and the note that delegation is unnecessary
-  for simple work. A unit turn cost 22.7k against the lead's 52k on the same model.
-- Execution chosen by Siva: a fresh session, branch `feat/delegation-and-role-models`, one subagent at a
-  time, local commits, no push, `./setup.sh` only at Task 12 on a yes.
-- Verified so far: `eaos_roles.py` and six tests (Python 3.13 and 3.9.6); the new front door is about 1,992
-  tokens. Every runtime, hook and installer change in the plan is unrun.
-- **After it is merged: Claude plugin packaging.** Siva's directory submission blocked on a missing
-  `plugin.json` (it validated `main`, v4.5.8). No stub manifest; own branch and spec; read the host's plugin
-  documentation first. "Auto-publish passing versions" is ticked there; unticking was suggested, not answered.
+## Delegation and role models: built, not installed (2026-12-05)
+Plan `lab/plans/2026-12-04-delegation-and-role-models.md`, Tasks 1 to 11 and Task 12 Step 1 done on
+branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `b0c1eb8`, local only.
+**Waiting on Siva: install it over `a5fb390` or not** (Task 12 Step 2). Task 13 (four things to watch in a
+real session) is not done and needs real use.
+- What a gated task now does: `unit start --decided/--unknown` prints a brief the runtime wrote (the ask,
+  criteria, decided, unknown, learned rules, tied files, how to ask) and claims the pen; the pretool hook
+  refuses a spawn that carries a brief on another model (`MODEL MISMATCH`); a builder stops with
+  `unit handoff --question`, the lead answers with `unit answer --text [--from person] [--waive R-nnn="why"]`;
+  a READY handoff runs the checks and learned rules itself and prints five lines (`U-nnn READY`, `Changed`,
+  `Checks`, `Assumed`, `Not done`); the guard counts the lead's own edits and refuses the one past
+  `lead_edits: 2`; `eaos index` names an index that already exists and the map reader's model; the report's
+  cost line names the model that built and the model that checked.
+- `routing.yaml`: `mode: tiered`, lead and check inherit, build sonnet, edit and read haiku, map sonnet.
+  `setup.sh` writes each agent's `model:` line; the doctor checks it. `mode: inherit` is the way back.
+- Added after review, with Siva's yes ("yes to both"): a rule is waived through the lead's answer;
+  `unit start` refuses a brief over 1,000 tokens when the lead's own lines can bring it under.
+- Two code reviews (after Part E, after Part G) and four fix passes (`20d9771`, `c4b98a6`, `3c189b9`,
+  `b0c1eb8`). The first review found a critical defect in the plan's own code: a writing unit could not hand
+  off READY in a repository with no `test` check. What differs from the draft is listed at the top of the spec.
+- **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
+  `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit
+  line, `[ok] units_waiting: none`, on the 32 tasks that have a `state.json`. **The real data holds 0 gated
+  tasks**, so this shows no regression for old tasks and nothing about the new path; that was walked once on a
+  throwaway task in the copy (brief with `model=haiku`, question, answer, READY).
+- Synergina goal T-042: all items closed, acceptance not graded, not finished. `./setup.sh` must not run while
+  it is open.
+- Known limits, left in: a file edited and edited back is not counted by `lead_edits`; edits issued in
+  parallel can be undercounted; an index at the repository top is not seen from a project in a subdirectory;
+  `unit cancel` needs `--reason` and the front door does not say so (7,990 of 8,000 characters used); the
+  installer under `mode: inherit` is not in the suite (passed by hand once); a waiver written just before a
+  failed call stays in the rules file; `routing.yaml`'s "enforced" lines hold for Claude Code only. Accepted in
+  the design: a spawn without the brief header is not model-checked; on a Sonnet session the checker is Sonnet
+  judging Sonnet. **No Haiku unit has run on real work.**
+- After it is merged: Claude plugin packaging, own branch and spec, host plugin documentation read first.
+  "Auto-publish passing versions" is still ticked on the submission.
 
 ## State
 - **Installed on this machine: branch `feat/gate-and-learned-rules`, the one-prompt build** (over v4.5.8), content
-  of `a5fb390`, with Siva's yes, doctor Healthy. Branch is NOT pushed and NOT merged.
-  Roll back: `git worktree add ../eaos-458 v4.5.8 && ../eaos-458/setup.sh`.
-- `main` is still v4.5.8. `feat/token-economy-phase0` (ledger, floor harness) is also unpushed and unmerged.
-- Gate: `bash tests/run.sh` -> `ALL GATES PASSED` (gate suite 167, reach 90, ask reader 14, hooks 133, installer 37, validator 140).
-  Takes 5 to 6 minutes with the lid open.
+  of `a5fb390`, with Siva's yes, doctor Healthy. The delegation build is NOT installed.
+  Roll back to it after an install: `git worktree add ../eaos-prev a5fb390 && ../eaos-prev/setup.sh`.
+- `main` is still v4.5.8. Unpushed and unmerged: `feat/token-economy-phase0`, `feat/gate-and-learned-rules`,
+  `feat/delegation-and-role-models` (on top of the second).
+- Gate on `b0c1eb8`, run by the lead: `bash tests/run.sh` -> `ALL GATES PASSED` (validator 153, hooks 145,
+  installer 47, units 68, roles 7, `test_eaos.py` 217, gate suite 167, rules 108, ledger 54). 422 s, peak
+  228 MB, lid open. Units and roles also pass on Python 3.9.6.
 
 ## What was built (2026-11-24 and 25)
 Gate and learned rules. Spec `lab/specs/2026-11-24-gate-and-learned-rules-design.md`, plan
@@ -68,9 +84,9 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. Push or merge `feat/gate-and-learned-rules` (local only, one commit above `95efcd3`). The Opus-lead question is
-   answered by the 2026-12-04 design. New: install the delegation build after Task 12's replay; untick
-   auto-publish on the plugin submission.
+0. **Install the delegation build (tip `b0c1eb8`) over `a5fb390`?** Replay done, see the top. Not while
+   synergina's goal T-042 is open. Then: push or merge `feat/gate-and-learned-rules` and the branch on top of
+   it; untick auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own
@@ -208,7 +224,9 @@ worse work has failed. Value lines come before the token line in every design an
 ## Rules for working here
 - A run that hangs at 0% CPU: check the lid first (closed on battery = 20 s awake per 15 min).
 - Do not eat the machine's memory: one agent or heavy process at a time, under
-  `scratchpad/memguard.sh <max_mb> <max_s> <cmd>` (the scratchpad is per session; rewrite the guard if gone).
+  `scratchpad/memguard.py <max_mb> <max_s> <cmd>` (the scratchpad is per session; rewrite the guard if gone).
+- A subagent that runs the gate: the harness moves it to the background after about 3 minutes. Tell the agent
+  to wait for the completion notice and to write no polling loop (`pgrep -f` matches its own command line).
 - Headless floor runs cost 1.2M to 1.9M tokens each on Siva's Pro plan. Ask before another round.
 - Never read `~/.eaos-holdouts/**` into a lead's context. Synergina is read-only.
 - Do not run `./setup.sh` while a goal is open in a project.
