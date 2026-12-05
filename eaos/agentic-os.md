@@ -84,7 +84,7 @@ context.
 3. Its reply is the deliverable, as the runtime printed it:
    - `QUESTION`: answer from the ask, a decision or the repository. Pass to the person only what
      no record holds: once, with your recommended default. Then
-     `$E unit answer <task> U-nnn --text "<answer>" [--from person]` and continue the same builder
+     `$E unit answer <task> U-nnn --text "<answer>" [--from person] [--waive R-nnn="why"]` and continue the same builder
      (host cannot: spawn again with `$E unit brief <task> U-nnn`). An `edit` unit asking for
      judgement: `$E unit cancel`, start it as `build`.
    - `READY`: settle every `Assumed` and `Not done` line before `finish`. Do not redo its work.

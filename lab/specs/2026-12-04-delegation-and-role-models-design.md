@@ -14,6 +14,13 @@ ask path and "go ahead with 2" for `lead_edits`. **Built on `feat/delegation-and
 - **A person's answers are already counted**: they are typed in the chat, and the prompts line counts follow-ups from the transcript.
 - **No new ledger fields.** Questions, answers, the lead's edits and restarted units are in each task's `state.json` (`units[].questions`, `lead_edits`, `lead_edits_refused`, a cancelled `edit` unit).
 - **`eaos index` is also printed by the start call.**
+- **After review (2026-12-05): a READY handoff on a gated task is held only against what the handoff ran.** The older `required_checks` loop no longer applies there, so a repository with no `test` check can hand off, and a check that fails as it did before the task does not block.
+- **A rule is waived through the lead's answer**: `unit answer --waive R-nnn="why"`. It is recorded as `finish --waive` records it and applied at that unit's handoff and at `finish`. `unit handoff --waive` is refused on a gated task.
+- **`unit start` refuses a brief over 1,000 tokens** when the lead's own `--decided` and `--unknown` lines are what can bring it under. There is no `--ref`: the lead names a file in one line.
+- **`lead_edits` counts edits that landed**: a content hash is kept per call and an earlier call whose file is unchanged is dropped. On a goal the item in progress is counted. Known limit: edits issued in parallel can be undercounted.
+- **A question is accepted only from a unit at work with no open question.** The five-line message is for READY; a QUESTION prints `U-nnn QUESTION` and its questions, and a BLOCKED handoff prints its own line.
+- **Outside git** the READY message says `Changed: not read` and no check runs, as at `finish`.
+- **The suites run on `tests/fixtures/routing.yaml`**, so changing a shipped model does not fail the gate. The validator refuses a kind on `inherit` behind a pinned agent file.
 
 ## Why
 

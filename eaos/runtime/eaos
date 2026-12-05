@@ -1921,7 +1921,7 @@ def cmd_status(args):
         print(f"  BLOCKED: issue={b.get('issue')} reason={b.get('reason')} at={b.get('at')}")
     for u in (state.get("units") or {}).values():
         if u.get("status") == "asked":
-            print(f"  ASKED: {u['id']} waits on an answer: eaos unit answer {state['id']} {u['id']} --text \"...\"")
+            print(f"  ASKED: {u['id']} waits on an answer: eaos unit answer {state['id']} {u['id']} --text \"...\" [--waive R-nnn=\"why\"]")
     history = " -> ".join(h["phase"] for h in state["phase_history"])
     print(f"Phase history: {history}")
     if read_episode_lines_for_task(state["id"]):
@@ -2661,6 +2661,10 @@ BOARD_SUMMARY_MAX = 400
 UNIT_KINDS = ("build", "edit", "read", "map", "check")
 WRITING_KINDS = ("build", "edit")      # the kinds that edit product files and hold the pen
 MAX_UNIT_ASKS = 2
+MAX_BRIEF_TOKENS = 1000     # a unit's brief, in characters / 4 (the front door's measure)
+
+def _tokens(lines):
+    return len("\n".join(lines)) // 4
 
 def _run(cmd, cwd=None, timeout=None, shell=False):
     return subprocess.run(cmd, cwd=cwd or os.getcwd(), shell=shell, capture_output=True,
@@ -2917,12 +2921,19 @@ def _unit_answer(args):
     """`eaos unit answer <task> <unit> --text ... [--from person]`: the lead's answer to a unit
     that asked. The unit is active again (stale if it was stale when it asked), and each answer goes on the board as a decision, so
     a sibling and the checker see it. The board is written after the locks are let go: `board
-    post` takes them itself."""
+    post` takes them itself.
+
+    `--waive R-nnn="why"` lifts a learned rule for this unit's READY handoff and for `finish`.
+    Every waiver is validated before anything is written, then recorded in the rules file as
+    `finish --waive` records it, before the task state: a call that dies in between leaves a
+    recorded waiver that lifts nothing and a unit still waiting, never a waiver in force that
+    the rules file does not show."""
     answers = [_one_line(a, 320) for a in (args.text or []) if a and a.strip()]
-    if not answers:
-        die("unit answer: --text is empty", 2)
-    with project_lock(), task_lock(args.id):
-        state = load_state(args.id)
+    waivers = _parse_waivers(args.waive, "unit answer")
+    if not answers and not waivers:
+        die('unit answer: give --text "<answer>" or --waive R-nnn="why", or both', 2)
+
+    def asked(state):
         if state.get("status") == "blocked":
             ensure_not_blocked(state, args.id)
         u = units_of(state).get(args.uid)
@@ -2932,9 +2943,49 @@ def _unit_answer(args):
         if u.get("status") != "asked" or open_q is None:
             print(f"ANSWER REFUSED: {args.uid} did not ask (it is {u.get('status')}).")
             sys.exit(1)
+        return u, open_q
+
+    waived = []
+    if waivers:
+        state = load_state(args.id)
+        asked(state)
+        if not (state.get("gate") or {}).get("on"):
+            print("WAIVE REFUSED: learned rules hold only on a task started with --brief. Nothing was recorded.")
+            sys.exit(1)
+        R, repo, user, problem = _load_rules(strict=False)
+        if problem:
+            print(_one_line(f"WAIVE REFUSED: the rules could not be read ({problem}). Nothing was recorded.", 420))
+            sys.exit(1)
+        seen = set()
+        waivers = [(rid, why) for rid, why in waivers if not (rid in seen or seen.add(rid))]
+        for rid, _ in waivers:
+            refused = R.unwaivable(repo, user, rid)
+            if refused:
+                print(_one_line(f"WAIVE REFUSED: {refused}. Nothing was recorded; {args.uid} still waits "
+                                f"on an answer.", 360))
+                sys.exit(1)
+        ts, touched = now_iso(), set()
+        for rid, why in waivers:
+            touched |= {lv for lv, data in (("repo", repo), ("user", user))
+                        if R.waive(data, None, rid, why, args.id, ts) is not None}
+            waived.append({"rule": rid, "reason": _one_line(why, 300), "at": ts, "by": args.from_})
+        try:
+            for level, data in (("repo", repo), ("user", user)):
+                if level in touched:
+                    _save_rules(R, _mod("eaos_reach"), level, data)
+        except (R.RulesError, OSError) as e:
+            print(_one_line(f"WAIVE REFUSED: the waiver could not be recorded ({e}). {args.uid} still waits "
+                            f"on an answer.", 420))
+            sys.exit(1)
+        answers += [_one_line(f"waived {w['rule']}: {w['reason']}", 320) for w in waived]
+    with project_lock(), task_lock(args.id):
+        state = load_state(args.id)
+        u, open_q = asked(state)
         ts = now_iso()
         open_q["answered"] = {"at": ts, "by": args.from_, "text": answers}
         u.setdefault("answers", []).extend(answers)
+        if waived:
+            u.setdefault("waived", []).extend(waived)
         u["status"] = "stale" if u.get("stale_by") else "active"   # a stale unit's READY is still refused
         u["handoff"] = None
         asks = state.setdefault("asks", {"lead": 0, "person": 0})
@@ -2980,7 +3031,8 @@ def _handoff_gate(args):
         return {"files": None, "problems": [_one_line(f"what changed could not be read: {ch['error']}", 300)],
                 "checks": []}
     files = ch["files"] if ch.get("git") else None     # outside git what changed is not read
-    applied = R.apply(R.active_rules(repo, user), files or [], ch["added"], set())
+    applied = R.apply(R.active_rules(repo, user), files or [], ch["added"],
+                      {w["rule"] for w in (u.get("waived") or [])})    # waived in the lead's answer
     to_run = (R.checks_for(repo, files) + [{"name": r["id"], "category": r.get("category") or "other", "cmd": r["cmd"]}
                                            for r in applied["require"]]) if files else []
     me = [sys.executable, os.path.abspath(__file__)]
@@ -3037,6 +3089,10 @@ def cmd_unit(args):
         asking = [q.strip() for q in (args.question or []) if q and q.strip()]
         if sum(map(bool, (args.ready, args.blocked, asking))) != 1:
             die("unit handoff: need exactly one of --ready, --blocked --reason, or --question", 2)
+        if args.waive is not None and (load_state(args.id).get("gate") or {}).get("on"):
+            die("unit handoff: --waive does not apply on a task started with --brief. To break a rule on "
+                "purpose, ask: --question \"...\"; the lead answers with `eaos unit answer <task> <unit> "
+                "--waive R-nnn=\"why\"`", 2)
     pre = _handoff_gate(args) if args.unit_cmd == "handoff" and args.ready else None
     cfg = load_config()
     # Canonical lock order project -> task, taken BEFORE the first mutation (v4 review 2,
@@ -3072,6 +3128,13 @@ def cmd_unit(args):
                     "decided": [d for d in decided if d.lower() != "none"],
                     "unknown": [d.strip() for d in (args.unknown or []) if d and d.strip()],
                     "model": M.model_for(routing, args.kind), "questions": [], "answers": []}
+            if gated and (unit["decided"] or unit["unknown"]):
+                size = _tokens(unit_brief_lines(args.id, state, unit))
+                own = max(0, size - _tokens(unit_brief_lines(args.id, state, dict(unit, decided=[], unknown=[]))))
+                if size > MAX_BRIEF_TOKENS:     # nothing was saved: the unit does not exist
+                    die(f"unit start: the brief is {size} tokens, over the limit of {MAX_BRIEF_TOKENS}; your "
+                        f"--decided and --unknown lines take {own} of them. Shorten them, or put the detail "
+                        f"in a file and name the file in one line", 2)
             if writes:
                 held = _claim_pen(args.id, state, uid, scope, ts)
                 if held:        # nothing was saved: the unit does not exist
@@ -5107,6 +5170,23 @@ def _write_cut_places(task_id, cut):
         return os.path.join(".eaos", task_id, "state.json") + " (gate.checker.cut)"
     return name
 
+def _parse_waivers(values, verb):
+    """`--waive R-nnn="why"`, as `finish` and `unit answer` take it. -> [(rule id, reason)]."""
+    waivers = []
+    for w in values or []:
+        rid, _, reason = w.partition("=")
+        rid, reason = rid.strip(), reason.strip()
+        if not rid or not reason:
+            die(f'{verb}: --waive needs R-nnn="why this rule does not apply here"', 2)
+        waivers.append((rid, reason))
+    return waivers
+
+def _unit_waived(state):
+    """Rule ids waived through the lead's answers to this task's units (`unit answer --waive`),
+    cancelled units left out. Already recorded in the rules file when they were answered."""
+    return {w["rule"] for u in units_of(state).values() if u.get("status") != "cancelled"
+            for w in (u.get("waived") or [])}
+
 def gate_run(args):
     """The gate, at the start of `finish`. Returns when finish may go on to verify, report and
     close; exits 1 with a short message when the work is not ready, a checker must run, or what
@@ -5125,13 +5205,7 @@ def gate_run(args):
     X = _mod("eaos_reach")
     cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
     budget = _lead_budget()
-    waivers = []
-    for w in waive:
-        rid, _, reason = w.partition("=")
-        rid, reason = rid.strip(), reason.strip()
-        if not rid or not reason:
-            die('finish: --waive needs R-nnn="why this rule does not apply here"', 2)
-        waivers.append((rid, reason))
+    waivers = _parse_waivers(waive, "finish")
 
     # 0. what changed. When git cannot say, nothing below can be trusted: stop before anything
     # is learned, waived, run, recorded or closed.
@@ -5209,6 +5283,7 @@ def gate_run(args):
                 print(_one_line(f"NOT READY: {args.id}. A waiver could not be recorded ({e}), so it does "
                                 f"not count. Nothing was reported or closed.", 420))
                 sys.exit(1)
+    waived |= _unit_waived(state)       # recorded when the lead answered; not recorded again
     rules = R.active_rules(repo, user)
     applied = R.apply(rules, files, ch["added"], waived)
     mine = _user_rules_now(R, None, user)
@@ -5816,8 +5891,10 @@ def build_parser():
     p_ua = unit_sub.add_parser("answer")
     p_ua.add_argument("id")
     p_ua.add_argument("uid")
-    p_ua.add_argument("--text", action="append", required=True, help="one answer (repeatable)")
+    p_ua.add_argument("--text", action="append", default=None, help="one answer (repeatable)")
     p_ua.add_argument("--from", dest="from_", choices=("lead", "person"), default="lead")
+    p_ua.add_argument("--waive", action="append", default=None,
+                      help='R-nnn="why": lift a learned rule for this unit\'s handoff and finish (repeatable)')
     p_ua.set_defaults(func=cmd_unit)
 
     p_board = sub.add_parser("board")

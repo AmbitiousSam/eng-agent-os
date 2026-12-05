@@ -210,6 +210,17 @@ class AskPath(UnitCase):
         self.assertEqual(rc, 1)
         self.assertIn("did not ask", out)
 
+    def test_an_answer_with_only_a_waiver_is_accepted(self):
+        self.set_rules(rules=[{"id": "R-001", "form": "forbid", "scope": ["src/**"], "pattern": "debugger",
+                               "why": "no debugger"}])
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.ask(t, "may I keep the debugger line?")
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--waive", "R-001=kept for the demo", "--from", "person")
+        self.assertEqual(rc, 0, out + err)
+        u = self.state(t)["units"]["U-001"]
+        self.assertEqual((u["status"], u["waived"][0]["by"]), ("active", "person"))
+
     def test_a_third_question_is_refused(self):
         t = self.start()
         self.unit(t, "--decided", "none")
@@ -326,6 +337,116 @@ class AskPath(UnitCase):
         rc, _, err = self.eaos("unit", "handoff", t, "U-001", "--ready", "--question", "x?")
         self.assertEqual(rc, 2)
         self.assertIn("exactly one", err)
+
+    def test_an_answer_needs_text_or_a_waiver(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.ask(t, "first?")
+        rc, out, err = self.eaos("unit", "answer", t, "U-001")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("--waive", err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "asked")
+
+
+class WaiveThroughAnswer(UnitCase):
+    """A rule the unit breaks on purpose: it asks, the lead waives the rule in the answer, and
+    the waiver holds at that unit's handoff and at finish as `finish --waive` would."""
+    RULE = {"id": "R-001", "form": "together", "scope": ["src/plan.ts"], "with": ["src/user.ts"],
+            "why": "the user view reads the plan", "waived": [{"at": "t", "task": "T-0", "reason": "x"}]}
+    WHY = "the user view does not read this value"
+
+    def refused_and_asked(self):
+        self.set_rules(rules=[dict(self.RULE)])
+        t = self.start()
+        self.assertEqual(self.unit(t, "--decided", "none")[0], 0)
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, _ = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("rule R-001 (together)", out)
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--question", "user.ts must not change: waive R-001?")[0], 0)
+        return t
+
+    def test_the_answered_waiver_lets_the_handoff_and_finish_through_and_is_recorded_once(self):
+        t = self.refused_and_asked()
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--waive", f"R-001={self.WHY}")
+        self.assertEqual(rc, 0, out + err)
+        u = self.state(t)["units"]["U-001"]
+        self.assertEqual(u["status"], "active")
+        self.assertEqual([(w["rule"], w["reason"], w["by"]) for w in u["waived"]], [("R-001", self.WHY, "lead")])
+        waivers = self.rules()["rules"][0]["waived"]
+        self.assertEqual(len(waivers), 2)
+        self.assertEqual((waivers[-1]["task"], waivers[-1]["reason"]), (t, self.WHY))
+        decisions = [e["summary"] for e in self.state(t)["board"]["entries"].values() if e["type"] == "decision"]
+        self.assertTrue(any(f"waived R-001: {self.WHY}" in s for s in decisions), decisions)
+        rc, out, _ = self.eaos("unit", "brief", t, "U-001")
+        self.assertIn(f"  - waived R-001: {self.WHY}", out[out.index("Answered:"):])
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("U-001 READY", out)
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: read src/plan.ts, the plan is 2")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("rule R-001 (together)", out)
+        self.assertIn("FLAG: rule R-001 has been waived 2 times", out)     # as finish --waive reports it
+        self.assertEqual(self.state(t)["status"], "closed")
+        self.assertEqual(len(self.rules()["rules"][0]["waived"]), 2)        # once, not again at finish
+
+    def test_a_waiver_of_no_rule_or_of_a_rule_no_waiver_lifts_is_refused_and_nothing_is_saved(self):
+        t = self.refused_and_asked()
+        data = self.rules()
+        data["rules"].append({"id": "R-002", "form": "require", "scope": ["src/**"], "cmd": "true # R-002", "why": "w"})
+        self.write("eaos.rules.json", json.dumps(data))
+        before = self.raw_rules()
+        for waive in ("R-404=it is not there", "R-002=not needed"):
+            rc, out, err = self.eaos("unit", "answer", t, "U-001", "--text", "go on", "--waive", f"R-001={self.WHY}",
+                                     "--waive", waive)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("WAIVE REFUSED", out)
+            self.assertEqual(self.raw_rules(), before)
+            u = self.state(t)["units"]["U-001"]
+            self.assertEqual((u["status"], u.get("waived"), u["answers"]), ("asked", None, []))
+        self.assertIn("require rule", out)
+
+    def test_a_malformed_waiver_is_a_usage_error(self):
+        t = self.refused_and_asked()
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--waive", "R-001")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn('--waive needs R-nnn="why', err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "asked")
+
+    def test_the_asked_hint_names_the_waiver(self):
+        t = self.refused_and_asked()
+        rc, out, _ = self.eaos("status", t)
+        self.assertIn('[--waive R-nnn="why"]', next(ln for ln in out.splitlines() if "ASKED:" in ln))
+
+    def test_handoff_waive_on_a_gated_task_is_a_usage_error_that_says_where_waiving_lives(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready", "--waive", "test", "--reason", "x")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("unit answer", err)
+        self.assertIn("--question", err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "active")
+        self.assertEqual(self.state(t).get("checks") or [], [])
+
+
+class BriefSize(UnitCase):
+    def test_a_brief_over_the_limit_is_refused_when_the_leads_lines_can_bring_it_under(self):
+        t = self.start()
+        long = ["settled point %d: " % i + "the plan value is kept as a number in every layer " * 6 for i in range(12)]
+        args = [a for d in long for a in ("--decided", d)]
+        rc, out, err = self.unit(t, *args)
+        self.assertEqual(rc, 2, out + err)
+        m = re.search(r"brief is (\d+) tokens.*limit of 1000.*take (\d+)", err, re.S)
+        self.assertTrue(m, err)
+        self.assertGreater(int(m.group(1)), 1000)
+        self.assertGreater(int(m.group(2)), 0)
+        self.assertIn("name the file", err)
+        self.assertEqual(self.state(t).get("units") or {}, {})
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".eaos", "writer.json")))
+        rc, out, err = self.unit(t, *[a for i in range(12) for a in ("--decided", f"settled point {i}")])
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(list(self.state(t)["units"]), ["U-001"])
 
 
 class Handoff(UnitCase):
