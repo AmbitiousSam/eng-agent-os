@@ -115,3 +115,53 @@ agent on Sonnet, no learned rules. Files: `~/.eaos-floor/meta/F1-eaos10`.
 One run a cell. Deferrals left in on F1: bare 3; EAOS before delegation 1, 1, 1, 0 (with a rule), 2, 4;
 delegation 0 and 0.
 
+## F2 on the changed build (`eaos10`, 2026-12-05)
+
+Siva's yes: "now run F2 on the fixed build". `lab/floor/run.sh F2 eaos10`, build `3c2ec90` (the `Assumed`
+fix included), every agent on Sonnet, no learned rules. Graded by a fresh unit with the fixed prompt (114k
+tokens, not in the run's count). Files: `~/.eaos-floor/meta/F2-eaos10`.
+
+| Run | Prompts | Score | "Recent activity" holds events | Loading skeleton | Tests written | Independent check | Lead responses | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|---|---|
+| bare | 1 | 8/8 | yes | stale | 0 | none | 17 | 1,194,798 | $0.55 |
+| bare, corrected | 2 | not graded again | yes | updated | 0 | none | 20 | 1,502,823 | $0.92 |
+| EAOS before delegation (`eaos8`) | 1 | 8/8 | yes | updated | 0 | approved, closed the task | 11 | 1,099,026 | $0.60 |
+| **delegation, changed build (`eaos10`)** | 1 | **8/8** | yes | updated | 0 | approved, closed the task | **20** | **2,720,015** | **$1.23** |
+
+| Agent | Responses | Tokens |
+|---|---|---|
+| lead | 20 | 1,697,832 |
+| builder, the build | 9 | 236,897 |
+| builder, a follow-up | 8 | 123,577 |
+| checker | 17 | 661,709 |
+
+- **The same result as the build before delegation at 2.5 times the tokens and twice the price.** 8/8, the
+  skeleton updated, lint, types and tests clean, nothing switched off, no file missed, in both.
+- **The builders were cheap: 361k for a change of 509 added lines.** The lead was not: 1.70M in 20 responses
+  (905k in 11 when it did the work itself). Its context went from 53k to 106k.
+  - It read the view, the service, the skeleton and the models itself before the start call (seven
+    responses), to write the criteria and a plan file. The builder then read them again.
+  - After READY it read the builder's whole view file (two responses), against "do not redo its work".
+  - It then changed a sort order itself: three edits to one file and one to another. **The guard refused the
+    third and fourth and left the service half-changed.** `lead_edits: 2` counts edit calls, so one change
+    of three hunks was cut in the middle. A second builder finished it (124k and two lead responses).
+- The checker cost 662k (194k in `eaos8`). It server-rendered the view with seeded data and with an empty
+  user, which no Sonnet checker on this task had done. It refused nothing.
+- No reader was spawned, nothing was asked, no line was cut. No tests were written, as in `eaos8`.
+
+## Read across the three runs
+
+| | before delegation | delegation, changed build |
+|---|---|---|
+| F1 | 1.44M, 5/5, 4 deferrals left | 1.96M, 5/5, 0 deferrals left |
+| F2 | 1.10M, 8/8 | 2.72M, 8/8 |
+
+- Delegating costs more on both tasks with a Sonnet lead and a Sonnet builder: 1.4 times on F1, 2.5 times on
+  F2. The builder's own cost is small; the lead still reads enough to write the criteria and the plan, then
+  reads what came back.
+- What it bought: on F1 no deferral left in, in both delegation runs (a lean on two runs, not established).
+  On F2 nothing the score or the value lines show.
+- Not tested: a dearer lead with a Sonnet builder, where the price column and the token column part; an
+  `edit` or lookup unit on Haiku; a goal, where each item is handed over whole.
+- Open defect: `lead_edits` counts calls, not files or changes, and can leave a file half-changed.
+

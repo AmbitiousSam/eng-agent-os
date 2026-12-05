@@ -16,8 +16,15 @@ branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `
   them; a reader locates, never designs); reader and builder spawned in the foreground; `--criterion`
   repeats and an unknown id is refused; the lead's own lines are never cut in the brief; `unit cancel
   --reason` in the front door; "do not run its checks again" after READY.
-- **Not measured on the fixed build.** My estimate is 1.9M to 2.8M for F1, still above `eaos8`'s 1.44M:
-  the checker that judges (675k, plus 291k for a second round) and the builder (668k) stay. F2 not run.
+- **Measured on the fixed build, one run each (Sonnet lead and builder):** F1 `eaos10` 1,957,461 tokens,
+  $0.91, 5/5, 0 deferrals, 11 lead responses (before delegation 1.44M with 4 deferrals). F2 `eaos10`
+  2,720,015 tokens, $1.23, 8/8, skeleton updated, 20 lead responses (before delegation 1.10M, 8/8, the same
+  result). The builders are cheap (F2: 361k for 509 lines); the lead is not (F2: 1.70M, it read the code to
+  plan, then read the builder's output, then edited).
+- Installed now: `3c2ec90` (also: `Assumed` and `Not done` lines reach the lead whole).
+- **Open defect:** `lead_edits: 2` counts edit calls; in F2 it refused the third hunk of one change and left a
+  file half-changed, and a second builder had to finish.
+- Not tested: a dearer lead with a Sonnet builder; a Haiku `edit` or lookup unit; a goal.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
   `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit
   line, `[ok] units_waiting: none`, on the 32 tasks that have a `state.json`. **The real data holds 0 gated
@@ -37,7 +44,7 @@ branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `
 
 ## State
 - **Installed on this machine since 2026-12-05: the delegation build**, branch
-  `feat/delegation-and-role-models`, content of `2b85536`, on Siva's "install now" and "lets fix the defects", doctor Healthy (front door
+  `feat/delegation-and-role-models`, content of `3c2ec90`, on Siva's "install now" and "lets fix the defects", doctor Healthy (front door
   ~1994 tokens; builder `model: sonnet`, reader `model: haiku`). Installed while synergina's goal T-042 was
   still open (Siva's call). The first install failed the doctor: 8,011 bytes of front door; the validator
   counted characters. Fixed in `bad4e71`.
@@ -83,8 +90,9 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. Run F1 again on the fixed build (`2b85536`) to see what the fixes bought? Asked 2026-12-05. F2 is still
-   approved but not run. Also: push or merge the two branches; untick auto-publish on the plugin submission.
+0. After F1 and F2 on the fixed build (1.4 and 2.5 times the build before, same scores): go back to `a5fb390`
+   for daily work, or keep the delegation build installed? Asked 2026-12-05. Also: push or merge the branches;
+   untick auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own
