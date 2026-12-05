@@ -1717,7 +1717,8 @@ def require_status(state):
                 "scope", [], [])
     live_builds = [u for u in units.values()
                    if u.get("kind") in WRITING_KINDS and u.get("status") != "cancelled"]
-    if live_builds and not (state.get("gate") or {}).get("on"):     # gated: the rule below, as for no unit
+    if live_builds and (not (state.get("gate") or {}).get("on") or not state.get("start_snapshot")
+                        or state.get("kind") == "goal"):    # gated: the rule below, as for no unit, where it applies
         cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
         current = compute_snapshot(cfg)
         for cat in cfg.get("required_checks", []):
@@ -3032,7 +3033,7 @@ def _handoff_gate(args):
                 "checks": []}
     files = ch["files"] if ch.get("git") else None     # outside git what changed is not read
     applied = R.apply(R.active_rules(repo, user), files or [], ch["added"],
-                      {w["rule"] for w in (u.get("waived") or [])})    # waived in the lead's answer
+                      _unit_waived(state))    # waived in the lead's answers, to any unit of this task
     to_run = (R.checks_for(repo, files) + [{"name": r["id"], "category": r.get("category") or "other", "cmd": r["cmd"]}
                                            for r in applied["require"]]) if files else []
     me = [sys.executable, os.path.abspath(__file__)]
@@ -3131,7 +3132,7 @@ def cmd_unit(args):
             if gated and (unit["decided"] or unit["unknown"]):
                 size = _tokens(unit_brief_lines(args.id, state, unit))
                 own = max(0, size - _tokens(unit_brief_lines(args.id, state, dict(unit, decided=[], unknown=[]))))
-                if size > MAX_BRIEF_TOKENS:     # nothing was saved: the unit does not exist
+                if size > MAX_BRIEF_TOKENS and size - own <= MAX_BRIEF_TOKENS:     # nothing was saved: the unit does not exist
                     die(f"unit start: the brief is {size} tokens, over the limit of {MAX_BRIEF_TOKENS}; your "
                         f"--decided and --unknown lines take {own} of them. Shorten them, or put the detail "
                         f"in a file and name the file in one line", 2)
@@ -3208,12 +3209,14 @@ def cmd_unit(args):
                 warroom_log(args.id, f"[{ts}] UNIT HANDOFF {args.uid} BLOCKED: {args.reason}")
                 print(f"OK: {args.uid} handed off as BLOCKED (requesting help) — this is not a "
                       f"success claim")
+                print(_one_line(f"{args.uid} BLOCKED: {args.reason}", 400))
                 sys.exit(0)
             # --ready: evidence + reconciliation + not stale
             problems = []
             if u.get("status") == "stale":
-                problems.append(f"unit is STALE (invalidated by {u.get('stale_by')}); "
-                                f"reconcile it first")
+                problems.append(f"unit is STALE (invalidated by {u.get('stale_by')}); reconcile it first: "
+                                f"`eaos board reconcile {args.id} {args.uid} --entry {u.get('stale_by')} "
+                                f"--disposition acted|not-applicable --note \"<why>\"`")
             current = compute_snapshot(cfg)
             waived = []
             for cat in cfg.get("required_checks", []):
@@ -3240,9 +3243,13 @@ def cmd_unit(args):
             pending = unreconciled_entries(state, u)
             if pending:
                 problems.append("unreconciled in-scope board changes since this unit "
-                                f"started: {[e['id'] for e in pending]} — "
-                                f"`eaos board reconcile` each")
+                                f"started: {[e['id'] for e in pending]} — reconcile each: "
+                                f"`eaos board reconcile {args.id} {args.uid} --entry B-nnn "
+                                f"--disposition acted|not-applicable --note \"<why>\"`")
             if problems:
+                if pre and pre["problems"]:     # in the report's "caught" line, as gate_run records a refusal
+                    note_caught(state, "gate", "; ".join(pre["problems"]))
+                    save_state(args.id, state)
                 print("HANDOFF REFUSED (not ready):")
                 for p in problems:
                     print(f"  - {p}")
@@ -3363,6 +3370,8 @@ def cmd_board(args):
                 if target_u:
                     if target_u.get("status") in ("active", "ready"):
                         target_u["status"] = "stale"
+                        target_u["stale_by"] = eid
+                    elif target_u.get("status") == "asked":    # it waits: stale once answered
                         target_u["stale_by"] = eid
                 elif target_e:
                     target_e["status"] = "disproven"
@@ -3595,8 +3604,8 @@ def cmd_lead_edit(args):
     Write. It counts the lead's own edits to project files on a gated task and refuses the one
     past `lead_edits` in routing.yaml. An edit made while a unit of this task holds the pen is
     the unit's, and is not counted; so is an earlier call whose file never changed. On a goal
-    the item in progress is counted. Anything it cannot tell (no limit set, no task for this
-    session, no gate, no single item in progress, a file outside the project or under .eaos)
+    the one open item whose gate is on is counted. Anything it cannot tell (no limit set, no task
+    for this session, no gate, no single such item, a file outside the project or under .eaos)
     is allowed."""
     M, routing = _roles()
     limit = routing.get("lead_edits")
@@ -3609,16 +3618,24 @@ def cmd_lead_edit(args):
     if rel.startswith("..") or rel.split(os.sep)[0] == ".eaos":
         sys.exit(0)
     key = args.idempotency_key if args.idempotency_key not in (None, "", "hook:") else None
-    # The session stays bound to a goal while the lead works its items: count on the item in
-    # progress, found the way `spawn` finds it. No single item in progress: allowed.
+    # The session stays bound to a goal while the lead works its items: count on the item
+    # being worked. No single such item: allowed.
     try:
         gstate = load_state(task_id)
     except SystemExit:
         gstate = {}
-    if gstate.get("kind") == "goal":
-        task_id = goal_item_in_progress(gstate)
-        if not task_id:
+    if gstate.get("kind") == "goal":    # the one open item whose gate is on: its start call is enough
+        gated = []
+        for i in (gstate.get("goal") or {}).get("items", []):
+            try:
+                st = load_state(i["task"])
+            except SystemExit:
+                continue
+            if st.get("status") != "closed" and (st.get("gate") or {}).get("on"):
+                gated.append(i["task"])
+        if len(gated) != 1:
             sys.exit(0)
+        task_id = gated[0]
     with project_lock(), task_lock(task_id):
         state = load_state(task_id)
         if not (state.get("gate") or {}).get("on") or state.get("kind") == "goal":
@@ -3823,17 +3840,21 @@ def _tok(n):
 
 def models_note(rows, task_id):
     """One sentence for the cost line: the model that built and the model that checked, from
-    the ledger, and whether they are the same. "" when no builder or checker chat was read."""
-    by = {}
+    the ledger, and whether they are the same. With no builder chat the lead built it. "" when
+    no checker chat was read and no builder chat either. A model recorded as "?" is left out."""
+    by, seen = {}, set()
     for r in rows:
-        if r.get("task") == task_id and r.get("measured") and r.get("role") in ("builder", "checker"):
+        if r.get("task") == task_id and r.get("measured") and r.get("role") in ("builder", "checker", "lead"):
+            seen.add(r["role"])
             by.setdefault(r["role"], [])
-            if r.get("model") and r["model"] not in by[r["role"]]:
+            if r.get("model") and str(r["model"]) != "?" and str(r["model"]) not in by[r["role"]]:
                 by[r["role"]].append(str(r["model"]))
-    built, checked = by.get("builder") or [], by.get("checker") or []
-    if not built and not checked:
+    lead = "builder" not in seen    # no builder chat: the lead built it, inside its own edit allowance
+    built, checked = by.get("lead" if lead else "builder") or [], by.get("checker") or []
+    if not checked and (lead or not built):
         return ""
-    parts = ([f"Built on {', '.join(built)}"] if built else []) + ([f"checked on {', '.join(checked)}"] if checked else [])
+    parts = (([f"Built on {', '.join(built)}" + (" (the lead)" if lead else "")] if built else [])
+             + ([f"checked on {', '.join(checked)}"] if checked else []))
     note = " " + ", ".join(parts)
     note = note[0] + note[1].upper() + note[2:]
     same = built and checked and set(built) == set(checked)
@@ -4896,7 +4917,7 @@ INDEX_NAMES = (("graphify-out", "graphify graph"), ("CODEMAP.md", "codemap"),
 def index_lines():
     """An index of this repository that already exists, with how far behind HEAD it is. EAOS
     builds none. A tracked index is dated by its last commit; an untracked one by its file
-    time. Nothing found is said in so many words: it is not the same as nothing to find."""
+    time (a directory: its newest file directly inside). Nothing found is said in so many words: it is not the same as nothing to find."""
     X = _mod("eaos_reach")
     git = X.is_git()
     out, seen = [], []
@@ -4904,16 +4925,21 @@ def index_lines():
         if not os.path.exists(rel) or any(os.path.samefile(rel, s) for s in seen):
             continue
         seen.append(rel)
-        behind = None
+        behind, last = None, None
         if git:
             last = (X.git("log", "-1", "--format=%H", "--", rel) or "").strip()
             if last:
                 n = (X.git("rev-list", "--count", f"{last}..HEAD") or "").strip()
             else:   # not tracked: commits made since the file was written
-                n = (X.git("rev-list", "--count", f"--since={int(os.path.getmtime(rel))}", "HEAD") or "").strip()
+                when = os.path.getmtime(rel)
+                if os.path.isdir(rel):      # a directory's own time moves only when an entry is added or removed
+                    files = [os.path.join(rel, f) for f in os.listdir(rel) if os.path.isfile(os.path.join(rel, f))]
+                    when = max([os.path.getmtime(f) for f in files] or [when])
+                n = (X.git("rev-list", "--count", f"--since={int(when)}", "HEAD") or "").strip()
             behind = int(n) if n.isdigit() else None
         age = ("how far behind HEAD it is could not be told" if behind is None
-               else "up to date with HEAD" if behind == 0 else f"{behind} commit(s) behind HEAD")
+               else ("up to date with HEAD" if last else "written after the last commit") if behind == 0
+               else f"{behind} commit(s) behind HEAD")
         out.append(f"index: {rel} ({what}; {age}). Read it before you search.")
     return out or ["index: none found (no graphify-out/, no codemap file). Search the repository itself."]
 
@@ -5040,8 +5066,8 @@ def gate_begin(task_id, planned, learn=None, created=False):
     _rules_took_away(task_id, less)
     if planned:     # kept for the unit's brief: what applies to these paths, with what this call learned
         had = {r.get("id") for r in rules}
-        applies += R.brief([r for r in R.active_rules(repo, user) if r.get("id") not in had],
-                           None, planned, [], [], _lead_budget())[0]
+        applies = R.brief([r for r in R.active_rules(repo, user) if r.get("id") not in had],
+                          None, planned, [], [], _lead_budget())[0] + applies     # first: the brief shows 20
         with task_lock(task_id):
             state = load_state(task_id)
             state["gate"]["applies"] = applies

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -317,6 +318,19 @@ class AskPath(UnitCase):
         self.assertNotEqual(rc, 0, out + err)
         self.assertIn("STALE", out + err)
 
+    def test_a_unit_invalidated_while_it_waits_is_stale_after_the_answer(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        self.assertEqual(self.ask(t, "does the plan stay a number?")[0], 0)
+        self.eaos("board", "post", t, "--type", "finding", "--summary", "plan is used elsewhere",
+                  "--scope", "src/plan.ts", "--invalidates", "U-001")
+        u = self.state(t)["units"]["U-001"]
+        self.assertEqual(u["status"], "asked")
+        self.assertTrue(u["stale_by"])
+        rc, out, err = self.eaos("unit", "answer", t, "U-001", "--text", "yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["status"], "stale")
+
     def test_an_answer_on_a_blocked_task_is_refused(self):
         t = self.start()
         self.unit(t, "--decided", "none")
@@ -390,6 +404,18 @@ class WaiveThroughAnswer(UnitCase):
         self.assertEqual(self.state(t)["status"], "closed")
         self.assertEqual(len(self.rules()["rules"][0]["waived"]), 2)        # once, not again at finish
 
+    def test_a_waiver_answered_to_one_unit_holds_for_the_next_unit_of_the_task(self):
+        t = self.refused_and_asked()
+        self.assertEqual(self.eaos("unit", "answer", t, "U-001", "--waive", f"R-001={self.WHY}")[0], 0)
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
+        rc, out, err = self.unit(t, "--decided", "none", "--scope", "src/other.ts")
+        self.assertEqual(rc, 0, out + err)
+        self.write("src/other.ts", "export const other = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-002", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("U-002 READY", out)
+        self.assertEqual(len([w for w in self.rules()["rules"][0]["waived"] if w.get("task") == t]), 1)
+
     def test_a_waiver_of_no_rule_or_of_a_rule_no_waiver_lifts_is_refused_and_nothing_is_saved(self):
         t = self.refused_and_asked()
         data = self.rules()
@@ -448,6 +474,14 @@ class BriefSize(UnitCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(list(self.state(t)["units"]), ["U-001"])
 
+    def test_a_brief_the_leads_lines_cannot_bring_under_the_limit_starts(self):
+        crit = [a for i in range(2, 16) for a in ("--criterion", f"AC-{i}: " + "the plan value holds here " * 12)]
+        t = self.start(*crit)
+        rc, out, err = self.eaos("unit", "start", t, "--kind", "build", "--title", "set the plan",
+                                 "--decided", "use a number")      # serves no one criterion: all 15 are in the brief
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("  - use a number", out)
+
 
 class Handoff(UnitCase):
     def test_ready_runs_the_checks_and_prints_the_message(self):
@@ -490,6 +524,30 @@ class Handoff(UnitCase):
         self.assertIn("HANDOFF REFUSED", out)
         self.assertIn("(forbid)", out)
         self.assertEqual(self.state(t)["units"]["U-001"]["status"], "active")
+
+    def test_a_handoff_the_gate_refused_is_in_the_report(self):
+        t = self.start("--learn", json.dumps({"form": "forbid", "scope": ["src/**"],
+                                              "pattern": "eslint-disable", "why": "fix it, do not silence it"}))
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "// eslint-disable-next-line\nexport const plan = 2\n")
+        rc, out, _ = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("rule R-001 (forbid)", out)
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--ready")
+        self.assertEqual(rc, 0, out + err)
+        self.finish_closes(t)
+        self.assertTrue(self.state(t)["caught"])
+        with open(os.path.join(self.cwd, ".eaos", t, "artifacts", "final-report.md")) as f:
+            line = next(ln for ln in f.read().splitlines() if "Caught before you saw it" in ln)
+        self.assertIn("the gate refused: rule R-001 (forbid)", line)
+
+    def test_a_blocked_handoff_says_its_reason_on_a_unit_line(self):
+        t = self.start()
+        self.unit(t, "--decided", "none")
+        rc, out, err = self.eaos("unit", "handoff", t, "U-001", "--blocked", "--reason", "the API key is missing")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("U-001 BLOCKED: the API key is missing", out.splitlines())
 
     def test_ready_is_refused_for_a_check_the_task_broke(self):
         self.write("package.json", json.dumps({"scripts": {"lint": "true", "test": "test ! -f src/broken"}}))
@@ -618,6 +676,26 @@ class LeadEdits(UnitCase):
         self.assertEqual(len(self.state(item)["lead_edits"]), 2)
         self.assertFalse(self.state(g).get("lead_edits"))
 
+    def test_on_a_goal_the_item_just_started_is_counted(self):
+        rc, out, err = self.eaos("task", "new", "a goal", "--kind", "goal", "--session", "s1")
+        self.assertEqual(rc, 0, out + err)
+        g = out.strip().splitlines()[-1]
+        intent = os.path.join(self.tmp.name, "intent.md")
+        with open(intent, "w") as f:
+            f.write("# Intent\n## Requirements\n- R-1 the plan is 2.\n## Acceptance\n- A-1 it is.\n")
+        self.assertEqual(self.eaos("goal", "intent", g, "--file", intent)[0], 0)
+        self.assertEqual(self.eaos("goal", "lock", g)[0], 0)
+        item = self.eaos("goal", "item", g, "--title", "the plan", "--serves", "R-1")[1].strip().splitlines()[-1]
+        self.assertEqual(self.eaos("rules", item, "--paths", "src/plan.ts")[0], 0)       # the item's start call only
+        for n, k in enumerate(("k1", "k2")):
+            self.assertEqual(self.edit(k)[0], 0, k)
+            self.write("src/plan.ts", f"export const plan = {n + 2}\n")
+        rc, out, _ = self.edit("k3")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"LEAD EDITS: {item}", out)
+        self.assertEqual(len(self.state(item)["lead_edits"]), 2)
+        self.assertFalse(self.state(g).get("lead_edits"))
+
     def test_the_same_call_seen_twice_counts_once(self):
         t = self.start("--session", "s1")
         self.edit("k1")
@@ -672,8 +750,11 @@ class Index(UnitCase):
 
     def test_an_untracked_graph_is_found(self):
         self.write("graphify-out/GRAPH_REPORT.md", "# graph\n")
+        later = time.time() + 60        # the file: plainly after the last commit, not in its second
+        os.utime(os.path.join(self.cwd, "graphify-out", "GRAPH_REPORT.md"), (later, later))
+        os.utime(os.path.join(self.cwd, "graphify-out"), (946684800, 946684800))   # the directory: 2000
         rc, out, _ = self.eaos("index")
-        self.assertIn("index: graphify-out (graphify graph;", out)
+        self.assertIn("index: graphify-out (graphify graph; written after the last commit)", out)
 
     def test_the_start_call_prints_the_index_line(self):
         self.write("CODEMAP.md", "# map\n")
@@ -716,6 +797,14 @@ class Models(unittest.TestCase):
     def test_no_units_no_note(self):
         rt = runtime()
         self.assertEqual(rt.models_note(self.rows("x")[:1], "T-001"), "")
+
+    def test_with_no_builder_the_lead_built_it(self):
+        rt = runtime()
+        rows = self.rows("claude-opus-5-5")
+        rows = [rows[0], rows[2], dict(rows[2], chat="c4", model="?")]
+        self.assertEqual(rt.models_note(rows, "T-001"),
+                         " Built on claude-opus-5-5 (the lead), checked on claude-opus-5-5: the same model "
+                         "built it and checked it.")
 
 
 if __name__ == "__main__":

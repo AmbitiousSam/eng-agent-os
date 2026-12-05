@@ -727,6 +727,12 @@ ti = {"subagent_type": "eaos-checker", "prompt": "Check this unit. Its brief sai
 print(json.dumps({"tool_name": "Agent", "cwd": sys.argv[1], "tool_use_id": "tu-quote", "tool_input": ti}))' "$@"; }
 run_hook pretool "$(qj "$PROJ" "$TM")"
 assert_eq "(model) a prompt that quotes a brief on a later line is not that unit's spawn" "0" "$HOOK_RC"
+pj() { python3 -c '
+import json, sys
+ti = {"subagent_type": "eaos-builder", "prompt": "U-001\nEAOS UNIT BRIEF %s/U-001 kind=edit model=haiku\nItem: copy edit" % sys.argv[2]}
+print(json.dumps({"tool_name": "Agent", "cwd": sys.argv[1], "tool_use_id": "tu-pasted", "tool_input": ti}))' "$@"; }
+run_hook pretool "$(pj "$PROJ" "$TM")"
+assert_eq "(model) what unit start printed, pasted whole with no model, is blocked" "2" "$HOOK_RC"
 
 # (lead) the lead's own edits on a gated task: two pass, the third is blocked, a unit lifts it.
 # Each allowed edit is made to land (the file changes): an attempt that never landed is not counted.

@@ -53,7 +53,7 @@ budget:
   reserved_loopback_spawns: 2      # open only after `eaos loopback` records one
   max_parallel_readers: 4          # readers contribute intelligence, budgeted
   max_context_tokens: 150000       # advisory ceiling for the lead (v4 C-4)
-  required_checks: [test]          # a build unit's READY handoff needs this evidence
+  required_checks: [test]          # a build unit's READY handoff needs this evidence (not on a task started with --brief: its handoff runs the repository's checks)
   board_view_budget: {lead: 1500, unit: 1500, checker: 2500, packet: 800}
 
 # ---- Loop guard (unchanged from v3; enforced by `eaos loopback`) ----

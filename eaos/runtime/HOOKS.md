@@ -175,8 +175,9 @@ and generators are not gated.
 
 - **The lead's own edits.** On a task started with `--brief`, with no unit holding the pen, the
   guard asks `eaos lead-edit`. The edit past `lead_edits` in `routing.yaml` is refused with
-  "start a unit". Not covered: `sed`, redirects, and an edit made while a unit that asked a
-  question still holds the pen.
+  "start a unit". An attempt that did not change the file is not counted; on a goal the count is
+  on the open item whose gate is on. Not covered: `sed`, redirects, and an edit made while a unit
+  that asked a question still holds the pen.
 
 ## Token ledger (measure only)
 

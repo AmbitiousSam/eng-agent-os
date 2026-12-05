@@ -197,7 +197,7 @@ spawn_model = str(tool_input.get("model") or "").strip()[:40]
 if not re.match(r"^[A-Za-z0-9._-]*$", spawn_model):
     spawn_model = ""
 # only a prompt that BEGINS with a brief spawns that unit; one that quotes it does not
-m_unit = re.match(r"\s*EAOS UNIT BRIEF (T-\d+/U-\d+)\b", str(tool_input.get("prompt") or ""))
+m_unit = re.match(r"\s*(?:U-\d+\s+)?EAOS UNIT BRIEF (T-\d+/U-\d+)\b", str(tool_input.get("prompt") or ""))
 spawn_unit = m_unit.group(1) if m_unit else ""
 
 # posttool: did this Bash call run `eaos task new`, and which id did it print?
