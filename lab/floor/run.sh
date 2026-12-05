@@ -2,6 +2,7 @@
 # run.sh — one headless turn of one floor run. The first call starts the run; a call with a
 # third argument sends that reply into the same run (every reply is one touch; see README.md).
 # Usage: lab/floor/run.sh <F1|F2|F3> <bare|eaos|delegate> ["reply text"]
+#   An arm is named by its first word; anything may follow it (bare-lean, eaos13-lean).
 #   An arm starting with "delegate" is the bare host plus one builder unit and one sentence
 #   telling the lead to hand the whole task over. No EAOS. The unit is agents/<arm>.json when
 #   that file exists, otherwise agents/delegate.json.
@@ -15,7 +16,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TASK="${1:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
 ARM="${2:?usage: run.sh <F1|F2|F3> <bare|eaos> [reply]}"
 REPLY="${3:-}"
-case "$ARM" in bare|eaos*|delegate*) ;; *) echo "arm must be bare, or start with eaos or delegate" >&2; exit 2 ;; esac
+case "$ARM" in bare*|eaos*|delegate*) ;; *) echo "arm must start with bare, eaos or delegate" >&2; exit 2 ;; esac
 EXTRA=()
 AGENTS="$HERE/agents/$ARM.json"
 case "$ARM" in delegate*) [ -f "$AGENTS" ] || AGENTS="$HERE/agents/delegate.json" ;; esac
@@ -42,7 +43,7 @@ if [ -z "$REPLY" ]; then
   echo "$SID" > "$META/session"
   PROMPT="$(cat "$HERE/prompts/$TASK.md")"
   case "$ARM" in
-    bare) ;;
+    bare*) ;;
     delegate*) PROMPT="$HANDOVER$PROMPT" ;;
     *) PROMPT="/agentic-os $PROMPT" ;;
   esac
