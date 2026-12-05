@@ -5,7 +5,15 @@ _Last updated: 2026-12-05_
 ## Delegation and role models: built and installed (2026-12-05)
 Plan `lab/plans/2026-12-04-delegation-and-role-models.md`, Tasks 1 to 11 and Task 12 Step 1 done on
 branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `b0c1eb8`, local only.
-**Installed 2026-12-05** (see State). Siva then asked to test how much better it is; which runs is not yet agreed. Task 13 (four things to watch in a
+**Installed 2026-12-05** (see State).
+- **First floor run, F1 `eaos9` (Siva: "F1 then F2"): better work, far dearer.** 5/5, 0 deferrals left (first
+  EAOS run to do that with no `forbid` rule), the Sonnet checker rejected a real defect (menu reopens on Back)
+  and approved the fix, one prompt. **4,030,363 tokens, $1.68, 22 lead responses** (`eaos8` 1.44M, bare
+  0.65M). Lead 1.72M, map reader 0.68M, builder 0.67M, checker 0.97M over two rounds. The lead did not get
+  lighter; the units are added to it. No Haiku unit ran. Record: `lab/evals/results/2026-12-delegation-runs.md`.
+- Defects the run found, not fixed: repeated `--criterion` keeps only the last; a long `--decided` line is cut
+  with "…" in the brief; `unit cancel` needs `--reason` and the front door does not say so.
+- F2 not run: F1 cost three times my estimate, so Siva is asked again first. Task 13 (four things to watch in a
 real session) is not done and needs real use.
 - What a gated task now does: `unit start --decided/--unknown` prints a brief the runtime wrote (the ask,
   criteria, decided, unknown, learned rules, tied files, how to ask) and claims the pen; the pretool hook
@@ -87,8 +95,9 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. Which test of the delegation build to run (asked 2026-12-05). Push or merge `feat/gate-and-learned-rules` and
-   the branch on top of it; untick auto-publish on the plugin submission.
+0. After F1 `eaos9` (4.03M, better work): run F2 as agreed, or fix the three defects first, or rethink the
+   map reader and the lead's response count? Asked 2026-12-05. Also: push or merge the two branches; untick
+   auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own
