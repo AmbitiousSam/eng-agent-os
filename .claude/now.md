@@ -11,25 +11,13 @@ branch `feat/delegation-and-role-models` (cut from `898b59e`): 15 commits, tip `
   and approved the fix, one prompt. **4,030,363 tokens, $1.68, 22 lead responses** (`eaos8` 1.44M, bare
   0.65M). Lead 1.72M, map reader 0.68M, builder 0.67M, checker 0.97M over two rounds. The lead did not get
   lighter; the units are added to it. No Haiku unit ran. Record: `lab/evals/results/2026-12-delegation-runs.md`.
-- Defects the run found, not fixed: repeated `--criterion` keeps only the last; a long `--decided` line is cut
-  with "…" in the brief; `unit cancel` needs `--reason` and the front door does not say so.
-- F2 not run: F1 cost three times my estimate, so Siva is asked again first. Task 13 (four things to watch in a
-real session) is not done and needs real use.
-- What a gated task now does: `unit start --decided/--unknown` prints a brief the runtime wrote (the ask,
-  criteria, decided, unknown, learned rules, tied files, how to ask) and claims the pen; the pretool hook
-  refuses a spawn that carries a brief on another model (`MODEL MISMATCH`); a builder stops with
-  `unit handoff --question`, the lead answers with `unit answer --text [--from person] [--waive R-nnn="why"]`;
-  a READY handoff runs the checks and learned rules itself and prints five lines (`U-nnn READY`, `Changed`,
-  `Checks`, `Assumed`, `Not done`); the guard counts the lead's own edits and refuses the one past
-  `lead_edits: 2`; `eaos index` names an index that already exists and the map reader's model; the report's
-  cost line names the model that built and the model that checked.
-- `routing.yaml`: `mode: tiered`, lead and check inherit, build sonnet, edit and read haiku, map sonnet.
-  `setup.sh` writes each agent's `model:` line; the doctor checks it. `mode: inherit` is the way back.
-- Added after review, with Siva's yes ("yes to both"): a rule is waived through the lead's answer;
-  `unit start` refuses a brief over 1,000 tokens when the lead's own lines can bring it under.
-- Two code reviews (after Part E, after Part G) and four fix passes (`20d9771`, `c4b98a6`, `3c189b9`,
-  `b0c1eb8`). The first review found a critical defect in the plan's own code: a writing unit could not hand
-  off READY in a repository with no `test` check. What differs from the draft is listed at the top of the spec.
+- **Fixed after reading the five transcripts (`2b85536`, gate green, installed, doctor Healthy, front door
+  ~1998 tokens):** no forced map reader (the lead finds the files when the ask and a command or two name
+  them; a reader locates, never designs); reader and builder spawned in the foreground; `--criterion`
+  repeats and an unknown id is refused; the lead's own lines are never cut in the brief; `unit cancel
+  --reason` in the front door; "do not run its checks again" after READY.
+- **Not measured on the fixed build.** My estimate is 1.9M to 2.8M for F1, still above `eaos8`'s 1.44M:
+  the checker that judges (675k, plus 291k for a second round) and the builder (668k) stay. F2 not run.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
   `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit
   line, `[ok] units_waiting: none`, on the 32 tasks that have a `state.json`. **The real data holds 0 gated
@@ -49,7 +37,7 @@ real session) is not done and needs real use.
 
 ## State
 - **Installed on this machine since 2026-12-05: the delegation build**, branch
-  `feat/delegation-and-role-models`, content of `bad4e71`, on Siva's "install now", doctor Healthy (front door
+  `feat/delegation-and-role-models`, content of `2b85536`, on Siva's "install now" and "lets fix the defects", doctor Healthy (front door
   ~1994 tokens; builder `model: sonnet`, reader `model: haiku`). Installed while synergina's goal T-042 was
   still open (Siva's call). The first install failed the doctor: 8,011 bytes of front door; the validator
   counted characters. Fixed in `bad4e71`.
@@ -95,9 +83,8 @@ Siva: "we are just looping and looping i think", then "yeah lets do that first" 
 - Do not end a report by proposing another floor run (memory: stop-the-test-loop).
 
 ## Waiting on Siva
-0. After F1 `eaos9` (4.03M, better work): run F2 as agreed, or fix the three defects first, or rethink the
-   map reader and the lead's response count? Asked 2026-12-05. Also: push or merge the two branches; untick
-   auto-publish on the plugin submission.
+0. Run F1 again on the fixed build (`2b85536`) to see what the fixes bought? Asked 2026-12-05. F2 is still
+   approved but not run. Also: push or merge the two branches; untick auto-publish on the plugin submission.
 1. **Keep this build installed, or go back to v4.5.8?** Asked, not answered.
 2. Is "only new failures block" the right call?
 3. ANSWERED 2026-11-27: global default stays 3 files, 150 lines. Synergina got its own
