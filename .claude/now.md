@@ -5,7 +5,8 @@ _Last updated: 2026-12-05_
 ## Delegation: installed, eight runs, good work and no saving (2026-12-05)
 Branch `feat/delegation-and-role-models`, local only. Record: `lab/evals/results/2026-12-delegation-runs.md`.
 Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
-- **Installed now: `f347616`** (delegation by tier `ae02e3f`, then finish before proof, `init` says who
+- **Installed now: `ad8dca7`** (checker bounds on top of `f347616`)
+- Before that: `f347616` (delegation by tier `ae02e3f`, then finish before proof, `init` says who
   builds, batched reading, brief note at 1,000 and refusal at 1,500; Siva: "yes build 2 then 1 then 3").
   **Delegation by tier is an experiment Siva agreed to** ("experiment for a while,
   pivot back if wrong direction"). `delegate: tier` in `routing.yaml`: a builder only when the lead's model
@@ -42,10 +43,14 @@ Research: `lab/research/2026-12-05-harness-loop-graph-research.md`.
 - **`eaos12`:** F2 lead read in 5 responses, not 11 (batched), 1.49M against 2.25M. F1 lead unchanged; the
   F1 checker ran `npm i jsdom` in its scratch folder and worked 16 tests for 58 responses (3.95M; 0.56M in
   `eaos11` on the same brief). **Nothing bounds a checker's effort or stops it installing packages.**
-- **Checker bounds built on Siva's word, gate green, NOT installed yet** (commit after `f347616`): the brief
-  gives the change's size and an aim in commands, and says install nothing and build no harness.
-- **Waiting on Siva:** a yes to install the checker bounds; whether `delegate` stays `tier`. Not measured:
-  what is in the 53k every lead response starts with (host prompt, tools, plugins).
+- **Checker bounds installed (`ad8dca7`, doctor Healthy), no run on them yet:** the brief gives the change's
+  size and an aim in commands, and says install nothing and build no harness.
+- **The 53k, measured:** about 30k is 22 built-in host tools the lead never calls, 10k the host's prompt
+  with five tools, 16k this machine's plugins, skills and MCP servers, 2k the front door. `claude --tools
+  "Task,Bash,Read,Edit,Write" --strict-mcp-config --mcp-config <empty>` starts at 20k with all plugins on.
+  Limiting tools with MCP on sends every MCP tool whole: 136k. CLI flags only; the desktop app takes none.
+- **Waiting on Siva:** whether floor runs and real CLI sessions should start lean (five tools, no MCP), and
+  whether `delegate` stays `tier`.
 - Not tested: a Haiku `edit` or lookup unit; a goal.
 - **Replay (Task 12 Step 1), on copies of synergina's `.eaos`:** installed build against this build, `audit`,
   `status --packet`, `status` for all 48 task directories and `goal next T-042`: identical except one new audit

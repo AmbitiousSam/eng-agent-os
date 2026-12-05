@@ -296,6 +296,38 @@ through" line for a lead that hands over were not exercised. One run each, one p
 - **Eight runs on delegation builds; none under `eaos8`.** The spread of one agent's effort (a checker at
   0.56M and at 3.95M on the same brief) is larger than any effect a change here has shown.
 
+## What is in the 53k a lead response starts with (2026-12-05)
+
+Ten one-word calls on Haiku (`claude -p`, CLI 2.1.331, an empty directory unless said), each read for the
+context its first response was given. About 0.5M Haiku tokens in all.
+
+| Configuration | First response's context | Tools | MCP servers | Skills listed |
+|---|---|---|---|---|
+| as this machine is set up | 57,122 | 153 | 17 | 185 |
+| the same, in the F1 project directory | 52,142 | 175 | 18 | 185 |
+| no MCP servers (`--strict-mcp-config`) | 51,547 | 28 | 0 | 185 |
+| no skills or commands (`--disable-slash-commands`) | 54,068 | 111 | 17 | 2 |
+| no user settings (`--setting-sources project,local`) | 38,987 | 149 | 15 | 24 |
+| none of the three (the host alone) | 39,812 and 39,816 | 27 | 0 | 0 |
+| **the host alone, five tools** (`--tools "Task,Bash,Read,Edit,Write"`) | **10,127** | 5 | 0 | 0 |
+| **this machine's setup, no MCP, five tools** | **20,210** | 5 | 0 | 185 |
+| this machine's setup, MCP on, five tools | 136,047 | 127 | 17 | 185 |
+
+- **About 30k of the 53k is the host's own built-in tools**: 22 of its 27 (Workflow, Artifact, Cron,
+  Monitor, DesignSync, SendMessage, WebSearch and the rest), which a lead on an EAOS task does not call.
+  The host's prompt with five tools is 10k.
+- This machine's own additions are about 16k: six plugins with their hooks and agents, 185 skills and
+  commands, the user's CLAUDE.md, and 17 MCP servers (about 6k of it).
+- The EAOS front door is 2k.
+- **With five tools and no MCP servers the lead starts at about 20k with every plugin and skill still on**
+  (22k with the front door), against 53k to 57k. Over 20 lead responses that is about 0.65M tokens a run.
+- **Never limit the tools with MCP servers still on**: the tool that loads MCP tools on demand goes too,
+  so all 122 MCP tool definitions are sent whole: 136k.
+- A unit starts at 8k for the same reason turned round: a short prompt and four to six tools.
+- These are command-line flags. The desktop app starts its own sessions and takes none of them.
+- Not measured: each tool's own share; whether a lead with five tools does the two tasks as well (it
+  loses SendMessage, so a builder that asked a question is started again, not continued).
+
 ## Read across the first three runs (before `eaos11`)
 
 | | before delegation | delegation, changed build |
