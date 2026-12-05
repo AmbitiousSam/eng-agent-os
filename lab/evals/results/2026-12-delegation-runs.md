@@ -262,6 +262,40 @@ not whether delegating saved any.
      again.
   3. A refusal that only asks for a shorter line costs a whole lead response (the brief limit, here).
 
+## Finish before proof, batched reading, a softer brief limit (`eaos12`, build `f347616`, 2026-12-05)
+
+What changed: `finish` is called before any proof and says who proves the criteria; `init` says who builds
+before anything is read and the front door asks for several files in one call; a brief over 1,000 tokens
+starts with a note. Sonnet lead, so the lead built in both runs: the brief note and the "do not read them
+through" line for a lead that hands over were not exercised. One run each, one prompt.
+
+| Run | Score | Value | Independent check | Lead | Units | Tokens | Host's price |
+|---|---|---|---|---|---|---|---|
+| F1 `eaos8` | 5/5 | 4 deferrals left | approved | 1.21M / 17 | 0.23M | 1,441,267 | $0.62 |
+| F1 `eaos11` | 5/5 | 0 deferrals; behaviour left for a person | approved | 1.91M / 23 | 0.56M / 16 | 2,466,196 | $0.90 |
+| **F1 `eaos12`** | 5/5 | 0 deferrals; **behaviour executed: 16 tests by the checker**; closed verified | approved | 1.99M / 23 | **3.95M / 58** | **5,938,275** | **$1.68** |
+| F2 `eaos8` | 8/8 | 0 tests | approved | 0.90M / 11 | 0.19M | 1,099,026 | $0.60 |
+| F2 `eaos11` | 8/8 | 10 tests; 3 defects refused and fixed | rejected once | 2.25M / 25 | 0.68M / 23 | 2,928,659 | $1.24 |
+| **F2 `eaos12`** | 8/8 | 0 tests; tap targets refused and fixed; the gate caught a new lint error | rejected once | **1.49M / 17** | 0.50M / 20 | **1,995,246** | **$0.93** |
+
+- **F1: the lead did not change (23 responses), and the checker cost seven times what it had.** It found
+  no DOM test library in the project, ran `npm i jsdom` in its scratch folder, wrote 16 behaviour tests
+  against the changed components and worked them for 58 responses, its context growing to 111k. Its brief
+  was the same as in `eaos11`, where a checker looked for the same library, found none and read the code.
+  So this is the checker's own spread, not the three changes. What it bought: the first F1 run where
+  behaviour was executed and not left to the person; the task closed verified, not conditional.
+  - When three of its own tests failed it deleted those assertions and ran again.
+  - **Nothing bounds a checker's effort, and nothing stops it installing a package from the network.**
+- **F2: the cheapest run on a delegation build, and still 1.8 times `eaos8`.** The lead read in 5
+  responses where `eaos11` took 11 (several files a call), called `finish` bare, was told NOT READY for a
+  lint error it had added, fixed it, and the checker ran twice. No tests were written this time.
+- The lead followed the new order in both runs: `init` first, `finish` with no verdicts, no proof of its
+  own before the checker.
+- In F2 the lead's report paraphrased the three closing lines `finish` prints instead of giving them as
+  they are.
+- **Eight runs on delegation builds; none under `eaos8`.** The spread of one agent's effort (a checker at
+  0.56M and at 3.95M on the same brief) is larger than any effect a change here has shown.
+
 ## Read across the first three runs (before `eaos11`)
 
 | | before delegation | delegation, changed build |
