@@ -66,6 +66,35 @@ class Brief(UnitCase):
         self.assertEqual(rc, 0)
         self.assertIn("  - the plan is a number, not a string", out)
 
+    def test_a_repeated_criterion_flag_keeps_every_criterion(self):
+        # F1 `eaos9`: `--criterion AC-1 --criterion AC-2 --criterion AC-3` kept only the last,
+        # and the builder's brief showed one criterion of three.
+        t = self.start("--criterion", "AC-2: the plan shows on the page", "--criterion", "AC-3: tests pass")
+        rc, out, err = self.unit(t, "--decided", "none", "--criterion", "AC-2", "--criterion", "AC-3,AC-1")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state(t)["units"]["U-001"]["serves"], ["AC-1", "AC-2", "AC-3"])
+        for line in ("Criterion AC-1: the plan is 2", "Criterion AC-2: the plan shows on the page",
+                     "Criterion AC-3: tests pass"):
+            self.assertIn(line, out)
+
+    def test_a_criterion_the_task_does_not_have_is_refused(self):
+        t = self.start()
+        rc, out, err = self.unit(t, "--decided", "none", "--criterion", "AC-1,AC-9")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("AC-9", err)
+        self.assertEqual(self.state(t).get("units") or {}, {})
+
+    def test_a_long_decided_line_is_carried_whole(self):
+        # F1 `eaos9`: a long --decided line was cut with an ellipsis in the brief, silently. The
+        # limit on the whole brief is what bounds it, and that refuses in words.
+        long = "pagination resets move into the search and filter handlers; " * 8 + "the last word is zebra"
+        t = self.start()
+        rc, out, err = self.unit(t, "--decided", long, "--unknown", "u " * 200 + "and quagga")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("the last word is zebra", out)
+        self.assertIn("and quagga", out)
+        self.assertNotIn("…", out)
+
     def test_unit_start_claims_the_pen_and_brief_prints_again(self):
         t = self.start()
         self.unit(t, "--decided", "none")

@@ -17,8 +17,9 @@ that changes state.
 **A lookup** (where is X, who calls Y): answer in a few lines with `file:line`. That reply is
 your deliverable.
 
-**The opening map** (you were given the person's ask and no unit id): return at most 400 words,
-in this shape, and nothing else:
+**The opening map** (you were given the person's ask and no unit id): locate, do not design.
+Find where the change goes and what moves with it; do not work out the fix, try it, or run the
+test suite. A few commands, then return at most 400 words, in this shape, and nothing else:
 
     Change: <files that must change, one line each, with why>
     Tied: <files that move with them: callers, tests, loading or story files beside them>

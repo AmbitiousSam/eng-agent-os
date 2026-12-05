@@ -2879,6 +2879,12 @@ ASK_RULES = [
     "Never ask a repository fact. Anything else: decide, and say so with --assumed.",
 ]
 
+def _whole_line(text):
+    """One line, never cut. What the lead wrote for a unit (criteria, decided, unknown, answers)
+    reaches it whole: a line cut with an ellipsis was a decision the builder never got. The limit
+    on the whole brief bounds it, and that refuses in words."""
+    return " ".join(str(text).split())
+
 def unit_brief_lines(task_id, state, u):
     """What a unit is told, and all it is told: the asker's words, its item and criteria, what
     the lead settled, what it could not, what the start call said of its paths, and how to
@@ -2888,8 +2894,8 @@ def unit_brief_lines(task_id, state, u):
     lines.append(f"Item: {u['title']}")
     text = state.get("criteria_text") or {}
     for cid in (u.get("serves") or sorted(text)):
-        lines.append(_one_line(f"Criterion {cid}: {text.get(cid, '(its text was not kept)')}", 320))
-    decided = [_one_line(d, 320) for d in (u.get("decided") or [])]
+        lines.append(_whole_line(f"Criterion {cid}: {text.get(cid, '(its text was not kept)')}"))
+    decided = [_whole_line(d) for d in (u.get("decided") or [])]
     decided += [_one_line(f"{e['id']}: {e.get('summary')}", 320) for e in board_of(state)["entries"].values()
                 if e.get("type") == "decision" and e.get("status") == "active"
                 and e.get("unit") != u["id"] and _scope_overlaps(e.get("scope"), u.get("scope"))]
@@ -2898,11 +2904,11 @@ def unit_brief_lines(task_id, state, u):
         lines += [f"  - {d}" for d in decided[:12]]
     else:
         lines.append("Decided: nothing was settled before this unit")
-    answers = [_one_line(a, 320) for a in (u.get("answers") or [])]
+    answers = [_whole_line(a) for a in (u.get("answers") or [])]
     if answers:
         lines.append("Answered:")
         lines += [f"  - {a}" for a in answers[-8:]]
-    unknown = [_one_line(d, 320) for d in (u.get("unknown") or [])]
+    unknown = [_whole_line(d) for d in (u.get("unknown") or [])]
     if unknown:
         lines.append("Unknown:")
         lines += [f"  - {d}" for d in unknown[:8]]
@@ -3116,6 +3122,15 @@ def cmd_unit(args):
             if writes and not decided:
                 die("unit start: a build or edit unit needs --decided \"<what is already settled>\" "
                     "(repeatable), or --decided none. The unit is told nothing else of what you chose", 2)
+            serves = []
+            for c in ",".join(args.criterion or []).split(","):
+                if c.strip() and c.strip() not in serves:
+                    serves.append(c.strip())
+            known = state.get("criteria_text") or {}
+            missing = [c for c in serves if c not in known]
+            if gated and known and missing:     # the brief would say "its text was not kept"
+                die(f"unit start: this task has no criterion {', '.join(missing)} "
+                    f"(it has {', '.join(sorted(known))})", 2)
             uid = f"U-{len(units) + 1:03d}"
             M, routing = _roles()
             scope = _split_scope(args.scope) or (list(state.get("paths") or []) if gated else [])
@@ -3125,7 +3140,7 @@ def cmd_unit(args):
                     "snapshot": compute_snapshot(cfg), "started": ts,
                     "seq": next_seq(state), "reconciled": [], "stale_by": None,
                     "handoff": None,
-                    "serves": [c.strip() for c in (args.criterion or "").split(",") if c.strip()],
+                    "serves": serves,
                     "decided": [d for d in decided if d.lower() != "none"],
                     "unknown": [d.strip() for d in (args.unknown or []) if d and d.strip()],
                     "model": M.model_for(routing, args.kind), "questions": [], "answers": []}
@@ -5881,8 +5896,8 @@ def build_parser():
     p_us.add_argument("--title", required=True)
     p_us.add_argument("--kind", default="build")
     p_us.add_argument("--scope", default=None, help="comma-separated path globs")
-    p_us.add_argument("--criterion", default=None,
-                      help="comma-separated criterion ids this unit serves (traceability)")
+    p_us.add_argument("--criterion", action="append", default=None,
+                      help="criterion ids this unit serves, comma-separated or repeated (traceability)")
     p_us.add_argument("--decided", action="append", default=None,
                       help="what the lead already settled, for the unit's brief (repeatable; "
                            "`none` when nothing). Required for a build or edit unit on a gated task")

@@ -21,6 +21,14 @@ ask path and "go ahead with 2" for `lead_edits`. **Built on `feat/delegation-and
 - **A question is accepted only from a unit at work with no open question.** The five-line message is for READY; a QUESTION prints `U-nnn QUESTION` and its questions, and a BLOCKED handoff prints its own line.
 - **Outside git** the READY message says `Changed: not read` and no check runs, as at `finish`.
 - **The suites run on `tests/fixtures/routing.yaml`**, so changing a shipped model does not fail the gate. The validator refuses a kind on `inherit` behind a pinned agent file.
+- **After the first real run (F1 `eaos9`, 2026-12-05: better work, 4.03M tokens against 1.44M).**
+  The opening map is no longer the lead's first act: when the ask and a command or two name the files, the
+  lead goes on without a reader (the map cost 680k and designed the fix, which the builder then read for
+  again). A map reader locates and does not design. Reader and builder are spawned in the foreground (two
+  lead responses were spent waiting). `--criterion` may be repeated and an id the task does not have is
+  refused (three flags had kept only the last). What the lead wrote for a unit is never cut in the brief (a
+  long `--decided` line had lost its end to an ellipsis). The front door gives `unit cancel` its `--reason`.
+  Record: `lab/evals/results/2026-12-delegation-runs.md`.
 
 ## Why
 

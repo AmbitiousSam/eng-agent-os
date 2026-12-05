@@ -54,3 +54,26 @@ by `value.sh`. Files: `~/.eaos-floor/meta/F1-eaos9`.
 **Read plainly:** on this task the build bought a better result at a price nobody would pay for a 12-file
 lint fix. The premise "a unit turn is cheaper than a lead turn" held; the conclusion "so delegating lowers
 the cost" did not, because the lead's own turns did not go away.
+
+## What was changed after this run (2026-12-05, no run yet on the changed build)
+
+Read from the transcripts of the five agents, then fixed:
+
+| Seen in the run | Cost there | Change |
+|---|---|---|
+| The lead asked the map reader for a fix pattern per error; it built a scratch project to try fixes and ran the type check and the tests | 680k | The lead finds the files itself when the ask and a command or two name them (here one lint command does). A reader, when one is needed, locates and does not design |
+| Reader and builder were spawned without `run_in_background: false`; the lead answered "waiting" twice | 2 lead responses | Both are spawned in the foreground, as the checker already was |
+| Three `--criterion` flags kept the last one | part of 5 lead responses | The flag repeats; an id the task does not have is refused |
+| A long `--decided` line lost its end to "…" | part of the same 5 | The lead's own lines are never cut; the limit on the whole brief refuses in words |
+| `unit cancel` refused for want of `--reason` | 1 lead response | The front door gives the flag |
+| The lead ran the lint again after the READY handoff had run it | 1 lead response | "Do not redo its work or run its checks again" |
+
+Not changed, and why the total will stay above the build before:
+- The checker's first round cost 675k in 17 responses (233k in 8 when it approved in `eaos8`). It read the
+  whole diff, traced behaviour, ran the checks again and looked for a way to render a component. That is the
+  work that found the defect. Three of its responses went on learning how to post a finding.
+- A rejection costs a second round (291k) and four lead responses.
+- The builder's 668k stays; without the reader's plan it will read more.
+- Estimate, not a result: lead about 12 to 14 responses (0.9M), builder 0.7M to 0.9M, checker 0.25M to 1.0M,
+  so 1.9M to 2.8M. The gain over the build before is in the work, not in the tokens.
+

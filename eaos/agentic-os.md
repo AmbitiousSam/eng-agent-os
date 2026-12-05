@@ -15,9 +15,8 @@ is loaded once; follow-up messages are plain conversation. **Do not re-run this 
 a live context.** In a fresh context on an existing task, run `eaos status --packet <task>`
 first.
 
-`E=~/.claude/eaos/bin/eaos` (or `eaos/runtime/eaos` in a checkout). Its exit codes
-are binding: 0 ok; 1 refused (budget, gate, not ready, blocked); 2 usage; 3 conditional;
-4 lock busy, retry. No CLI installed: tell the human to run `setup.sh` and stop.
+`E=~/.claude/eaos/bin/eaos`. Its exit codes are binding: 0 ok; 1 refused (budget, gate, not
+ready, blocked); 2 usage; 3 conditional; 4 lock busy, retry. No CLI installed: tell the human to run `setup.sh` and stop.
 
 ## Task or goal?
 
@@ -27,10 +26,11 @@ argument is `next`, `status` or `accept`, it means the open goal: `$E goal next|
 
 ## Two calls
 
-Beyond an edit or two you already hold: run `$E index`, then spawn one `eaos-reader` (model as
-printed) with the ask. It returns a map: files to change, tied files, how it is tested, what it
-could not settle. Ask the person, once, what no record settles. **Immediately before the first
-edit**, one call:
+If the ask and a command or two (a search, the failing check) name the files to change, go on.
+If not: `$E index`, then one `eaos-reader` (model as printed, `run_in_background: false`) with
+the ask and nothing more. It locates, it does not design: files to change, tied files, tests,
+what it could not settle. Ask the person, once, what no record settles. **Immediately before the
+first edit**, one call:
 
 `$E init && $E task new "<title>" --brief --kind feature|bug|chore|incident|question --paths <files you plan to change, comma-separated> --criterion "AC-1: <what must be true>" [--scenario "<title> | <given> | <when> | <then>"]`
 
@@ -46,8 +46,8 @@ changes; builders never read them.
 
 When the work is done, one call:
 `$E finish <task> --verdict "AC-1=verified: <what ran, what happened>"`
-It runs the repository's checks, applies the learned rules, looks at what the change reaches,
-and decides by rule whether an independent checker runs:
+It runs the checks, applies the learned rules, looks at what the change reaches, and decides
+by rule whether an independent checker runs:
 - `NOT READY` (1): a check has failures it did not have before the task, or a learned rule is
   broken. Fix and call again; a rule that truly does not apply here: `--waive R-nnn="why"`.
 - `CHECKER REQUIRED` (1): start `eaos-checker` **in the foreground** (`run_in_background: false`)
@@ -76,29 +76,31 @@ You may make `lead_edits` edits yourself (`routing.yaml`; the guard refuses the 
 builds the rest: one unit for the task, more only for independent parts or work too big for one
 context.
 
-1. `$E unit start <task> --kind build|edit --title "<item>" --criterion AC-n --decided "<what you
-   settled>" [--unknown "<what you could not>"]` (`edit`: text, copy, renames, no logic;
-   `--decided none` if nothing). It claims the pen and prints the brief and the model.
-2. Spawn `eaos-builder` with exactly that brief, and that model when one is named. **Nothing from
-   your transcript.**
+1. `$E unit start <task> --kind build|edit --title "<item>" --criterion AC-1,AC-2 --decided "<one
+   thing you settled>" [--unknown "<what you could not>"]` (`edit`: text, copy, renames, no logic;
+   `--decided` repeats, `none` if nothing, a plan goes in a file it names). It claims the pen and
+   prints the brief and the model.
+2. Spawn `eaos-builder` in the foreground with exactly that brief, and that model when one is
+   named. **Nothing from your transcript.**
 3. Its reply is the deliverable, as the runtime printed it:
    - `QUESTION`: answer from the ask, a decision or the repository. Pass to the person only what
      no record holds: once, with your recommended default. Then
      `$E unit answer <task> U-nnn --text "<answer>" [--from person] [--waive R-nnn="why"]` and continue the same builder
      (host cannot: spawn again with `$E unit brief <task> U-nnn`). An `edit` unit asking for
-     judgement: `$E unit cancel`, start it as `build`.
-   - `READY`: settle every `Assumed` and `Not done` line before `finish`. Do not redo its work.
+     judgement: `$E unit cancel <task> U-nnn --reason "<why>"`, start it as `build`.
+   - `READY`: settle every `Assumed` and `Not done` line before `finish`. Do not redo its work
+     or run its checks again.
    - `BLOCKED`: the reason is yours to resolve.
 
-Also: `eaos-reader` for a lookup (the question, scope, `checklists/research.md`; parallel within
-`budget.max_parallel_readers`), and `eaos-checker` only when `finish` says CHECKER REQUIRED.
+Also: `eaos-reader` for a lookup (the question, scope, `checklists/research.md`), and
+`eaos-checker` only when `finish` says CHECKER REQUIRED.
 Board, for a sibling or the checker:
 `$E board post <task> --type finding|decision|risk --summary "<≤400 chars>" --ref <file>`.
 
 If this host truly cannot start a fresh context, say the check needs a new chat and stop. Never
 grade your own work.
 
-The spawn budget follows the work: read it from `$E status`, never from `config.json`.  If no checker slot remains, the
+The spawn budget follows the work: read it from `$E status`, never from `config.json`. If no checker slot remains, the
 task is BLOCKED on the human (`$E loopback --class hard_blocker`), never "checked by me".
 
 **Human gate, always, before doing any of these:** push or merge to a shared branch, deploy,
@@ -119,11 +121,9 @@ manual_confirmation_required`. Nothing that did not execute is `verified`; every
 blocking risk on the board has one too (`--criterion R-B-nnn`). Then tell the human. **Open with
 the `Asked` line `finish` printed, then one line for each thing asked: what they get. End with
 the three lines printed under it (prompts, what was caught, cost), as they are.** Between: what
-was built, checked with proof, decided, not done, what needs them. (Also in
-`.eaos/<task>/artifacts/final-report.md`.)
+was built, checked with proof, decided, not done, what needs them.
 
 ## Context
 
 Watch `$E status --packet`: when it says OVER CEILING, finish the current unit, hand off,
-and tell the human to start a fresh session with the packet. Detail belongs in files with a
-`--ref`, never in the board summary.
+and tell the human to start a fresh session with the packet.
