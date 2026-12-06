@@ -73,6 +73,20 @@ class TestInit(EaosTestCase):
         self.assertEqual(cfg1, cfg2)
         self.assertEqual(cfg2["max_agent_spawns_per_task"], 5)
 
+    def test_init_quiet_outside_a_synced_folder(self):
+        out = self.init()
+        self.assertNotIn("SYNCED FOLDER", out)
+
+    def test_init_warns_inside_a_cloud_storage_folder(self):
+        home = os.path.realpath(self.cwd)
+        proj = os.path.join(home, "Library", "CloudStorage", "Dropbox", "proj")
+        os.makedirs(proj)
+        r = subprocess.run([sys.executable, EAOS, "init"], cwd=proj, capture_output=True,
+                           text=True, env={**os.environ, "HOME": home})
+        self.assertEqual(r.returncode, 0, r.stderr)     # a warning, never a refusal
+        self.assertIn("SYNCED FOLDER", r.stdout)
+        self.assertIn("conflict copies", r.stdout)
+
     def test_init_overrides_on_first_run(self):
         self.init(max_spawns=2, max_same_issue=1, max_total_loopbacks=4)
         with open(os.path.join(self.cwd, ".eaos/config.json")) as f:

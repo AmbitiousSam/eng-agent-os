@@ -2368,5 +2368,33 @@ class TestCalledFromBelowTheProject(GateCase):
             self.assertTrue(os.path.isfile(os.path.join(d, ".eaos", "config.json")))
 
 
+class TestSyncedFolder(unittest.TestCase):
+    """iCloud's Desktop & Documents marks only the synced root (~/Documents) with a file-provider
+    attribute macOS will not let a test write, so `xattr` is stood in for: the runtime must find
+    the mark on an ancestor, and a failed look must never warn."""
+
+    def setUp(self):
+        self.m = runtime()
+
+    def fake_xattr(self, marked):
+        def run(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0 if cmd[-1] == marked else 1, b"", b"")
+        return run
+
+    def test_mark_on_an_ancestor_is_found(self):
+        with mock.patch.object(self.m.sys, "platform", "darwin"), \
+                mock.patch.object(self.m.subprocess, "run", self.fake_xattr("/Users/x/Documents")), \
+                mock.patch.object(self.m.os.path, "realpath", lambda p: p):
+            self.assertIn("/Users/x/Documents is synced", self.m.synced_folder("/Users/x/Documents/a/b"))
+            self.assertIsNone(self.m.synced_folder("/Users/x/Code/a"))
+
+    def test_could_not_look_is_no_warning(self):
+        def boom(cmd, **kw):
+            raise OSError("no xattr")
+        with mock.patch.object(self.m.sys, "platform", "darwin"), \
+                mock.patch.object(self.m.subprocess, "run", boom):
+            self.assertIsNone(self.m.synced_folder_warning(tempfile.gettempdir()))
+
+
 if __name__ == "__main__":
     unittest.main()

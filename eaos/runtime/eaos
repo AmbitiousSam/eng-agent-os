@@ -887,6 +887,51 @@ def compute_task_new_fingerprint(title, kind, stakes, playbook, parent, paths,
 
 # ---------- init ----------
 
+# ---------- synced folders ----------
+# A file-sync service (iCloud Desktop & Documents, iCloud Drive, Dropbox, OneDrive, Google
+# Drive) mirrors every write. A file replaced while it is being synced comes back as a
+# conflict copy ("CURRENT 2", "writer 3.json", ".git/index 2") and the original can vanish:
+# the writer lease is a file, so a lost one reads as a free pen. Seen on a real project
+# (2026-12-06): 19 conflict copies in .eaos/, .git/ and the source tree. init says so once.
+
+SYNCED_ROOTS = (("Library/Mobile Documents", "iCloud Drive"),
+                ("Library/CloudStorage", "a cloud drive (Dropbox, OneDrive, Google Drive, Box)"))
+FILE_PROVIDER_ATTR = "com.apple.file-provider-domain-id"   # on the synced root only (~/Documents)
+
+def synced_folder(path):
+    """-> the name of the service that syncs `path`, or None. Could not look reads as None:
+    this only ever warns."""
+    real = os.path.realpath(path)
+    home = os.path.realpath(os.path.expanduser("~"))
+    for rel, name in SYNCED_ROOTS:
+        root = os.path.join(home, rel)
+        if real == root or real.startswith(root + os.sep):
+            return name
+    if sys.platform != "darwin":
+        return None
+    d = real
+    while True:
+        try:
+            r = subprocess.run(["xattr", "-p", FILE_PROVIDER_ATTR, d],
+                               capture_output=True, timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode == 0:
+            return f"a file-sync service ({d} is synced; on a Mac, iCloud Desktop & Documents)"
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+def synced_folder_warning(path):
+    name = synced_folder(path)
+    if not name:
+        return None
+    return (f"WARNING SYNCED FOLDER: this project is inside {name}. Sync makes conflict copies "
+            f"of files EAOS and git rewrite (\"writer 2.json\", \".git/index 2\") and can lose "
+            f"the writer lease. Tell the person; move the repository to an unsynced folder "
+            f"(e.g. ~/Code).")
+
 def cmd_init(args):
     d = eaos_dir()
     for sub in ("decisions", "patterns", "lessons", "codebase"):
@@ -933,6 +978,9 @@ def cmd_init(args):
         hint = None
     if hint:
         print(hint)
+    warning = synced_folder_warning(os.getcwd())
+    if warning:
+        print(warning)
     sys.exit(0)
 
 # ---------- task new ----------

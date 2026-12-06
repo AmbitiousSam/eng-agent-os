@@ -82,6 +82,20 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 else
   note "not a git repo — snapshots fall back to hashing the tree; check evidence still binds"
 fi
+synced="$(python3 - "$EAOS_DIR/eaos/runtime/eaos" "$PWD" <<'PY' 2>/dev/null
+import sys
+from importlib import machinery, util
+loader = machinery.SourceFileLoader("eaos_runtime", sys.argv[1])
+m = util.module_from_spec(util.spec_from_loader("eaos_runtime", loader))
+loader.exec_module(m)
+print(m.synced_folder(sys.argv[2]) or "")
+PY
+)"
+if [ -n "$synced" ]; then
+  note "project is inside $synced — sync makes conflict copies of .eaos/ and .git files (\"writer 2.json\", \".git/index 2\"); move it to an unsynced folder (e.g. ~/Code)"
+else
+  pass "project is not in a synced folder"
+fi
 # Host baseline: what a chat costs before any work, from the token ledger. It is the host's
 # configuration (plugins, connectors, skill lists), not EAOS; the doctor only reports it.
 if [ -f .eaos/ledger.jsonl ]; then
