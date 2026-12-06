@@ -5169,7 +5169,14 @@ def goal_accept_lines(gid, state):
             f"  when every line is graded and none failed: {me} finish {gid} (it closes the goal), and end your "
             f"reply with every line it prints; if anything failed, do not run it: say which and why"]
     cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(ctx)
-    return head + _capped(body, cap) + see_lines(gid, None) + tail
+    # a browser is named only when an item's paths hold a file one shows (the gate paths of its start call)
+    paths = []
+    for i in g.get("items", []):
+        try:
+            paths += [p for p in load_state(i["task"]).get("paths") or [] if isinstance(p, str)]
+        except SystemExit:
+            continue
+    return head + _capped(body, cap) + see_lines(gid, sorted(set(paths))) + tail
 
 def goal_next_lines(gid, state, closed=None, brief=False):
     """What a lead reads to carry a goal on: after the lock, from `goal next`, after an item

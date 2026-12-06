@@ -299,6 +299,24 @@ class TestGoalSaysWhatIsNext(GoalCase):
         self.assertIn("completion: closed", out)
         self.assertNotIn("READY", out)
 
+    def test_the_acceptance_brief_names_a_browser_only_when_the_items_changed_a_ui_file(self):
+        self.env["EAOS_BROWSER"] = sys.executable            # any executable file: "a browser is here"
+        for paths, shown in (("src/api.py", False), ("site/index.html", True)):
+            gid = self.goal()
+            self.old_lock(gid)
+            a = self.item(gid, "expiry", "R-1")
+            b = self.item(gid, "404s", "R-2")
+            self.assertEqual(self.eaos("rules", a, "--paths", paths)[0], 0)
+            self.assertEqual(self.eaos("rules", b, "--paths", "src/other.py")[0], 0)
+            self.close_item(a)
+            self.close_item(b)
+            rc, out, err = self.eaos("goal", "accept", gid)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("ACCEPTANCE NEEDED", out)
+            self.assertEqual("a browser is here: eaos see" in out, shown, out)
+            self.assertNotIn("no Chrome", out)
+            self.assertEqual(self.eaos("episode", "close", gid, "--abandon", "--reason", "next case")[0], 0)
+
     def test_a_goal_that_cannot_go_on_says_why_and_never_says_next(self):
         gid = self.goal()
         path = self.outside("intent.md", INTENT)
