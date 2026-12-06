@@ -33,7 +33,8 @@ import time
 
 RULES_FILE = "eaos.rules.json"
 STATE_DIR = ".eaos"
-EXCLUDE = (STATE_DIR + "/", RULES_FILE)     # exactly these, in the directory it runs in
+CONTEXT_FILE = "eaos.context.md"            # the person's facts: printed into briefs, never part of a change
+EXCLUDE = (STATE_DIR + "/", RULES_FILE, CONTEXT_FILE)     # exactly these, in the directory it runs in
 JS_EXT = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 PY_EXT = (".py", ".pyi")
 KNOWN_EXT = JS_EXT + PY_EXT   # the only languages whose imports the name search can express
@@ -223,7 +224,7 @@ def _rel(path, prefix):
 def _skip(path):
     """EAOS's own state directory and the one rules file, by exact name, where it runs. The
     runtime writes both itself; it watches the rules file by hash (file_hash)."""
-    return path == RULES_FILE or path == STATE_DIR or path.startswith(STATE_DIR + "/")
+    return path in (RULES_FILE, CONTEXT_FILE) or path == STATE_DIR or path.startswith(STATE_DIR + "/")
 
 
 def _open_regular(full):

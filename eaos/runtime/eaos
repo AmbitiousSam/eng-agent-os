@@ -2724,7 +2724,7 @@ def cmd_session(args):
 # Spec: lab/specs/2026-09-17-eaos-v4-architecture.md sections 5-9. Every contract here is
 # a boundary the model cannot talk its way through; none of it prescribes reasoning.
 
-SNAPSHOT_EXCLUDE_DIRS = (".eaos", "eaos.rules.json")
+SNAPSHOT_EXCLUDE_DIRS = (".eaos", "eaos.rules.json", "eaos.context.md")
 CHECK_CATEGORIES = ("test", "lint", "type", "build", "rehearsal", "other")
 BOARD_TYPES = ("claim", "finding", "decision", "risk", "question")
 BOARD_STATUSES = ("active", "resolved", "disproven", "superseded")
@@ -3019,12 +3019,14 @@ def _whole_line(text):
     on the whole brief bounds it, and that refuses in words."""
     return " ".join(str(text).split())
 
-def unit_brief_lines(task_id, state, u):
+def unit_brief_lines(task_id, state, u, context=True):
     """What a unit is told, and all it is told: the asker's words, its item and criteria, what
     the lead settled, what it could not, what the start call said of its paths, and how to
     ask. Nothing of the lead's transcript, and no repository fact the unit can read itself."""
     lines = [f"EAOS UNIT BRIEF {task_id}/{u['id']} kind={u['kind']} model={u.get('model') or 'inherit'}"]
     lines += ask_lines(state)
+    if context:         # the person's file: printed, never counted toward the brief's limit
+        lines += context_lines()
     lines.append(f"Item: {u['title']}")
     text = state.get("criteria_text") or {}
     for cid in (u.get("serves") or sorted(text)):
@@ -3300,8 +3302,9 @@ def cmd_unit(args):
             if anyway:
                 unit["anyway"] = anyway
             if gated and (unit["decided"] or unit["unknown"]):
-                size = _tokens(unit_brief_lines(args.id, state, unit))
-                own = max(0, size - _tokens(unit_brief_lines(args.id, state, dict(unit, decided=[], unknown=[]))))
+                size = _tokens(unit_brief_lines(args.id, state, unit, context=False))
+                own = max(0, size - _tokens(unit_brief_lines(args.id, state, dict(unit, decided=[], unknown=[]),
+                                                             context=False)))
                 if size > REFUSE_BRIEF_TOKENS and size - own <= REFUSE_BRIEF_TOKENS:     # nothing was saved: the unit does not exist
                     die(f"unit start: the brief is {size} tokens, over the limit of {REFUSE_BRIEF_TOKENS}; your "
                         f"--decided and --unknown lines take {own} of them. Shorten them, or put the detail "
@@ -4609,6 +4612,73 @@ def _mod(name):
 def rules_path():
     return os.path.join(os.getcwd(), "eaos.rules.json")
 
+CONTEXT_FILE = "eaos.context.md"
+CONTEXT_MAX_BYTES = 1500
+CONTEXT_SEEN = "context.json"       # in .eaos/: the hash of what a person was shown at a goal lock
+
+def context_path():
+    return os.path.join(os.getcwd(), CONTEXT_FILE)
+
+def _context_read():
+    """-> (the first CONTEXT_MAX_BYTES bytes or None, size, problem). No file: (None, 0, None).
+    Only a regular file is opened: never a link, a pipe or a directory."""
+    p = context_path()
+    if not os.path.lexists(p):
+        return None, 0, None
+    try:
+        if os.path.islink(p) or not os.path.isfile(p):
+            return None, 0, "not a regular file"
+        size = os.path.getsize(p)
+        with open(p, "rb") as f:
+            return f.read(CONTEXT_MAX_BYTES), size, None
+    except OSError as e:
+        return None, 0, type(e).__name__
+
+def _context_seen():
+    try:
+        with open(os.path.join(eaos_dir(), CONTEXT_SEEN), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def _context_mark_seen(goal_id):
+    """A goal was locked: what eaos.context.md holds now is what the person was shown."""
+    raw, _size, problem = _context_read()
+    if raw is None or problem:
+        return
+    _write_json(os.path.join(eaos_dir(), CONTEXT_SEEN),
+                {"sha": hashlib.sha256(raw).hexdigest(), "goal": goal_id, "at": now_iso()})
+
+def context_lines(indent="", brief=False):
+    """What only the person knows about this product, for a brief: at most CONTEXT_MAX_BYTES of
+    eaos.context.md, and whether a person was shown it. No file: no lines. Something there that
+    cannot be read says so. brief=True: one reference line, for a chat that already has the text."""
+    raw, size, problem = _context_read()
+    if problem:
+        return [f"{indent}context: {CONTEXT_FILE} is there and could not be read ({problem})"]
+    if raw is None:
+        return []
+    body = [_one_line(ln, 320) for ln in raw.decode("utf-8", "ignore").splitlines() if ln.strip()]
+    if not body:
+        return []
+    seen = _context_seen()
+    if not seen.get("sha"):
+        how = "not shown to the person at a goal lock"
+    elif seen["sha"] == hashlib.sha256(raw).hexdigest():
+        how = f"shown to the person at the lock of {seen.get('goal')}"
+    else:
+        how = f"changed since it was shown to the person at the lock of {seen.get('goal')}"
+    if brief:
+        return [f"{indent}context: {CONTEXT_FILE} ({size} bytes; {how}): it is in the goal's plan output; "
+                f"read the file once if this chat has not"]
+    out = [f"{indent}context ({CONTEXT_FILE}: facts about the product that are not in the code; {how}):"]
+    out += [f"{indent}  {ln}" for ln in body]
+    if size > CONTEXT_MAX_BYTES:
+        out.append(f"{indent}  (+{size - CONTEXT_MAX_BYTES} bytes not shown: {CONTEXT_FILE} is over its cap "
+                   f"of {CONTEXT_MAX_BYTES:,}; shorten it)")
+    return out
+
 def _one_line(text, limit):
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
@@ -5241,6 +5311,7 @@ def gate_begin(task_id, planned, learn=None, created=False):
     hint = who_builds_hint(load_state(task_id), _roles()[1])
     if hint:
         lines.append(hint)
+    lines += context_lines(brief=isinstance(load_state(task_id).get("goal"), str))   # before `mark`: never in gate.applies
     lines += _ignored_lines(R, repo, user) + path_lines
     if planned:
         rules = R.active_rules(repo, user)
@@ -5781,6 +5852,7 @@ def gate_run(args):
                f"When it approves it closes the task itself: then write your report. Run `eaos finish {args.id}` "
                f"again only if its reply does not say the task closed.",
                f"  task: {state.get('title')}",
+               *context_lines("  "),
                *["  " + _one_line(ln, 1700) for ln in ask_lines(
                    state, "asked, in the asker's own words (the maker wrote every other line here)")
                  if state.get("ask")],
@@ -5830,12 +5902,15 @@ def gate_run(args):
             if cut:
                 out.append(f"    (+{len(cut)} more place(s) cut by the cap of {GATE_PLACES_MAX}, listed in {cut_file}: "
                            f"say in the CHK-1 evidence how you covered them)")
-        out.append(f"  then record the check itself: eaos verify {args.id} --criterion CHK-1 "
-                   f"--verdict verified|failed --evidence \"<what you ran and what you saw>\"")
-        out.append(f"  when every verdict is recorded and none failed: eaos finish {args.id} (it closes the task), "
-                   f"and end your reply with the lines it prints from \"For your report\" on, as they are; "
-                   f"if anything failed, do not run it")
-        for line in _capped(notes + out, int((cfg.get("board_view_budget") or {}).get("checker", 2500))):
+        # The closing lines are never inside the cap: _capped cuts from the end, and these are
+        # the lines that say how the check is recorded and the task closed.
+        tail = [f"  then record the check itself: eaos verify {args.id} --criterion CHK-1 "
+                f"--verdict verified|failed --evidence \"<what you ran and what you saw>\"",
+                f"  when every verdict is recorded and none failed: eaos finish {args.id} (it closes the task), "
+                f"and end your reply with the lines it prints from \"For your report\" on, as they are; "
+                f"if anything failed, do not run it"]
+        cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(context_lines("  "))
+        for line in _capped(notes + out, cap) + tail:
             print(line)
         sys.exit(1)
     for line in _capped(notes, budget):
