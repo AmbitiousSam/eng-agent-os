@@ -584,7 +584,7 @@ def retarget_session_maps_on_close(task_id, parent):
     if parent:
         try:
             parent_active = load_state(parent).get("status") != "closed"
-        except SystemExit:
+        except (SystemExit, Exception):     # an unreadable parent never stops a close
             parent_active = False
     for sid, tid in all_session_maps().items():
         if tid != task_id:
