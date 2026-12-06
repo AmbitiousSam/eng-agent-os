@@ -16,6 +16,7 @@ Transcript layout this relies on (Claude Code, checked on real sessions 2026-11-
 An ask is the last prompt before the task was opened. A short one ("yes, do it") says little
 alone, so the prompts just before it are kept beside it. Nothing here judges an ask: it is shown.
 """
+import datetime
 import json
 import re
 
@@ -54,9 +55,9 @@ def clip(text, limit=ASK_MAX):
     return text if len(text) <= limit else text[:limit].rstrip() + f" ... (+{len(text) - limit} characters)"
 
 
-def prompts(path):
-    """Every prompt the person typed in this chat, in order: [{"id", "text"}]. A transcript that
-    cannot be read gives None, which is not the same as a chat with no prompt in it."""
+def _scan(path):
+    """Every prompt the person typed in this chat, in order: [(id, text, timestamp or None)].
+    None when the transcript cannot be read."""
     out, seen = [], {}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -80,10 +81,35 @@ def prompts(path):
                 if pid in seen:     # the same prompt, written again (a resumed chat copies its history)
                     continue
                 seen[pid] = True
-                out.append({"id": pid, "text": text})
+                out.append((pid, text, d.get("timestamp")))
     except OSError:
         return None
     return out
+
+
+def prompts(path):
+    """Every prompt the person typed in this chat, in order: [{"id", "text"}]. A transcript that
+    cannot be read gives None, which is not the same as a chat with no prompt in it."""
+    found = _scan(path)
+    return None if found is None else [{"id": p, "text": t} for p, t, _ in found]
+
+
+def last_prompt_at(path):
+    """When the person last typed, as local time `YYYY-MM-DDTHH:MM:SS` (the form the runtime
+    stamps its own records with). "" when the chat has no prompt. None when that cannot be
+    told: the transcript cannot be read, or its last prompt carries no time that parses."""
+    found = _scan(path)
+    if found is None:
+        return None
+    if not found:
+        return ""
+    try:
+        t = datetime.datetime.fromisoformat(str(found[-1][2]).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is not None:
+        t = t.astimezone().replace(tzinfo=None)
+    return t.isoformat(timespec="seconds")
 
 
 def ask_of(found):

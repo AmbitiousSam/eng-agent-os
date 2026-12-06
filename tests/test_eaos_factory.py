@@ -541,5 +541,87 @@ class TestPlanInOneCall(PlanCase):
         self.assertNotIn("GOAL-SIZE", self.eaos("rules", item, "--paths", many)[1])   # never for an item
 
 
+class TestGoalHold(GoalCase):
+    def hold(self, tid, sid, *extra):
+        return self.eaos("goal", "hold", tid, "--session", sid, *extra)
+
+    def fresh(self, gid):
+        st = self.state(gid)
+        st["goal"].pop("held", None)
+        self.put_state(gid, st)
+
+    def test_a_goal_is_held_only_when_a_lead_can_start_the_next_step_now(self):
+        gid = self.goal()
+        self.old_lock(gid)
+        a = self.item(gid, "expiry", "R-1")
+        b = self.item(gid, "404s", "R-2", "--after", a)
+
+        rc, out, err = self.hold(gid, "s1")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("GOAL NOT DONE", out)
+        self.assertIn(f"NEXT: {a}", out)
+        self.assertEqual(self.hold(a, "s2")[0], 1)                 # asked through the item: the same goal
+        self.assertEqual(self.hold(gid, "s1")[:2], (0, ""))       # never the same session twice for a step
+        self.assertEqual(self.hold(gid, "s3")[:2], (0, ""))       # never a third time for a step
+
+        os.makedirs(os.path.join(self.cwd, ".eaos", "sessions"), exist_ok=True)
+        with open(os.path.join(self.cwd, ".eaos", "sessions", "s9"), "w") as f:
+            f.write(a)
+        self.close_item(a)
+        with open(os.path.join(self.cwd, ".eaos", "sessions", "s9")) as f:
+            self.assertEqual(f.read().strip(), gid)                # the chat follows the goal
+        rc, out, err = self.hold(gid, "s1")                        # a new step: said again
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"NEXT: {b}", out)
+
+        self.assertEqual(self.eaos("goal", "wait", gid)[0], 2)     # a reason is mandatory
+        self.fresh(gid)
+        self.assertEqual(self.eaos("goal", "wait", gid, "--reason", "pick a colour")[0], 0)
+        self.assertEqual(self.hold(gid, "s1")[:2], (0, ""))
+        self.eaos("goal", "next", gid)                             # carrying on clears the wait
+        self.assertNotIn("waiting", self.state(gid)["goal"])
+        self.assertEqual(self.hold(gid, "s1")[0], 1)
+
+        self.fresh(gid)
+        self.env["EAOS_QUEUE_ID"] = "Q-001"                        # a runner's session stops after each item
+        self.assertEqual(self.hold(gid, "s1")[:2], (0, ""))
+        self.env.pop("EAOS_QUEUE_ID")
+
+        self.eaos("ctx", gid, "--tokens", "90000")                 # a full chat is let go
+        self.assertEqual(self.hold(gid, "s1")[:2], (0, ""))
+        self.eaos("ctx", gid, "--tokens", "1000")
+
+        line = {"type": "user", "uuid": "p1", "message": {"content": "stop for today"}}
+        late = self.outside("late.jsonl", json.dumps(dict(line, timestamp="2099-01-01T00:00:00.000Z")) + "\n")
+        early = self.outside("early.jsonl", json.dumps(dict(line, timestamp="2001-01-01T00:00:00.000Z")) + "\n")
+        self.assertEqual(self.hold(gid, "s1", "--transcript", late)[:2], (0, ""))      # the person spoke last
+        self.assertEqual(self.hold(gid, "s1", "--transcript", early + ".gone")[:2], (0, ""))   # could not look
+        self.assertEqual(self.hold(gid, "s1", "--transcript", early)[0], 1)
+
+        self.fresh(gid)
+        st = self.state(b)
+        st["spawns"]["count"] = 999                                # no unit can be started: the person decides
+        self.put_state(b, st)
+        self.assertEqual(self.hold(gid, "s1")[:2], (0, ""))
+        st["spawns"]["count"] = 0
+        self.put_state(b, st)
+
+        self.close_item(b)
+        self.fresh(gid)
+        rc, out, err = self.hold(gid, "s1")                        # acceptance is a step too
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"goal accept {gid}", out)
+        self.grade(gid, "A-1", "failed")
+        self.fresh(gid)
+        self.assertEqual(self.hold(gid, "s1")[:2], (0, ""))       # a failed line is the person's to hear
+
+        g2 = self.goal("Release")
+        self.old_lock(g2)
+        self.assertEqual(self.hold(g2, "s1")[:2], (0, ""))        # no items: nothing a lead can start
+        self.item(g2, "cut the release", "R-1", kind="ship")
+        self.assertEqual(self.hold(g2, "s1")[:2], (0, ""))        # shipping waits for a person
+        self.assertEqual(self.hold("T-999", "s1")[0], 0)          # no such task: never a reason to hold
+
+
 if __name__ == "__main__":
     unittest.main()

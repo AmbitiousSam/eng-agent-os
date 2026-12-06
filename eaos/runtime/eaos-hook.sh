@@ -215,7 +215,8 @@ command = str(tool_input.get("command") or "")
 # demanded a literal `eaos`). The --fresh guard in the CLI is the real hijack protection; the
 # regex only has to reject string/echo/comment positions.
 eaos_word = r"(?:(?:python3?\s+)?(?:\S*/)?eaos|\"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"?)"
-cmd_pos = r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + eaos_word + r"\s+task\s+new\b"
+# `goal plan` makes a goal and prints its id on one bare line, as `task new` does
+cmd_pos = r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + eaos_word + r"\s+(?:task\s+new|goal\s+plan)\b"
 is_task_new = bool(re.search(cmd_pos, command))
 new_task_id = ""
 if is_task_new:
@@ -233,11 +234,13 @@ if is_task_new:
 # (exactly one), and `session bind --resume` only accepts an active, unclaimed task.
 resume_task_id = ""
 if not new_task_id:
-    st_pos = r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + eaos_word + r"\s+status\b([^;&|\n]*)"
+    # `rules <item> --paths ...` is the start call of a goal item: it binds a fresh chat as a packet
+    # does. `rules <task>` alone only reads, and binds nothing.
+    st_pos = r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + eaos_word + r"\s+(status|rules)\b([^;&|\n]*)"
     rids = set()
     for m in re.finditer(st_pos, command):
-        if "--packet" in m.group(1):
-            rids.update(re.findall(r"(?<![\w-])T-\d+(?![\w-])", m.group(1)))
+        if "--packet" in m.group(2) if m.group(1) == "status" else "--paths" in m.group(2):
+            rids.update(re.findall(r"(?<![\w-])T-\d+(?![\w-])", m.group(2).split("--paths")[0]))
     resp = d.get("tool_response")
     exit_code = resp.get("exit_code", 0) if isinstance(resp, dict) else 0
     if exit_code in (0, "0", None) and len(rids) == 1:
@@ -447,14 +450,11 @@ stop)
     (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" ledger "${led_args[@]}" >/dev/null 2>&1) || true
   fi
 
-  [ "${STOP_HOOK_ACTIVE:-false}" = "true" ] && exit 0  # prevent a block/retry loop
-  [ -n "$current_task" ] || exit 0
-
   # v4 C-4 (advisory): record the lead's latest context size from the transcript the
   # host hands us. Measurement only — a hook cannot force a fresh context, so nothing
   # here blocks; the number shows up in `eaos status --packet` and `eaos ctx` says when
   # the ceiling is passed. Fail open on any parse problem.
-  if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+  if [ -n "$current_task" ] && [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
     ctx_tokens="$(python3 - "$TRANSCRIPT_PATH" <<'PYCTX' 2>/dev/null
 import json, sys
 last = 0
@@ -479,6 +479,28 @@ PYCTX
     esac
   fi
 
+  # A locked goal with a step a lead can start now: this chat does not stop (G1). The runtime
+  # decides and bounds it (once a session, twice a step), so it is asked before the
+  # stop_hook_active exit: that flag alone would allow one continuation for a whole goal.
+  # Only exit 1 that carries the marker blocks. An old runtime without the verb exits 2: ignored.
+  goal_msg=""
+  if [ -n "$current_task" ] && [ -n "${SESSION_ID:-}" ]; then
+    hold_args=(goal hold "$current_task" --session "$SESSION_ID")
+    if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+      hold_args+=(--transcript "$TRANSCRIPT_PATH")
+    fi
+    gout="$(cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" "${hold_args[@]}" 2>/dev/null)"
+    grc=$?
+    if [ "$grc" -eq 1 ]; then
+      case "$gout" in *"GOAL NOT DONE"*) goal_msg="$gout" ;; esac
+    fi
+  fi
+
+  if [ "${STOP_HOOK_ACTIVE:-false}" = "true" ] || [ -z "$current_task" ]; then
+    if [ -n "$goal_msg" ]; then printf '%s\n' "$goal_msg" >&2; exit 2; fi
+    exit 0  # prevent a block/retry loop
+  fi
+
   out="$(cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" audit "$current_task" 2>&1)"
   rc=$?
   # rc 1 = the audit COMPLETED and found discrepancies. rc 4 = it could not take its
@@ -488,9 +510,11 @@ PYCTX
       printf 'EAOS audit found bookkeeping drift on %s — reconcile before finishing:\n' \
              "$current_task"
       printf '%s\n' "$out"
+      if [ -n "$goal_msg" ]; then printf '\n%s\n' "$goal_msg"; fi
     } >&2
     exit 2
   fi
+  if [ -n "$goal_msg" ]; then printf '%s\n' "$goal_msg" >&2; exit 2; fi
   exit 0
   ;;
 esac

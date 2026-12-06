@@ -16,6 +16,7 @@ rule), **absent**.
 | Checker never receives the maker's transcript | advisory (how the lead builds the prompt) | advisory |
 | Spawn budget, session binding, stop-time audit | hook, fails open on infrastructure | absent |
 | Scenario store unreachable by tools; one writer per workspace | hook (not against a disguised shell command or `sed`) | absent |
+| A locked goal carries on from item to item | hook (the stop is refused while a step can start; bounded by the runtime) | advisory (the `next:` line `finish` prints) |
 | Context ceiling | measured by hook; cannot force a reset | absent |
 | Model per unit kind (`routing.yaml > models`) | hook (the spawn's model must be the one named for that kind) | advisory (the session's model, unless the host's own subagent settings say otherwise) |
 | The lead's edit allowance (`lead_edits`) | hook (the guard refuses the edit past it) | advisory |

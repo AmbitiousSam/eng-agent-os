@@ -762,6 +762,58 @@ for n in 1 2 3; do run_hook guard "$(gj Edit file_path "$PROJ/a.txt" s2 "$PROJ")
 assert_eq "(lead) three edits that never changed the file are not blocked" "0" "$HOOK_RC"
 rm -rf "$PROJ"
 
+echo "=== (goal) a locked goal with a ready item is not left between items ==="
+new_project 5
+export EAOS_USER_HOME="$PROJ/user-home"
+GINT="$CLAUDE_HOME/intent.md"
+printf -- '- R-1 Links expire after 7 days.\n- A-1 An 8-day-old link does not redirect.\n' > "$GINT"
+GID="$(cd "$PROJ" && python3 "$EAOS" task new "Hook goal" --kind goal | tail -1)"
+plan_json="$(python3 -c '
+import json, sys
+print(json.dumps({"tool_name": "Bash", "session_id": "gp", "cwd": sys.argv[1], "tool_use_id": "tu-gp",
+  "tool_input": {"command": "E=~/.claude/eaos/bin/eaos; $E goal plan --file .eaos/plan.md"},
+  "tool_response": {"stdout": sys.argv[2] + "\nGOAL PLAN recorded: " + sys.argv[2] + "\n", "exit_code": 0}}))
+' "$PROJ" "$GID")"
+run_hook posttool "$plan_json"
+assert_eq "(goal) a plan call binds the chat to the goal it made" "$GID" "$(cat "$PROJ/.eaos/sessions/gp" 2>/dev/null)"
+rm -f "$PROJ/.eaos/sessions/gp"
+( cd "$PROJ" && python3 "$EAOS" goal intent "$GID" --file "$GINT" >/dev/null && python3 "$EAOS" goal lock "$GID" >/dev/null </dev/null )
+GT1="$(cd "$PROJ" && python3 "$EAOS" goal item "$GID" --title "expiry" --serves R-1 | tail -1)"
+rules_json() {  # rules_json <session> <command tail>
+  python3 -c '
+import json, sys
+print(json.dumps({"tool_name": "Bash", "session_id": sys.argv[2], "cwd": sys.argv[1], "tool_use_id": "tu-" + sys.argv[2],
+  "tool_input": {"command": "python3 ~/.claude/eaos/bin/eaos rules " + sys.argv[3]},
+  "tool_response": {"stdout": "rules\n", "exit_code": 0}}))
+' "$PROJ" "$1" "$2"
+}
+run_hook posttool "$(rules_json gr "$GT1")"
+if [ -e "$PROJ/.eaos/sessions/gr" ]; then bad "(goal) reading an item's rules bound the chat"; \
+else ok "(goal) reading an item's rules binds nothing"; fi
+run_hook posttool "$(rules_json gs "$GT1 --paths a.txt")"
+assert_eq "(goal) an item's start call binds a fresh chat to it" "$GT1" "$(cat "$PROJ/.eaos/sessions/gs" 2>/dev/null)"
+rm -f "$PROJ/.eaos/sessions/gs"
+# the chats below are bound to the goal, as a plan call binds one: an unbound chat never adopts a task
+for s in g1 g2 g3; do printf '%s\n' "$GID" > "$PROJ/.eaos/sessions/$s"; done
+
+run_hook stop "$(printf '{"cwd":"%s","session_id":"g1"}' "$PROJ")"
+assert_eq "(goal) stop is blocked while an item is ready" "2" "$HOOK_RC"
+assert_contains "(goal) the block carries the marker" "$HOOK_ERR" "GOAL NOT DONE"
+assert_contains "(goal) the block names the next item" "$HOOK_ERR" "NEXT: $GT1"
+( cd "$PROJ" && python3 "$EAOS" goal wait "$GID" --reason "pick a colour" >/dev/null )
+run_hook stop "$(printf '{"cwd":"%s","session_id":"g2"}' "$PROJ")"
+assert_eq "(goal) a goal that waits on a person is let go" "0" "$HOOK_RC"
+assert_empty "(goal) and nothing is said" "$HOOK_ERR"
+( cd "$PROJ" && python3 "$EAOS" goal next "$GID" >/dev/null )
+run_hook stop "$(printf '{"cwd":"%s","session_id":"g2","stop_hook_active":true}' "$PROJ")"
+assert_eq "(goal) another chat is held once too, even on a retry stop" "2" "$HOOK_RC"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"g1"}' "$PROJ")"
+assert_eq "(goal) the same chat is never held twice for one step" "0" "$HOOK_RC"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"g3"}' "$PROJ")"
+assert_eq "(goal) a step is held at most twice in all" "0" "$HOOK_RC"
+unset EAOS_USER_HOME
+rm -rf "$PROJ"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"

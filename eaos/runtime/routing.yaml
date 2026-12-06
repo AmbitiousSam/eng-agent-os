@@ -79,6 +79,7 @@ adapters:
     scenarios_hidden_from_maker: enforced   # PreToolUse guard refuses tool access to the store; a shell command that hides the path is not caught
     spawn_budget_gate: enforced           # PreToolUse hook -> eaos spawn (fail-open on infra)
     stop_time_audit: enforced             # Stop hook -> eaos audit (fail-open on infra)
+    goal_continues_until_done: enforced   # Stop hook -> eaos goal hold; once a session, twice a step; every doubt lets the chat stop
     writer_lease: enforced                # guard refuses Edit/Write when another task holds the pen; sed and redirects are not covered
     context_ceiling: measured             # Stop hook -> eaos ctx; cannot force a reset
     token_ledger: measured                # Stop hook -> eaos ledger record; lead + unit transcripts; never blocks

@@ -1498,7 +1498,8 @@ def goal_item_in_progress(goal_state):
         except SystemExit:
             continue
         if st.get("status") != "closed" and (st.get("scenarios") or st.get("units")
-                                             or st.get("criteria") or st.get("checks")):
+                                             or st.get("criteria") or st.get("checks")
+                                             or (st.get("gate") or {}).get("on")):
             live.append(i["task"])
     return live[0] if len(live) == 1 else None
 
@@ -2309,7 +2310,10 @@ def cmd_episode_close(args):
             idempotency_record(state, args.idempotency_key, fp, out)
             save_state(args.id, state)
             clear_current_if_matches(args.id)  # M-007: release the global pointer
-            retarget_session_maps_on_close(args.id, state.get("parent"))
+            # a chat bound to an item of a goal moves to the goal, so the Stop rule, the audit
+            # and the ledger still have a task after the item closes
+            retarget_session_maps_on_close(args.id, state.get("parent")
+                                           or (state.get("goal") if isinstance(state.get("goal"), str) else None))
 
             if args.abandon:
                 warroom_log(args.id, f"[{ts}] EPISODE abandoned without a judgement: {args.reason}")
@@ -4968,6 +4972,93 @@ def goal_next_lines(gid, state, closed=None, brief=False):
                    f"first: {me} goal wait {gid} --reason \"<what>\", then stop.")
     return out, 0
 
+def _goal_clear_wait(gid):
+    """Work went on, so the goal no longer waits on a person. Never raises."""
+    try:
+        with task_lock(gid):
+            s = load_state(gid)
+            g = s.get("goal")
+            if isinstance(g, dict) and g.pop("waiting", None) is not None:
+                save_state(gid, s)
+    except (SystemExit, Exception):
+        pass
+
+def _goal_hold(args):
+    """The Stop hook's question: must this chat carry on? Exit 1 with GOAL NOT DONE only when a
+    locked goal has a step a lead can start now. Every other case and every doubt is exit 0 and
+    silence: "could not look" is never a reason to keep a chat running."""
+    lines, gid = [], None
+    try:
+        if os.environ.get("EAOS_QUEUE_ID"):
+            sys.exit(0)                               # a runner's session ends after each item
+        st = load_state(args.id)
+        gid = args.id if st.get("kind") == "goal" else st.get("goal")
+        if not isinstance(gid, str) or not gid:
+            sys.exit(0)
+        gstate = st if gid == args.id else load_state(gid)
+        g = gstate.get("goal")
+        if gstate.get("kind") != "goal" or not isinstance(g, dict) or gstate.get("status") == "closed" \
+                or g.get("waiting"):
+            sys.exit(0)
+        cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+        ctx = max(int((s.get("context") or {}).get("last") or 0) for s in (st, gstate))
+        if ctx > int(cfg.get("goal_continue_below_tokens") or GOAL_CONTINUE_BELOW):
+            sys.exit(0)                               # the next line would say: a fresh chat
+        kind, item, _rows = goal_progress(gid, gstate)
+        marks = [str(g.get("locked_at") or "")]
+        if kind == "next":
+            if item["kind"] == "ship":
+                sys.exit(0)                           # shipping waits for a person
+            ist = load_state(item["task"])
+            units = ist.get("units") if isinstance(ist.get("units"), dict) else {}
+            if any(isinstance(u, dict) and u.get("status") == "asked" for u in units.values()):
+                sys.exit(0)                           # a unit is out: the lead waits for it
+            if int((ist.get("spawns") or {}).get("count") or 0) >= spawn_budget(cfg, ist):
+                sys.exit(0)                           # no unit can be started: the person decides
+            key = item["task"]
+        elif kind == "accept":
+            if goal_failed_lines(gstate):
+                sys.exit(0)                           # a failed line is the person's to hear about
+            if not goal_to_grade(gstate)[0]:
+                sys.exit(0)                           # graded: only `finish` is left, and it may refuse
+            key = "ACCEPT"
+        else:
+            sys.exit(0)
+        held = g.get("held") if isinstance(g.get("held"), dict) else {}
+        h = held.get(key) if isinstance(held.get(key), dict) else {}
+        if args.session in (h.get("sessions") or []) or int(h.get("count") or 0) >= 2:
+            sys.exit(0)
+        if args.transcript:
+            for i in g.get("items", []):
+                eps = read_episode_lines_for_task(i["task"])
+                if eps:
+                    marks.append(str(eps[-1].get("closed") or ""))
+            marks += [str(v.get("at") or "") for v in held.values() if isinstance(v, dict)]
+            spoke = _ask().last_prompt_at(args.transcript)
+            if spoke is None or spoke > max(marks):
+                sys.exit(0)                           # could not look, or the person spoke last
+        lines = goal_next_lines(gid, gstate)[0]
+        with task_lock(gid):
+            gstate = load_state(gid)
+            g = gstate["goal"]
+            held = g.get("held") if isinstance(g.get("held"), dict) else {}
+            h = held.get(key) if isinstance(held.get(key), dict) else {}
+            held[key] = {"sessions": list(h.get("sessions") or []) + [args.session],
+                         "count": int(h.get("count") or 0) + 1, "at": now_iso()}
+            g["held"] = held
+            save_state(gid, gstate)
+            warroom_log(gid, f"[{now_iso()}] GOAL HOLD step={key} session={args.session}")
+    except SystemExit:
+        sys.exit(0)             # a busy lock (4), a missing state (1, 2): all let the chat stop
+    except Exception:
+        sys.exit(0)
+    me = os.path.abspath(__file__)
+    print(f"GOAL NOT DONE: {gid} is locked and its next step can start now; nobody is waiting on a person.")
+    for line in lines:
+        print(line)
+    print(f"If a person must decide something first: {me} goal wait {gid} --reason \"<what>\", then stop.")
+    sys.exit(1)
+
 def _goal_after_close(task_id):
     """An item of a goal just closed (finish, or episode close --abandon): where the goal stands
     and the one step that carries it on. When that cannot be worked out it says so."""
@@ -4977,6 +5068,7 @@ def _goal_after_close(task_id):
         gid = st.get("goal")
         if not isinstance(gid, str) or not gid or st.get("status") != "closed":
             return
+        _goal_clear_wait(gid)
         for line in goal_next_lines(gid, load_state(gid), closed=task_id)[0]:
             print(line)
     except (SystemExit, Exception) as e:
@@ -4988,8 +5080,22 @@ def cmd_goal(args):
     ts = now_iso()
     if args.goal_cmd == "plan":
         return _goal_plan(args, ts)
+    if args.goal_cmd == "hold":
+        return _goal_hold(args)
     gid = args.id or _only_open_goal()
     task_dir(gid)
+    if args.goal_cmd == "wait":
+        reason = " ".join((args.reason or "").split())[:300]
+        if not reason:
+            die("goal wait: --reason is mandatory (what must a person decide?)", 2)
+        with task_lock(gid):
+            state = load_state(gid)
+            goal_of(state)["waiting"] = {"at": ts, "reason": reason}
+            save_state(gid, state)
+            warroom_log(gid, f"[{ts}] GOAL WAITS on a person: {reason}")
+        print(f"OK: {gid} waits on a person: {reason}. Cleared when work goes on (goal next, an item's start "
+              f"call, an item's close).")
+        sys.exit(0)
     if args.goal_cmd in ("intent", "amend"):
         if not os.path.isfile(args.file):
             die(f"no such file: {args.file}", 2)
@@ -5117,6 +5223,7 @@ def cmd_goal(args):
         sys.exit(0)
     rows = [(i, *goal_item_verdict(i["task"])) for i in g.get("items", [])]
     if args.goal_cmd in ("next", "accept"):
+        _goal_clear_wait(gid)
         lines, rc = goal_next_lines(gid, state, brief=args.goal_cmd == "accept")
         if args.goal_cmd == "accept" and goal_progress(gid, state)[0] != "accept":
             rc = 3
@@ -6543,6 +6650,8 @@ def cmd_rules(args):
     if planned or not (state.get("gate") or {}).get("on"):
         for line in gate_begin(args.id, planned or state.get("paths") or []):
             print(line)
+        if isinstance(state.get("goal"), str):
+            _goal_clear_wait(state["goal"])
         sys.exit(0)
     R, repo, user, _ = _load_rules(strict=True)
     paths = state.get("paths") or []
@@ -6971,6 +7080,15 @@ def build_parser():
         gp = goal_sub.add_parser(name)
         gp.add_argument("id", nargs="?", default=None)
         gp.set_defaults(func=cmd_goal)
+    gp = goal_sub.add_parser("wait", help="the goal waits on a person: the Stop rule lets the chat go")
+    gp.add_argument("id")
+    gp.add_argument("--reason", default=None)
+    gp.set_defaults(func=cmd_goal)
+    gp = goal_sub.add_parser("hold", help="the Stop hook's question; nobody types it")
+    gp.add_argument("id")
+    gp.add_argument("--session", required=True)
+    gp.add_argument("--transcript", default=None)
+    gp.set_defaults(func=cmd_goal)
     gp = goal_sub.add_parser("item")
     gp.add_argument("id")
     gp.add_argument("--title", required=True)

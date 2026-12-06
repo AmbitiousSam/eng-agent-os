@@ -71,16 +71,20 @@ lock contention** (another eaos process held a lock for the 2-second timeout; no
 mutated, and an audit that could not take its snapshot is not evidence of drift) — exits
 `0` silently. The accelerator must never become a wall on its own bugs (review round 4,
 HIGH-2: before this, a busy lock returned exit 1 and the hook treated it as a policy
-verdict). Exactly two cases are intentionally fail-closed, both driven by a real `eaos`
+verdict). Exactly three cases are intentionally fail-closed, each driven by a real `eaos`
 **policy** verdict:
 
 | Event | Trigger | Result |
 |---|---|---|
 | `PreToolUse` | `eaos spawn` exits 1 **and** names the reason (`BUDGET EXCEEDED` or task `BLOCKED`) | exit 2 — **blocks the tool call**; the ceiling is binding |
 | `Stop` | `eaos audit` **completed** and exits 1 (bookkeeping drift found) | exit 2 — tells the **model** to reconcile and continues the turn (never a human wall) |
+| `Stop` | `eaos goal hold` exits 1 **and** prints `GOAL NOT DONE` (a locked goal has a step the lead can start now) | exit 2 — tells the **model** the next step; once a session and twice a step at most, also on a retry stop |
 
 The `Stop` hook also honors `stop_hook_active`: if the current stop is already a retry
 of a previous hook block, it exits 0 immediately rather than blocking again.
+The goal rule is the exception: it is asked before that exit, because the runtime itself bounds
+it. Any other answer from `goal hold` (exit 0, exit 2 from an older runtime, a crash) lets the chat stop.
+
 `PostToolUse` can never block by contract; a failed bind only means the fallback rules
 above apply later.
 
