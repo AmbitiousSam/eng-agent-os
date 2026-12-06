@@ -41,11 +41,11 @@ on it before you edit: it is how you learn the change belongs in three places, n
 Criterion ids are fixed here: the spec's own when it has them, else `AC-1..AC-n`; nobody invents
 others. **One criterion for each thing the ask names, written as what the person will see or do
 there** ("Recent activity lists the latest events", not "there is a Recent activity section").
-Where the ask leaves something open, decide, and say so in it. Add scenarios (end-to-end expectations) when behaviour
-changes; builders never read them.
+Where the ask leaves something open, decide, and say so in it. Add scenarios (end-to-end expectations) for a
+builder's work; it never sees them.
 
 When the work is done, one call, **before you prove anything**: `$E finish <task>`
-It runs the checks itself (do not run them first), applies the learned rules, and decides by
+It runs the checks itself (do not run them first; none set: `--check "<cmd>"`), applies the learned rules, and decides by
 rule who proves the criteria:
 - `NOT READY` (1): a check has failures it did not have before the task, or a learned rule is
   broken. Fix and call again; a rule that truly does not apply here: `--waive R-nnn="why"`.
@@ -69,7 +69,7 @@ Two words in the ask are never assumed: a deliverable class (*workflow, pipeline
 release, migration, rollout*) is a blocking question unless the codebase shows the house
 pattern; an identity or attribution constraint (author, e-mail form, "only my name") becomes an
 acceptance criterion. Never add `Co-Authored-By` or "Generated with" trailers unless asked. Read
-`checklists/intake.md` for anything beyond a trivial change.
+`checklists/intake.md` when the ask is vague.
 
 ## Work in units
 

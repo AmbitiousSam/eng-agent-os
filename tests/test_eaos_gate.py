@@ -46,6 +46,24 @@ class GateCase(unittest.TestCase):
         self.write("src/other.ts", "export const other = 1\n")
         self.commit("init")
         self.eaos("init")
+        if not self.test_check_covers_size:
+            self.file_test_check_as_other()
+
+    # A passing check of category test now answers for a change that is only big, so most tests
+    # here (which use four new files to get the checker) file the drafted test check as "other":
+    # they are about what the checker is told, not about why it runs. TestSizeIsCoveredByEvidence
+    # keeps the category and tests the new rule.
+    test_check_covers_size = True
+
+    def file_test_check_as_other(self):
+        """Write the rules file the start call would draft from package.json, with the test script's
+        check filed as "other" (the drafted one is category test)."""
+        sys.path.insert(0, os.path.dirname(EAOS))
+        import eaos_rules
+        data = eaos_rules.empty()
+        for n, cat in (("lint", "lint"), ("test", "other")):
+            data["checks"].append({"name": n, "category": cat, "cmd": f"npm run {n} --silent", "when": []})
+        self.write("eaos.rules.json", json.dumps(data))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -212,6 +230,7 @@ class TestStartCall(GateCase):
 class TestTheAsk(GateCase):
     """The asker's own words are kept beside the lead's reading of them, and the report says what
     the task took: prompts, what was refused on the way, tokens."""
+    test_check_covers_size = False  # these tests need the checker to run on a big change
     ASK = "Reorganise the dashboard around three things: what to do next, the job search, and recent activity."
 
     def transcript(self, *prompts, name="chat.jsonl"):
@@ -361,7 +380,10 @@ class TestTheAsk(GateCase):
 
 
 class TestGateDecides(GateCase):
+    test_check_covers_size = False  # these tests need the checker to run on a big change
+
     def test_a_small_change_that_reaches_nothing_closes_in_one_call(self):
+        os.remove(os.path.join(self.cwd, "eaos.rules.json"))     # the drafted file: its test check is category test
         self.start()
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
@@ -519,6 +541,99 @@ class TestGateDecides(GateCase):
         for view in (("status", "T-001"), ("status", "--packet", "T-001"), ("audit", "T-001")):
             rc, out, err = self.eaos(*view)
             self.assertEqual(rc, 0, f"{view}: {out}{err}")
+
+
+class TestSizeIsCoveredByEvidence(GateCase):
+    """Size alone does not ask for the checker where a test check passed through the runtime on
+    this tree (and, for a change a browser shows, a look did). Every other reason still does."""
+
+    def big(self, ext="ts", n=4):
+        for i in range(n):
+            self.write(f"src/new{i}.{ext}", "export {}\n")
+
+    def look(self, tid="T-001"):
+        """A passing look on the current tree, as `eaos see` would record it."""
+        st = self.state(tid)
+        snap = next(c["snapshot_after"] for c in reversed(st["checks"]) if c["category"] == "test")
+        st["checks"].append({"seq": 900, "category": "see", "unavailable": False, "exit": 0, "stable": True,
+                             "snapshot_before": snap, "snapshot_after": snap, "see": {"asserted": 1}})
+        with open(os.path.join(self.cwd, ".eaos", tid, "state.json"), "w") as f:
+            json.dump(st, f)
+
+    def test_size_with_a_passing_test_and_no_ui_needs_no_checker_and_says_why(self):
+        self.start()
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, r"size: 4 files, \d+ lines, covered by check \d{4}-test")
+        self.assertNotIn("CHECKER REQUIRED", out)
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_size_with_ui_and_no_look_says_to_look_first(self):
+        self.start()
+        self.big()
+        self.write("src/page.html", "<p>hi</p>\n")
+        self.env["EAOS_BROWSER"] = sys.executable      # a browser is here: a look can be made
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("NOT READY: T-001.", out)
+        self.assertIn("look at it first: `eaos see T-001 --url http://localhost:<port>/<page> --serve", out)
+        self.assertNotIn("CHECKER REQUIRED", out)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertNotEqual(self.state()["status"], "closed")
+
+    def test_size_with_ui_and_a_passing_look_needs_no_checker(self):
+        self.start()
+        self.big()
+        self.write("src/page.html", "<p>hi</p>\n")
+        self.env["EAOS_BROWSER"] = sys.executable
+        self.finish("--verdict", self.OK)           # the tests run and pass; the look is still missing
+        self.look()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, r"covered by check \d{4}-test and look 0900-see")
+
+    def test_size_with_ui_and_no_browser_here_still_needs_the_checker(self):
+        self.start()
+        self.big()
+        self.write("src/page.html", "<p>hi</p>\n")      # EAOS_BROWSER="" in this harness: none on the machine
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED: T-001 (level internal). size: 5 files", out)
+
+    def test_size_without_a_passing_test_still_needs_the_checker(self):
+        self.set_rules(checks=[{"name": "lint", "category": "lint", "cmd": "true"}])
+        self.start()
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED: T-001 (level internal). size: 4 files", out)
+
+    def test_a_failing_test_does_not_cover_size(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "true"}])
+        self.start()
+        self.big()
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "false"}])
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("covered by check", out)
+
+    def test_a_critical_path_still_needs_the_checker_though_the_test_passed(self):
+        self.set_rules(critical=[{"paths": ["src/new0.ts"], "why": "money"}])
+        self.start()
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED: T-001 (level internal). critical path: money", out)
+        self.assertNotIn("(limits", out)            # size is not among the reasons
+
+    def test_a_rules_file_edited_during_the_task_still_needs_the_checker(self):
+        self.start()
+        self.big()
+        self.set_rules(checker_when={"files": 99, "lines": 9999})
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("rules file edited outside eaos", out)
 
 
 class TestLearnedRules(GateCase):
@@ -692,6 +807,7 @@ class TestReadingLeavesTheRepositoryAlone(GateCase):
 class TestCouldNotLookIsNeverNothingFound(GateCase):
     """What the gate cannot see is said, sent to the checker and put on its list; what it cannot
     read at all stops it."""
+    test_check_covers_size = False  # these tests need the checker to run on a big change
 
     def test_a_change_git_cannot_read_stops_the_gate_and_records_nothing(self):
         self.start()
@@ -964,6 +1080,7 @@ class TestTheRulesFileIsWatched(GateCase):
 class TestWhatWasAlreadyModifiedAtTheStart(GateCase):
     """A file already modified when the task begins is somebody's work. If the task planned to
     change it, it is the task's. Otherwise it is not judged, and finish says how many were not."""
+    test_check_covers_size = False  # these tests need the checker to run on a big change
 
     TOGETHER = {"id": "R-001", "form": "together", "scope": ["src/plan.ts"], "with": ["src/user.ts"], "why": "w"}
     FORBID = {"id": "R-002", "form": "forbid", "scope": ["src/**"], "pattern": "plan = 7", "why": "never 7"}
@@ -1357,6 +1474,7 @@ class TestUserLevelRulesAreWatched(GateCase):
 class TestARuleTakenAwayInATaskGoesToTheChecker(GateCase):
     """Removing a rule through --learn is allowed and reported. It is also the one way to get past
     a rule without a waiver, so the task it happens in is checked by someone else."""
+    test_check_covers_size = False  # these tests need the checker to run on a big change
 
     TOGETHER = {"id": "R-001", "form": "together", "scope": ["src/plan.ts"], "with": ["src/user.ts"],
                 "why": "the user view reads the plan"}
@@ -2020,6 +2138,7 @@ class TestTiedByConventionAndSecondRound(GateCase):
     """A route's loading skeleton is tied to the page by the framework, not by an import: the
     start call names it with the reason, and finish says when it did not change. And a checker
     asked a second time is told what the first check failed and what changed since."""
+    test_check_covers_size = False  # these tests need the checker to run on a big change
 
     def setUp(self):
         super().setUp()

@@ -605,6 +605,7 @@ class Handoff(UnitCase):
         self.assertEqual(self.state(t)["status"], "closed")
 
     def test_finish_where_a_checker_runs_asks_the_lead_for_no_verdict(self):
+        self.file_test_check_as_other()     # size alone needs the checker only where no test check passes
         t = self.start()
         for i in range(4):
             self.write(f"src/new{i}.ts", "export {}\n")
@@ -1111,6 +1112,8 @@ class WhoBuilds(UnitCase):
 class CheckerBrief(UnitCase):
     """What the checker is told at `finish`: the checks already run on this tree, and the exact
     commands it needs, with the task id filled in."""
+    test_check_covers_size = False  # a big change must still reach the checker here: size alone no longer does if a test passed
+
 
     def first_round(self):
         t = self.start()

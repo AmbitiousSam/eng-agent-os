@@ -530,6 +530,17 @@ class TestDecide(unittest.TestCase):
         self.assertTrue(self.d(n_files=11, limits={"files": 10})[0])
 
 
+    def test_size_covered_by_evidence_drops_only_the_size_reason(self):
+        # a passing test check (and a look, for a UI change) answers for size; nothing else
+        self.assertEqual(self.d(n_files=12, size_covered=True), (False, [], "toy"))
+        required, reasons, _ = self.d(n_files=12, size_covered=True, coupled=["b.ts"])
+        self.assertTrue(required)
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("history", reasons[0])
+        self.assertTrue(self.d(n_files=12, size_covered=True, critical=[{"path": "p", "why": "money", "level": "internal"}])[0])
+        self.assertTrue(self.d(n_files=12, size_covered=True, is_git=False)[0])
+        self.assertTrue(self.d(n_files=12, size_covered=False)[0])
+
     def test_a_limit_that_is_not_a_number_is_the_strictest_limit(self):
         required, reasons, _ = self.d(limits={"files": "10", "lines": None})
         self.assertTrue(required)

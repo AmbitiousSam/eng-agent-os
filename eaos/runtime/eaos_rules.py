@@ -806,24 +806,36 @@ def apply(rules, files, added, waived=(), budget=None):
     return out
 
 
+def size_over(n_files, n_lines, limits):
+    """The size reason as the checker brief words it, or None when the change is within the limits.
+    A limit that is not a whole number counts as 0."""
+    lim = {k: (d if not isinstance(limits, dict) or k not in limits else _limit(limits[k]) or 0)
+           for k, d in DEFAULT_LIMITS.items()}
+    if n_files > lim["files"] or n_lines > lim["lines"]:
+        return (f"size: {n_files} files, {n_lines} lines (limits {lim['files']} files, "
+                f"{lim['lines']} lines)")
+    return None
+
+
 def decide_checker(n_files, n_lines, limits, critical, coupled, unknown, check_rules, scenarios,
-                   is_git):
+                   is_git, size_covered=False):
     """-> (required, reasons, level). The rule decides, the same way every time.
 
     critical: critical_hits() over the changed files and everything they reach.
     coupled: files history says move with the change and that did not. unknown: reach could not
     be worked out. check_rules: learned rules in scope that need judgment. A limit that is not
-    a whole number counts as 0: the checker runs.
+    a whole number counts as 0: the checker runs. scenarios: how many a builder's work must
+    answer to (the caller counts none when the lead built it and grades them itself).
+    size_covered: a passing test check (and a look, for a UI change) already answers for the
+    size of the change, so size alone does not ask for the checker. Every other reason stands.
     """
     reasons = []
-    lim = {k: (d if not isinstance(limits, dict) or k not in limits else _limit(limits[k]) or 0)
-           for k, d in DEFAULT_LIMITS.items()}
     if critical:
         whys = sorted({str(h["why"]) for h in critical})
         reasons.append("critical path: " + ", ".join(whys[:3]))
-    if n_files > lim["files"] or n_lines > lim["lines"]:
-        reasons.append(f"size: {n_files} files, {n_lines} lines (limits {lim['files']} files, "
-                       f"{lim['lines']} lines)")
+    over = size_over(n_files, n_lines, limits)
+    if over and not size_covered:
+        reasons.append(over)
     if coupled:
         reasons.append("history: usually changes with " + ", ".join(sorted(coupled)[:3]))
     if unknown or not is_git:

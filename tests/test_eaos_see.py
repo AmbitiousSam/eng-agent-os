@@ -362,11 +362,17 @@ class TestCitingALook(SeeCase):
         out = self.eaos("verify", "T-001", "--require")[1]
         self.assertIn(f"NOTE: AC-1 cites {ref}", out)
 
-        rc, out, err = self.finish()                                  # big enough for a checker now
+        # Big enough for a checker, but a test check passed on this tree: size is covered, so the
+        # change a browser shows needs a look first, not a checker.
+        rc, out, err = self.finish()
         self.assertEqual(rc, 1, out + err)
-        self.assertIn("eaos-checker", out)
-        self.assertIn("a browser is here", out)
-        self.assertIn("eaos finish T-001", [ln for ln in out.splitlines() if ln.strip()][-1])
+        self.assertIn("NOT READY: T-001.", out)
+        self.assertIn("look at it first: `eaos see T-001 --url http://localhost:<port>/<page>", out)
+        self.assertNotIn("eaos-checker", out)
+        look = self.ref(self.see("--file", "site/index.html", "--step", "wait Sign in")[1])
+        rc, out, err = self.finish("--verdict", f"AC-1=verified@{look}: the page shows the sign-in form")
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, rf"covered by check \d{{4}}-test and look {look}")
 
 
 if __name__ == "__main__":

@@ -3254,6 +3254,40 @@ def valid_evidence(state, category, current_snapshot):
     status, rec = evidence_status(state, category, current_snapshot)
     return rec if status == "pass" else None
 
+def _passing_look(state, current_snapshot):
+    """The `eaos see` look of this task that passed against this tree and asserted something
+    (a `wait` step held), or None."""
+    for rec in reversed(state.get("checks", [])):
+        if (rec.get("category") == SEE_CATEGORY and not rec.get("unavailable") and rec.get("exit") == 0
+                and rec.get("stable") and rec.get("snapshot_after") == current_snapshot
+                and int((rec.get("see") or {}).get("asserted") or 0)):
+            return rec
+    return None
+
+def _ref(rec, category=None):
+    return f"{rec['seq']:04d}-{category or rec.get('category')}"
+
+def size_cover(state, files, current_snapshot):
+    """What stands in for a checker where the change is only big: -> (covered, look_first, note).
+    A test check that passed through the runtime on this tree answers for size; for a change that
+    holds a file a browser shows, so does a passing look. covered: size does not ask for the
+    checker. look_first: the test passed and the look is missing and could be made (a browser is
+    here): finish says so instead of asking for the checker. No browser, or no test: neither."""
+    status, test = evidence_status(state, "test", current_snapshot)
+    if status != "pass":
+        return False, False, None
+    cover = f"covered by check {_ref(test)}"
+    if not _see_ui(files):
+        return True, False, cover
+    look = _passing_look(state, current_snapshot)
+    if look:
+        return True, False, f"{cover} and look {_ref(look)}"
+    try:
+        found = _mod("eaos_see").find_browser()
+    except Exception:
+        found = None
+    return False, bool(found), cover
+
 # ---- units (P-1, P-4, R-4)
 
 def _roles():
@@ -6733,9 +6767,17 @@ def gate_run(args):
                                          f"already failed: say whether what it held then added failures", 200))
                  for p in claimed]
     critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
+    # Size alone is answered by evidence: a test check that passed on this tree (and a look, for a
+    # change a browser shows). Whatever else asks for the checker still does.
+    size_covered = look_first = False
+    cover_note = None
+    over = R.size_over(len(files), ch["lines"], repo.get("checker_when"))
+    if over:
+        size_covered, look_first, cover_note = size_cover(load_state(args.id), files, current)
     required, reasons, level = R.decide_checker(
         len(files), ch["lines"], repo.get("checker_when"), critical, coupled_files, bool(unknown),
-        applied["check"], len(state.get("scenarios", [])), is_git)
+        applied["check"], len(state.get("scenarios", [])), is_git,
+        size_covered=size_covered or look_first)
     if unknown:     # name what could not be looked at, where the general reason stood
         named = "reach unknown: " + ", ".join(unknown)
         reasons = [named if r.startswith("reach could not be worked out") else r for r in reasons]
@@ -6750,6 +6792,13 @@ def gate_run(args):
         reasons.insert(0, "rules file edited outside eaos")
     if edited or took or gone:
         required, level = True, level if level != "toy" else "internal"
+    if look_first and not required:     # the tests passed; what a browser shows has not been looked at
+        print(_one_line(f"NOT READY: {args.id}. {over.split(' (limits')[0]}, {cover_note}, but it changes a file a "
+                        f"browser shows: look at it first: `eaos see {args.id} --url http://localhost:<port>/<page> "
+                        f"--serve \"<start command>\" --step \"wait <text>\"`. Nothing was reported or closed.", 600))
+        sys.exit(1)
+    if cover_note and size_covered:
+        notes.append(_one_line(f"{over.split(' (limits')[0]}, {cover_note} (no checker for size)", 300))
     if required:    # only for a checker that runs anyway: this never calls one
         listed = X.git("ls-files", "-z", "--cached", "--others", "--exclude-standard") if is_git else None
         # not a file already on the list for a heavier reason, and not somebody else's work in
