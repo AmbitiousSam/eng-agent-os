@@ -205,7 +205,7 @@ Three folders. The product is `eaos/`, about thirty files, and it is all the ins
 | `install.sh`, `setup.sh` | one-step installer; the installer proper (`--dry-run`, `--uninstall`) |
 | `eaos/agentic-os.md` | the front door, about 100 lines, loaded once per context |
 | `eaos/agents/` | builder, reader, checker: tool-scoped boundaries, no personas |
-| `eaos/checklists/` | twelve, loaded on demand: goal, intake, build, research, review, security, test-adequacy, verdict, deploy-rehearsal, operability, incident, reporting |
+| `eaos/checklists/` | thirteen, loaded on demand: goal, intake, build, research, review, security, test-adequacy, verdict, deploy-rehearsal, operability, incident, reporting, design |
 | `eaos/runtime/` | `eaos` (the script the agent runs), the Claude Code hook and its installer, doctor, `routing.yaml` |
 | `eaos/adapters/` | the header for the Cursor and Codex skill, and the per-host capability table |
 | `eaos/templates/` | final report, ADR, task spec, test plan and the other documents the checklists name |

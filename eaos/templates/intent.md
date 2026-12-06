@@ -6,6 +6,9 @@ Goal: <one sentence>
 - R-1 <checkable statement>
 - R-2 <checkable statement>
 
+## Design decisions (settled before any item starts; checklists/design.md)
+- D-1 <the decision, with the number or boundary that makes it checkable>
+
 ## Constraints and invariants (must stay true while we work)
 - <e.g. existing login flow unchanged; no new third-party dependency>
 

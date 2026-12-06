@@ -3028,6 +3028,7 @@ def unit_brief_lines(task_id, state, u, context=True):
     if context:         # the person's file: printed, never counted toward the brief's limit
         lines += context_lines()
     lines.append(f"Item: {u['title']}")
+    lines += goal_contract_lines(state)
     text = state.get("criteria_text") or {}
     for cid in (u.get("serves") or sorted(text)):
         lines.append(_whole_line(f"Criterion {cid}: {text.get(cid, '(its text was not kept)')}"))
@@ -4329,14 +4330,47 @@ _ID_LINE = r"^\s*(?:[-*]\s*)?(?:\*\*)?(%s-\d+)\b"
 def goal_intent_path(goal_id):
     return os.path.join(task_dir(goal_id), "intent.md")
 
-def goal_parse_ids(text):
-    reqs, accs = [], []
-    for ln in text.splitlines():
-        for prefix, bucket in (("R", reqs), ("A", accs)):
+def goal_parse(text):
+    """Ids of a contract in order, with the words after each id:
+    {"R": [...], "A": [...], "D": [...], "text": {id: words}}. A line counts only when it starts
+    with the id; an id in the middle of a sentence is prose."""
+    out = {"R": [], "A": [], "D": [], "text": {}}
+    for ln in (text or "").splitlines():
+        for prefix in ("R", "A", "D"):
             m = re.match(_ID_LINE % prefix, ln)
-            if m and m.group(1) not in bucket:
-                bucket.append(m.group(1))
-    return reqs, accs
+            if m and m.group(1) not in out[prefix]:
+                out[prefix].append(m.group(1))
+                out["text"][m.group(1)] = ln[m.end():].lstrip("*:. \t-").strip()
+    return out
+
+def goal_parse_ids(text):
+    p = goal_parse(text)
+    return p["R"], p["A"]
+
+def _goal_text(goal_id):
+    """The stored contract, or None when it cannot be read."""
+    try:
+        with open(goal_intent_path(goal_id), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+def goal_contract_lines(state, indent=""):
+    """For an item of a goal: the requirement lines it serves and the design decisions it must
+    honour, in the contract's words. Nothing for any other task."""
+    gid = state.get("goal")
+    if not isinstance(gid, str) or not gid:
+        return []
+    text = _goal_text(gid)
+    if text is None:
+        return [f"{indent}Goal {gid}: its contract could not be read (.eaos/{gid}/intent.md)"]
+    P = goal_parse(text)
+    out = [indent + _whole_line(f"Requirement {r} (goal {gid}): {P['text'][r]}")
+           for r in state.get("serves") or [] if r in P["text"]]
+    out += [indent + _whole_line(f"Design decision {d} (settled with the person: build to it, and ask before "
+                                 f"departing from it): {P['text'].get(d, '(not in the contract)')}")
+            for d in state.get("honours") or []]
+    return out
 
 def goal_of(state):
     if state.get("kind") != "goal":
@@ -4379,6 +4413,9 @@ def goal_plan_problems(g):
         for a in i.get("after", []):
             if a not in ids:
                 problems.append(f"{i['task']} waits on {a}, which is not an item of this goal")
+        for d in i.get("honours", []):
+            if d not in g.get("decisions", []):
+                problems.append(f"{i['task']} honours {d}, which is not in the intent contract")
     after = {i["task"]: list(i.get("after", [])) for i in items}
     state_of = {}
     def cyc(n):
@@ -4419,6 +4456,10 @@ def goal_completion(state):
     if ungraded:
         return False, ("acceptance line(s) without a verdict: " + ", ".join(ungraded) +
                        " — graded on the goal by a clean-context checker, by execution")
+    undecided = [d for d in g.get("decisions", []) if d not in criteria]
+    if undecided:
+        return False, ("design decision(s) without a verdict: " + ", ".join(undecided) +
+                       ": graded on the goal with the acceptance lines")
     return True, ""
 
 def cmd_goal(args):
@@ -4430,7 +4471,8 @@ def cmd_goal(args):
             die(f"no such file: {args.file}", 2)
         with open(args.file, encoding="utf-8") as f:
             text = f.read()
-        reqs, accs = goal_parse_ids(text)
+        P = goal_parse(text)
+        reqs, accs = P["R"], P["A"]
         if not reqs or not accs:
             die("intent contract needs at least one requirement line starting `R-1` and one "
                 "acceptance line starting `A-1` (see templates/intent.md)", 2)
@@ -4446,7 +4488,7 @@ def cmd_goal(args):
                     die("goal amend: --reason is mandatory", 2)
             with open(goal_intent_path(gid), "w", encoding="utf-8") as f:
                 f.write(text)
-            g["requirements"], g["acceptance"] = reqs, accs
+            g["requirements"], g["acceptance"], g["decisions"] = reqs, accs, P["D"]
             if args.goal_cmd == "amend":
                 old = g["intent_sha"]
                 g["intent_sha"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -4489,6 +4531,11 @@ def cmd_goal(args):
         if unknown:
             die(f"--serves names {', '.join(unknown)}, not in the intent contract "
                 f"({', '.join(g['requirements'])})", 2)
+        honours = [x.strip() for x in (getattr(args, "honours", None) or "").split(",") if x.strip()]
+        unknown = [d for d in honours if d not in g.get("decisions", [])]
+        if unknown:
+            die(f"--honours names {', '.join(unknown)}, not in the intent contract "
+                f"({', '.join(g.get('decisions', [])) or 'it has no D-n line'})", 2)
         cmd = [sys.executable, os.path.abspath(__file__), "task", "new", args.title,
                "--kind", GOAL_ITEM_KINDS[args.kind], "--stakes", args.stakes or state.get("stakes") or "internal",
                "--allow-duplicate", "--reason", f"work item of goal {gid}"]
@@ -4501,12 +4548,14 @@ def cmd_goal(args):
             ist = load_state(tid)
             ist["goal"] = gid
             ist["serves"] = serves
+            if honours:
+                ist["honours"] = honours
             save_state(tid, ist)
         with task_lock(gid):
             state = load_state(gid)
             g = goal_of(state)
             g["items"].append({"task": tid, "title": args.title, "kind": args.kind,
-                               "serves": serves, "after": after, "at": ts})
+                               "serves": serves, "after": after, "honours": honours, "at": ts})
             save_state(gid, state)
             warroom_log(gid, f"[{ts}] GOAL ITEM {tid} kind={args.kind} serves={serves} after={after} title={args.title}")
         print(tid)
@@ -4585,6 +4634,11 @@ def cmd_goal(args):
         for a in g.get("acceptance", []):
             c = crit.get(a, {})
             print(f"| {a} | {c.get('verdict', 'ungraded')} | {(c.get('evidence') or '-')[:100]} |")
+        if g.get("decisions"):
+            print("\n| Decision | Honoured by | Verdict |\n|---|---|---|")
+            for d in g["decisions"]:
+                by = ", ".join(i["task"] for i, _, _ in rows if d in i.get("honours", [])) or "(whole goal)"
+                print(f"| {d} | {by} | {crit.get(d, {}).get('verdict', 'ungraded')} |")
         ok, reason = goal_completion(state)
         print(f"\ncompletion: {'READY for `eaos finish`' if ok else 'not yet — ' + reason}")
         sys.exit(0)
@@ -5857,6 +5911,9 @@ def gate_run(args):
                    state, "asked, in the asker's own words (the maker wrote every other line here)")
                  if state.get("ask")],
                "  criteria: " + ("; ".join(f"{c}: {text.get(c, '(see the task)')}" for c in own) or "(none recorded)")]
+        out += goal_contract_lines(state, "  ")
+        if state.get("honours"):
+            out.append("  a change that departs from a design decision above fails CHK-1: say which and where")
         if since:
             failed_then = "; ".join(f"{k} ({_one_line(' '.join(e.split()), 160)})" for k, e in since["failed"])
             moved = X.changed_between(since.get("tree"), tree_now)
@@ -6393,6 +6450,7 @@ def build_parser():
     gp.add_argument("--kind", default="build")
     gp.add_argument("--serves", default=None, help="comma-separated requirement ids (R-1,R-3)")
     gp.add_argument("--after", default=None, help="comma-separated item task ids this one waits on")
+    gp.add_argument("--honours", default=None, help="comma-separated design decision ids (D-1,D-2)")
     gp.add_argument("--stakes", default=None)
     gp.set_defaults(func=cmd_goal)
 

@@ -131,7 +131,7 @@ for a in found:
 
 # ---------- 4. checklists named by the front door exist, with frontmatter ----------
 CHECKLISTS = ["goal", "intake", "build", "research", "review", "security", "test-adequacy", "verdict",
-              "deploy-rehearsal", "operability", "incident", "reporting"]
+              "deploy-rehearsal", "operability", "incident", "reporting", "design"]
 for c in CHECKLISTS:
     rel = f"checklists/{c}.md"
     if not exists(rel):

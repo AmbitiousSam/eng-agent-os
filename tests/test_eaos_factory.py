@@ -16,6 +16,11 @@ from test_eaos_gate import EAOS, GateCase  # noqa: E402
 ROUTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "routing.yaml")
 
 
+def runtime_module():
+    from test_eaos_gate import runtime
+    return runtime()
+
+
 class FactoryCase(GateCase):
     def setUp(self):
         super().setUp()
@@ -115,6 +120,105 @@ class TestContextFile(FactoryCase):
             os.chmod(path, 0o644)
         self.assertIn("eaos.context.md is there and could not be read (PermissionError)", out)
         self.assertNotIn("Paying users are schools.", out)
+
+
+INTENT = ("# Link shortener\n\nGoal: short links that expire.\n\n## Requirements\n"
+          "- R-1 Links expire after 7 days.\n- **R-2** Unknown slugs return 404.\n\n"
+          "## Design decisions\n- D-1 Expiry is computed at read time from created_at; no background job.\n\n"
+          "## Acceptance\n- A-1 An 8-day-old link does not redirect.\n")
+
+
+class GoalCase(FactoryCase):
+    """A goal made the old way: task new --kind goal, goal intent, goal lock, goal item."""
+
+    def goal(self, title="Link shortener"):
+        rc, out, err = self.eaos("task", "new", title, "--kind", "goal", "--stakes", "internal")
+        self.assertEqual(rc, 0, out + err)
+        return out.strip().splitlines()[-1]
+
+    def old_lock(self, gid, text=INTENT):
+        path = self.outside(f"intent-{gid}.md", text)
+        self.assertEqual(self.eaos("goal", "intent", gid, "--file", path)[0], 0)
+        rc, out, err = self.eaos("goal", "lock", gid)
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def item(self, gid, title, serves, *extra, kind="build"):
+        rc, out, err = self.eaos("goal", "item", gid, "--title", title, "--kind", kind,
+                                 *(["--serves", serves] if serves else []), *extra)
+        self.assertEqual(rc, 0, out + err)
+        return out.strip().splitlines()[-1]
+
+    def close_item(self, tid, verdict="verified"):
+        self.eaos("verify", tid, "--criterion", "AC-1", "--verdict", verdict,
+                  "--evidence", "executed: observed the result")
+        return self.eaos("finish", tid)
+
+    def grade(self, gid, cid, verdict="verified"):
+        return self.eaos("verify", gid, "--criterion", cid, "--verdict", verdict,
+                         "--evidence", "executed against the finished whole: observed it")
+
+
+class TestDesignDecisions(GoalCase):
+    def test_decisions_are_parsed_carried_into_briefs_and_graded_on_the_goal(self):
+        m = runtime_module()
+        p = m.goal_parse("- D-1 one\n**D-2** two\nprose that names D-3 in the middle\n- R-1 r\n- A-1 a\n")
+        self.assertEqual((p["R"], p["A"], p["D"]), (["R-1"], ["A-1"], ["D-1", "D-2"]))
+        self.assertEqual(p["text"]["D-2"], "two")
+        self.assertEqual(m.goal_parse_ids("- R-1 r\n- A-1 a\n"), (["R-1"], ["A-1"]))
+
+        gid = self.goal()
+        self.old_lock(gid)
+        self.assertEqual(self.state(gid)["goal"]["decisions"], ["D-1"])
+        rc, out, err = self.eaos("goal", "item", gid, "--title", "x", "--serves", "R-1", "--honours", "D-9")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("D-9", err)
+        a = self.item(gid, "expiry", "R-1", "--honours", "D-1")
+        b = self.item(gid, "404s", "R-2")
+        self.assertEqual(self.state(a)["honours"], ["D-1"])
+        self.assertEqual(self.eaos("goal", "check", gid)[0], 0)
+
+        # an item that honours a decision the contract no longer has is a plan problem
+        st = self.state(gid)
+        st["goal"]["items"][1]["honours"] = ["D-7"]
+        self.put_state(gid, st)
+        rc, out, err = self.eaos("goal", "check", gid)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"{b} honours D-7", out)
+        st["goal"]["items"][1]["honours"] = []
+        self.put_state(gid, st)
+
+        # the builder's brief has the requirement and the decision in the contract's words
+        self.assertEqual(self.eaos("rules", a, "--paths", "src/plan.ts")[0], 0)
+        rc, brief, err = self.eaos("unit", "start", a, "--kind", "build", "--title", "expiry", "--decided", "none")
+        self.assertEqual(rc, 0, brief + err)
+        self.assertIn(f"Requirement R-1 (goal {gid}): Links expire after 7 days.", brief)
+        self.assertIn("Design decision D-1", brief)
+        self.assertIn("no background job", brief)
+        uid = brief.splitlines()[0]
+        self.eaos("unit", "cancel", a, uid, "--reason", "the test only wanted the brief")
+
+        for tid in (a, b):
+            rc, out, err = self.close_item(tid)
+            self.assertIn(rc, (0, 3), out + err)
+        self.grade(gid, "A-1")
+        rc, out, err = self.eaos("finish", gid)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("design decision(s) without a verdict: D-1", out + err)
+        self.grade(gid, "D-1", "failed")
+        self.assertEqual(self.eaos("finish", gid)[0], 1)
+        status = self.eaos("goal", "status", gid)[1]
+        self.assertIn("| Decision | Honoured by | Verdict |", status)
+        self.assertIn(f"| D-1 | {a} | failed |", status)
+        self.grade(gid, "D-1")
+        rc, out, err = self.eaos("finish", gid)
+        self.assertEqual(rc, 0, out + err)
+
+        # a goal with no D lines reads as before
+        g2 = self.goal("Other thing")
+        self.old_lock(g2, "# Other\n- R-1 one thing.\n- A-1 it is seen.\n")
+        self.assertEqual(self.state(g2)["goal"].get("decisions"), [])
+        self.assertNotIn("Decision", self.eaos("goal", "status", g2)[1])
 
 
 if __name__ == "__main__":
