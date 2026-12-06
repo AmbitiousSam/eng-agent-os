@@ -78,6 +78,44 @@ class TestContextFile(FactoryCase):
         self.assertIn("context (eaos.context.md", brief)
         self.assertLess(brief.index("context (eaos.context.md"), brief.index("Item: do it"))
 
+    def rules_promptly(self):
+        """`eaos rules` with a deadline: a pipe that was opened would block the read forever."""
+        try:
+            r = subprocess.run([sys.executable, EAOS, "rules", "T-001", "--paths", "src/lonely.ts"],
+                               cwd=self.cwd, env=self.env, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            self.fail("eaos rules hung on eaos.context.md: it was opened")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_a_directory_or_a_pipe_at_the_context_name_is_never_opened(self):
+        self.start(paths="src/lonely.ts")
+        path = os.path.join(self.cwd, "eaos.context.md")
+        os.mkdir(path)
+        self.assertIn("eaos.context.md is there and could not be read (not a regular file)", self.rules_promptly())
+        os.rmdir(path)
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no named pipes on this platform")
+        os.mkfifo(path)
+        try:
+            self.assertIn("eaos.context.md is there and could not be read (not a regular file)",
+                          self.rules_promptly())
+        finally:
+            os.remove(path)
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root reads a chmod 000 file")
+    def test_a_context_file_that_cannot_be_read_says_why(self):
+        self.start(paths="src/lonely.ts")
+        self.write("eaos.context.md", "Paying users are schools.\n")
+        path = os.path.join(self.cwd, "eaos.context.md")
+        os.chmod(path, 0)
+        try:
+            out = self.rules_promptly()
+        finally:
+            os.chmod(path, 0o644)
+        self.assertIn("eaos.context.md is there and could not be read (PermissionError)", out)
+        self.assertNotIn("Paying users are schools.", out)
+
 
 if __name__ == "__main__":
     unittest.main()
