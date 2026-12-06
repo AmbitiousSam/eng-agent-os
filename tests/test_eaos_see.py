@@ -29,6 +29,34 @@ def fake_browser(folder):
     return path
 
 
+from test_eaos_gate import EAOS, GateCase  # noqa: E402
+
+ROUTING = os.path.join(ROOT, "tests", "fixtures", "routing.yaml")
+PAGE = "<!doctype html><title>t</title><h1>Sign in</h1><input id=email><button id=go>Go</button>\n"
+
+
+class SeeCase(GateCase):
+    def setUp(self):
+        super().setUp()
+        self.env["EAOS_ROUTING"] = ROUTING
+        self.env["EAOS_BROWSER"] = fake_browser(os.path.realpath(self.tmp.name))
+        self.env.pop("EAOS_QUEUE_ID", None)
+        self.write("site/index.html", PAGE)
+        self.commit("a page")
+
+    def see(self, *args, mode="ok"):
+        self.env["FAKE_BROWSER"] = mode
+        return self.eaos("see", "T-001", *args)
+
+    def ref(self, out):
+        m = re.search(r"\b(\d{4}-see)\b", out)
+        self.assertTrue(m, out)
+        return m.group(1)
+
+    def last(self):
+        return self.state()["checks"][-1]
+
+
 class TestModule(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -162,6 +190,129 @@ class TestModule(unittest.TestCase):
         self.assertIsNone(p.poll())
         S.stop(p)
         self.assertIsNotNone(p.poll())
+
+
+class TestSeeVerb(SeeCase):
+    def test_a_look_is_recorded_against_the_code_and_says_what_it_could_not_do(self):
+        self.start(paths="site/index.html")
+        outside = os.path.join(os.path.realpath(self.tmp.name), "outside.html")
+        with open(outside, "w") as f:
+            f.write(PAGE)
+        many = [x for n in range(21) for x in ("--step", f"wait {n}")]
+        for bad in ([], ["--file", "site/index.html", "--url", "http://localhost:1/"],
+                    ["--url", "http://example.com/"], ["--url", "ftp://localhost/x"], ["--file", outside],
+                    ["--file", "site/index.html", "--serve", "true"], ["--file", "site/index.html", "--widths", "100"],
+                    ["--file", "site/index.html", "--step", "press Enter"], ["--file", "site/index.html", *many],
+                    ["--file", "site/index.html", "--timeout", "99"]):
+            rc, out, err = self.see(*bad)
+            self.assertEqual(rc, 2, f"{bad}: {out}{err}")
+            self.assertIn("see:", err)
+        self.assertEqual(self.state().get("checks", []), [])              # a usage error records nothing
+        self.assertFalse(os.path.isdir(os.path.join(self.cwd, ".eaos", "T-001", "see")))
+
+        rc, out, err = self.see("--file", "site/index.html", "--widths", "375,1280", "--step", "click #go",
+                                "--step", "type #email := secret@x.y", "--step", "wait Sign in")
+        self.assertEqual(rc, 0, out + err)
+        ref = self.ref(out)
+        self.assertIn("375x812: local file", out)
+        self.assertIn("wider than the screen: yes (415 > 375)", out)
+        self.assertIn("as data", out)
+        self.assertIn("    | Sign in", out)
+        self.assertIn(f"--check {ref}", out)
+        rec = self.last()
+        self.assertEqual((rec["category"], rec["exit"], rec["stable"], rec["unavailable"]), ("see", 0, True, False))
+        self.assertEqual((rec["see"]["asserted"], rec["see"]["served_by"]), (1, "file"))
+        self.assertIn("type #email := <10 characters>", rec["see"]["steps"])
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json")) as f:
+            self.assertNotIn("secret@x.y", f.read())                      # what was typed is never kept
+        self.assertEqual(sorted(os.listdir(os.path.join(self.cwd, rec["see"]["dir"]))),
+                         ["1280.png", "1280.txt", "375.png", "375.txt", "see.log"])
+
+        rc, out, err = self.see("--file", "site/index.html")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("cannot be cited", out)                              # it asserted nothing
+        self.assertEqual(self.last()["see"]["asserted"], 0)
+
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Welcome back", "--timeout", "1",
+                                mode="missing-text")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("SEE FAILED", out)
+        self.assertEqual(self.last()["exit"], 1)
+        rc, out, err = self.see("--url", "http://localhost:3999/x", mode="http500")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("HTTP 500", out)
+        self.assertIn("already running", out)                              # no --serve: it may not be this code
+        self.assertEqual(self.last()["see"]["served_by"], "running")
+        rc, out, err = self.see("--file", "site/index.html", mode="exception")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("uncaught", out)
+
+        for mode, said in (("refused", "ERR_CONNECTION_REFUSED"), ("no-status", "status could not be read")):
+            rc, out, err = self.see("--url", "http://localhost:3999/x", mode=mode)
+            self.assertEqual(rc, 3, out + err)
+            self.assertIn("SEE COULD NOT LOOK", out)
+            self.assertIn(said, out)
+            rec = self.last()
+            self.assertEqual((rec["unavailable"], rec["exit"], rec["stable"]), (True, None, None))
+        rc, out, err = self.see("--file", "site/index.html", "--widths", "375,1280", mode="ok")
+        self.assertEqual(rc, 0)
+        self.env["EAOS_SEE_TOTAL"] = "0"
+        rc, out, err = self.see("--file", "site/index.html")
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("in all", out)
+        self.env.pop("EAOS_SEE_TOTAL")
+
+        self.env["FAKE_BROWSER_WRITES"] = os.path.join(self.cwd, "src", "generated.ts")
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Sign in", mode="writes")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("SNAPSHOT-UNSTABLE", out)
+        self.assertEqual(self.last()["stable"], False)
+
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        rc, out, err = self.see("--url", f"http://127.0.0.1:{port}/", "--serve", "echo boot failed; exit 3")
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("ended (exit 3)", out)
+        self.assertIn("boot failed", out)
+
+        browser = self.env["EAOS_BROWSER"]
+        self.env["EAOS_BROWSER"] = ""
+        rc, out, err = self.see("--file", "site/index.html")
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("no Chrome, Chromium, Edge or Brave", out)
+        self.assertIn("manual_confirmation_required", out)
+        self.env["EAOS_BROWSER"] = browser
+        rc, out, err = self.eaos("check", "T-001", "--category", "see", "--cmd", "true")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("eaos see", err)
+
+    def test_busy_or_stopped_records_nothing_and_leaves_nothing(self):
+        self.start(paths="site/index.html")
+        home = os.path.realpath(self.env["EAOS_USER_HOME"])
+        os.makedirs(home, exist_ok=True)
+        held = S.claim(os.path.join(home, "see.lock"))
+        rc, out, err = self.see("--file", "site/index.html")
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("SEE BUSY", out)
+        self.assertIn(f"pid {os.getpid()}", out)
+        held.close()
+
+        self.env["FAKE_BROWSER"] = "silent"
+        p = subprocess.Popen([sys.executable, EAOS, "see", "T-001", "--file", "site/index.html", "--timeout", "30"],
+                             cwd=self.cwd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(2)
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 143, out + err)
+        self.assertIn("stopped by a signal", out)
+        self.assertEqual(self.state().get("checks", []), [])
+        see_dir = os.path.join(self.cwd, ".eaos", "T-001", "see")
+        self.assertFalse(os.path.isdir(see_dir) and os.listdir(see_dir))
+
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Sign in")   # nothing is stale
+        self.assertEqual(rc, 0, out + err)
 
 
 if __name__ == "__main__":
