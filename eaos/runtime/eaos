@@ -4661,8 +4661,11 @@ def goal_parse_ids(text):
 
 def _goal_text(goal_id):
     """The stored contract, or None when it cannot be read."""
+    d = os.path.join(eaos_dir(), goal_id)
+    if not os.path.isdir(d):        # task_dir would exit 2: a missing goal is "could not read", said by the caller
+        return None
     try:
-        with open(goal_intent_path(goal_id), encoding="utf-8") as f:
+        with open(os.path.join(d, "intent.md"), encoding="utf-8") as f:
             return f.read()
     except OSError:
         return None
