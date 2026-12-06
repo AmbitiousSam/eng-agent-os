@@ -978,6 +978,21 @@ def cmd_init(args):
         hint = None
     if hint:
         print(hint)
+    try:        # open goals with their next call, or the one line that says when an ask is a goal
+        shown = 0
+        for t in active_task_ids():
+            s = load_state(t)
+            if s.get("kind") == "goal" and shown < 2:
+                its = (s.get("goal") or {}).get("items", []) if isinstance(s.get("goal"), dict) else []
+                n = sum(1 for i in its if goal_item_verdict(i["task"])[0] == "closed")
+                print(f"open goal: {t} \"{_one_line(s.get('title'), 80)}\" ({n}/{len(its)} items closed): "
+                      f"eaos goal next {t}")
+                shown += 1
+        if not shown:
+            print(f"bigger than one chat (more than {GOAL_SIZE_PATHS} files, or several separate things asked): "
+                  f"a goal. checklists/goal.md, then: eaos goal plan --file <plan>")
+    except (SystemExit, Exception):
+        pass
     warning = synced_folder_warning(os.getcwd())
     if warning:
         print(warning)
@@ -4472,6 +4487,276 @@ def goal_completion(state):
 
 GOAL_CONTINUE_BELOW = 70000     # lead context (tokens) at the last stop: above it the next item starts in a fresh chat
 
+_ITEM_LINE = re.compile(r"^\s*(?:[-*]\s*)?(I-\d+)\s+\[([\w-]+)\]\s+(.+)$")
+_HEADING = re.compile(r"^#{1,6}\s+(.*)$")
+PLAN_MAX_BYTES = 200000
+GOAL_SIZE_PATHS = 15        # a new task planning more paths than this is told it is a goal (F1: 12 files, F3: 23)
+
+def goal_split_plan(text):
+    """A plan file is a contract plus two sections that are not part of it: Context (the
+    person's facts) and Items. -> (contract, context, items, problems, title). A heading is
+    Context or Items only when that is its whole name (words in brackets after it are allowed);
+    a `#` line inside a code fence is not a heading."""
+    contract, context, items, problems, title, seen = [], [], [], [], None, set()
+    section, fenced = "contract", False
+    for ln in text.splitlines():
+        if ln.lstrip().startswith("```"):
+            fenced = not fenced
+        h = None if fenced else _HEADING.match(ln)
+        if h:
+            name = h.group(1).strip()
+            if title is None and ln.startswith("# "):
+                title = re.sub(r"^(plan|intent contract)\s*:\s*", "", name, flags=re.I).strip() or None
+            base = re.sub(r"\s*\(.*$", "", name).strip().lower()
+            section = base if base in ("items", "context") else "contract"
+            if section != "contract":
+                continue
+        if section == "contract":
+            contract.append(ln)
+        elif section == "context":
+            context.append(ln)
+        elif ln.strip() and not fenced and not ln.lstrip().startswith("```"):
+            m = _ITEM_LINE.match(ln)
+            if not m:
+                problems.append("not an item line: " + _one_line(ln, 100))
+                continue
+            local, kind, rest = m.groups()
+            parts = [x.strip() for x in rest.split(" | ")]
+            it = {"local": local, "kind": kind, "title": parts[0], "serves": [], "after": [],
+                  "honours": [], "paths": [], "criteria": [], "task": None}
+            if local in seen:
+                problems.append(f"{local} appears twice")
+            seen.add(local)
+            if kind not in GOAL_ITEM_KINDS:
+                problems.append(f"{local}: unknown kind '{kind}' (one of {', '.join(GOAL_ITEM_KINDS)})")
+            if not it["title"]:
+                problems.append(f"{local}: no title")
+            for part in parts[1:]:
+                key, _, val = part.partition(" ")
+                if key in ("serves", "after", "honours", "paths"):
+                    it[key] += [x.strip() for x in val.split(",") if x.strip()]
+                elif key == "ac" and val.strip():
+                    it["criteria"].append(val.strip())
+                else:
+                    problems.append(f"{local}: unknown field '{key}' (serves, after, honours, paths, ac)")
+            items.append(it)
+    return ("\n".join(contract).rstrip("\n") + "\n", "\n".join(context).strip(), items, problems, title)
+
+def _prompts_now(state):
+    """How many prompts the person has typed in the chat this task is bound to, or None when
+    that cannot be told (no transcript kept, or it cannot be read)."""
+    ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
+    if not ask.get("transcript"):
+        return None
+    try:
+        found = _ask().prompts(ask["transcript"])
+    except Exception:
+        return None
+    return None if found is None else len(found)
+
+def _person_spoke_since_plan(state, g):
+    """True or False when the chat's transcript can say whether a person typed after the plan
+    was recorded; None when it cannot."""
+    n = _prompts_now(state)
+    if n is None:
+        return None
+    base = g.get("planned_at_prompts")
+    if isinstance(base, int):
+        return n > base
+    ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
+    try:
+        later = _ask().followups(_ask().prompts(ask["transcript"]), ask.get("id"))
+    except Exception:
+        return None
+    return None if later is None else bool(later)
+
+def _goal_new_item(gid, gstate, title, kind, serves, honours=(), paths=(), criteria=(), stakes=None, key=None,
+                   keep_chat=False):
+    """One item task. -> (task id or None, what went wrong). keep_chat: the caller's chat and the
+    CURRENT pointer stay on the goal (`task new` moves both to what it creates)."""
+    cmd = [sys.executable, os.path.abspath(__file__), "task", "new", title,
+           "--kind", GOAL_ITEM_KINDS[kind], "--stakes", stakes or gstate.get("stakes") or "internal",
+           "--allow-duplicate", "--reason", f"work item of goal {gid}"]
+    if paths:
+        cmd += ["--paths", ",".join(paths)]
+    for n, c in enumerate(criteria, 1):
+        cmd += ["--criterion", f"AC-{n}: {c}"]
+    if key:
+        cmd += ["--idempotency-key", key]           # a lock that died midway makes nothing twice
+    env = dict(os.environ)
+    current = read_current() if keep_chat else None
+    if keep_chat:
+        env.pop("EAOS_SESSION_ID", None)
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    tid = next((ln.strip() for ln in reversed(r.stdout.splitlines())
+                if re.fullmatch(r"T-\d+", ln.strip())), None)
+    if r.returncode != 0 or not tid:
+        return None, (r.stdout + r.stderr).strip()[-300:]
+    if current and current != tid:
+        with project_lock():
+            write_current(current)
+    with task_lock(tid):
+        ist = load_state(tid)
+        ist["goal"], ist["serves"] = gid, list(serves)
+        if honours:
+            ist["honours"] = list(honours)
+        save_state(tid, ist)
+    return tid, None
+
+def goal_materialize(gid, ts):
+    """Staged items become tasks, in file order. Each id is written back before the next task is
+    made, and each `task new` carries a key, so calling `goal lock` again finishes a lock that
+    died midway. -> [(local id, task id, kind, title)] made by this call."""
+    made = []
+    while True:
+        state = load_state(gid)
+        todo = next((s for s in (goal_of(state).get("staged") or []) if not s.get("task")), None)
+        if not todo:
+            break
+        tid, err = _goal_new_item(gid, state, todo["title"], todo["kind"], todo["serves"], todo.get("honours"),
+                                  todo.get("paths"), todo.get("criteria"), key=f"goal:{gid}:{todo['local']}",
+                                  keep_chat=True)
+        if not tid:
+            die(f"could not create the item task for {todo['local']}: {err}. "
+                f"Run `eaos goal lock {gid}` again: nothing is made twice.", 1)
+        with task_lock(gid):
+            state = load_state(gid)
+            for s in goal_of(state).get("staged") or []:
+                if s["local"] == todo["local"]:
+                    s["task"] = tid
+            save_state(gid, state)
+        made.append((todo["local"], tid, todo["kind"], todo["title"]))
+    with task_lock(gid):
+        state = load_state(gid)
+        g = goal_of(state)
+        staged = g.get("staged") or []
+        ids = {s["local"]: s["task"] for s in staged}
+        have = {i["task"] for i in g["items"]}
+        for s in staged:
+            if s["task"] in have:
+                continue
+            g["items"].append({"task": s["task"], "title": s["title"], "kind": s["kind"], "serves": s["serves"],
+                               "after": [ids[a] for a in s.get("after", []) if a in ids],
+                               "honours": s.get("honours", []), "paths": s.get("paths", []),
+                               "local": s["local"], "at": ts})
+            warroom_log(gid, f"[{ts}] GOAL ITEM {s['task']} ({s['local']}) kind={s['kind']} serves={s['serves']}")
+        g["staged"] = []
+        save_state(gid, state)
+    return made
+
+def _goal_plan(args, ts):
+    """`eaos goal plan [<goal>] --file <plan.md>`: the contract, the decisions, the context draft
+    and the items in one call. Items are staged; the lock makes their tasks."""
+    me = os.path.abspath(__file__)
+    if not os.path.isfile(args.file):
+        die(f"no such file: {args.file}", 2)
+    if os.path.getsize(args.file) > PLAN_MAX_BYTES:
+        die(f"goal plan: {args.file} is over {PLAN_MAX_BYTES:,} bytes: a plan is a page", 2)
+    with open(args.file, encoding="utf-8", errors="replace") as f:
+        raw = f.read()
+    contract, context, items, problems, title = goal_split_plan(raw)
+    P = goal_parse(contract)
+    if not P["R"] or not P["A"]:
+        problems.insert(0, "the contract needs at least one line starting `R-1` and one starting `A-1`")
+    if not items:
+        problems.append("no item lines under an `## Items` heading (`- I-1 [build] <title> | serves R-1`)")
+    view = [dict(i, task=i["local"]) for i in items if i["kind"] in GOAL_ITEM_KINDS]
+    problems += goal_plan_problems({"requirements": P["R"], "decisions": P["D"], "items": view})
+    if problems:
+        print("REFUSED: the plan cannot be recorded:")
+        for pr in dict.fromkeys(problems):
+            print(f"  - {pr}")
+        print("Nothing was recorded. Fix the file and run the same call again.")
+        sys.exit(1)
+    gid = args.id
+    if gid:
+        task_dir(gid)
+    else:       # the one goal that is planned and not yet locked is the one being planned again
+        planned = []
+        for t in active_task_ids():
+            try:
+                s = load_state(t)
+            except SystemExit:
+                continue
+            gg = s.get("goal") if isinstance(s.get("goal"), dict) else {}
+            if s.get("kind") == "goal" and not gg.get("intent_sha") and gg.get("staged"):
+                planned.append(t)
+        if len(planned) > 1:
+            print(f"REFUSED: {', '.join(planned)} are planned and not locked. Say which this plan is for: "
+                  f"{me} goal plan <goal> --file {args.file}")
+            sys.exit(1)
+        gid = planned[0] if planned else None
+    if gid and goal_of(load_state(gid)).get("intent_sha"):
+        print(f"REFUSED: {gid} is locked. Change the contract with `{me} goal amend {gid} --file ... "
+              f"--reason ...`; add work with `{me} goal item {gid} ...`.")
+        sys.exit(1)
+    if not gid:
+        title = args.title or title
+        if not title:
+            die('goal plan: give --title, or start the file with a "# <title>" heading', 2)
+        r = subprocess.run([sys.executable, me, "task", "new", title, "--kind", "goal",
+                            "--stakes", args.stakes or "internal"], capture_output=True, text=True)
+        gid = next((ln.strip() for ln in reversed(r.stdout.splitlines())
+                    if re.fullmatch(r"T-\d+", ln.strip())), None)
+        if r.returncode != 0 or not gid:
+            print((r.stdout + r.stderr).strip()[-400:])
+            sys.exit(1)
+    with task_lock(gid):
+        state = load_state(gid)
+        g = goal_of(state)
+        if g.get("intent_sha"):
+            die(f"REFUSED: {gid} is locked.", 1)
+        with open(goal_intent_path(gid), "w", encoding="utf-8") as f:
+            f.write(contract)
+        g["requirements"], g["acceptance"], g["decisions"], g["staged"] = P["R"], P["A"], P["D"], items
+        g["planned_at_prompts"] = _prompts_now(state)
+        save_state(gid, state)
+        warroom_log(gid, f"[{ts}] GOAL PLAN recorded R={P['R']} D={P['D']} A={P['A']} "
+                          f"items={[i['local'] for i in items]}")
+    if os.path.lexists(context_path()):
+        note = f"context: {CONTEXT_FILE} was already here and is kept as it is:"
+    elif context:
+        try:
+            with open(context_path(), "w", encoding="utf-8") as f:
+                f.write(context + "\n")
+            note = (f"context: drafted {CONTEXT_FILE} from the plan. It is printed in every brief, and the "
+                    f"person's yes at the lock covers it as shown here:")
+        except OSError as e:
+            note = f"context: {CONTEXT_FILE} could not be written ({type(e).__name__})"
+    else:
+        note = ("context: none. Facts only the person knows (who uses this, money, what must never break, scale) "
+                f"are in no brief: add a \"## Context\" section to the plan and run this call again, or write "
+                f"{CONTEXT_FILE}")
+
+    def n(k, word):
+        return f"{k} {word}" + ("" if k == 1 else "s")
+
+    print(gid)
+    print(f"GOAL PLAN recorded: {gid} \"{load_state(gid).get('title')}\": {n(len(P['R']), 'requirement')}, "
+          f"{n(len(P['D']), 'design decision')}, {n(len(P['A']), 'acceptance line')}, {n(len(items), 'item')} "
+          f"(tasks are made at the lock).")
+    body = [f"  {i} {_one_line(P['text'][i], 300)}" for i in P["R"] + P["D"] + P["A"]]
+    for i in items:
+        body.append(f"  {i['local']} [{i['kind']}] {i['title']}"
+                    + (f"  serves {','.join(i['serves'])}" if i["serves"] else "")
+                    + (f"  honours {','.join(i['honours'])}" if i["honours"] else "")
+                    + (f"  after {','.join(i['after'])}" if i["after"] else ""))
+    shown = _capped(body, _lead_budget())
+    for line in shown:
+        print(line)
+    if len(shown) != len(body) or shown != body:
+        print(f"shown in part: the whole contract is .eaos/{gid}/intent.md. Show the person that file.")
+    print(note)
+    for line in context_lines("  "):
+        print(line)
+    builds = [i for i in items if i["kind"] != "investigate"]
+    if len(builds) >= 3 and not P["D"]:
+        print(f"no design decision (D-n) in the contract: {len(builds)} items will each settle boundaries, data "
+              f"and failure handling alone. The questions are in checklists/design.md.")
+    print(f"next: show the person the lines above and stop: the lock is theirs. To change the plan first: edit "
+          f"the file, then {me} goal plan {gid} --file {args.file}. After their yes: {me} goal lock {gid}")
+    sys.exit(0)
+
 def _only_open_goal():
     goals = []
     for t in active_task_ids():
@@ -4700,9 +4985,11 @@ def _goal_after_close(task_id):
                   f"{os.path.abspath(__file__)} goal next {gid}")
 
 def cmd_goal(args):
+    ts = now_iso()
+    if args.goal_cmd == "plan":
+        return _goal_plan(args, ts)
     gid = args.id or _only_open_goal()
     task_dir(gid)
-    ts = now_iso()
     if args.goal_cmd in ("intent", "amend"):
         if not os.path.isfile(args.file):
             die(f"no such file: {args.file}", 2)
@@ -4740,20 +5027,38 @@ def cmd_goal(args):
               + ("" if args.goal_cmd == "amend" else " — show it to the human, then `eaos goal lock`"))
         sys.exit(0)
     if args.goal_cmd == "lock":
+        me = os.path.abspath(__file__)
         with task_lock(gid):
             state = load_state(gid)
             g = goal_of(state)
-            if g.get("intent_sha"):
+            if g.get("intent_sha") and not g.get("staged"):
                 die("already locked", 1)
-            try:
-                with open(goal_intent_path(gid), "rb") as f:
-                    g["intent_sha"] = hashlib.sha256(f.read()).hexdigest()
-            except OSError:
-                die("no intent recorded yet: `eaos goal intent <goal> --file intent.md`", 1)
-            g["locked_at"] = ts
-            save_state(gid, state)
-            warroom_log(gid, f"[{ts}] GOAL INTENT LOCKED sha={g['intent_sha'][:12]}")
+            if not g.get("intent_sha"):
+                # The lock is the person's. A call that does not come from a terminal, in a chat
+                # whose transcript shows nobody typed since the plan, is the lead locking its own
+                # contract. Where that cannot be told, the lock is allowed.
+                if not sys.stdin.isatty() and _person_spoke_since_plan(state, g) is False:
+                    print(f"LOCK REFUSED: {gid}: nobody has typed since the plan was recorded. Show the person "
+                          f"the contract and stop; the lock comes after their yes. (A person in a terminal can "
+                          f"always run: {me} goal lock {gid})")
+                    sys.exit(1)
+                try:
+                    with open(goal_intent_path(gid), "rb") as f:
+                        g["intent_sha"] = hashlib.sha256(f.read()).hexdigest()
+                except OSError:
+                    die("no intent recorded yet: `eaos goal plan --file plan.md`", 1)
+                g["locked_at"] = ts
+                g.pop("waiting", None)
+                save_state(gid, state)
+                warroom_log(gid, f"[{ts}] GOAL INTENT LOCKED sha={g['intent_sha'][:12]}")
+        _context_mark_seen(gid)
         print(f"OK: intent locked {g['intent_sha'][:12]}")
+        for local, tid, kind, title in goal_materialize(gid, ts):
+            print(f"  {local} -> {tid} [{kind}] {title}")
+        state = load_state(gid)
+        if goal_of(state).get("items"):
+            for line in goal_next_lines(gid, state)[0]:
+                print(line)
         sys.exit(0)
     if args.goal_cmd == "item":
         if args.kind not in GOAL_ITEM_KINDS:
@@ -5589,11 +5894,18 @@ def gate_begin(task_id, planned, learn=None, created=False):
             lines.append("  " + _one_line(f"tied by convention: {path} ({why})", 320))
         if hidden:
             lines.append(f"  +{hidden} more rule(s) apply, all enforced at the gate: eaos rules {task_id}")
-        if len(planned) > 25:
-            lines.append("that is many paths for one task: consider a goal (checklists/goal.md)")
+        st_g = load_state(task_id)
+        if created and st_g.get("kind") != "goal" and not st_g.get("goal"):
+            cfg_g = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+            limit = int((cfg_g.get("goal_size") or {}).get("paths") or GOAL_SIZE_PATHS)
+            if len(planned) > limit:
+                lines.append(f"GOAL-SIZE: {len(planned)} planned paths (a task here is up to {limit}). Before any "
+                             f"edit, plan it as a goal: write the plan (templates/plan.md, checklists/goal.md), "
+                             f"eaos goal plan --file <plan>, then eaos episode close {task_id} --abandon --reason "
+                             f"\"became a goal\". Carry on here only if this is one mechanical change repeated.")
     else:
         lines.append("no planned paths given: pass --paths to see what applies before you edit")
-    applies = ([_one_line(line, 320) for line in lines[mark + 1:] if not line.startswith("that is many paths")][:24]
+    applies = ([_one_line(line, 320) for line in lines[mark + 1:] if not line.startswith("GOAL-SIZE")][:24]
                if planned else None)
     lines += [line for line in index_lines() if not line.startswith("index: none found")]
     already = _already_failing_line(task_id)
@@ -6645,6 +6957,12 @@ def build_parser():
         if name == "amend":
             gp.add_argument("--reason", default=None)
         gp.set_defaults(func=cmd_goal)
+    gp = goal_sub.add_parser("plan", help="contract, decisions, context and items from one file; the lock makes the tasks")
+    gp.add_argument("id", nargs="?", default=None)
+    gp.add_argument("--file", required=True)
+    gp.add_argument("--title", default=None)
+    gp.add_argument("--stakes", default=None, choices=["toy", "internal", "production"])
+    gp.set_defaults(func=cmd_goal)
     for name in ("lock", "check"):
         gp = goal_sub.add_parser(name)
         gp.add_argument("id")

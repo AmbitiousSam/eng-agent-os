@@ -42,6 +42,12 @@ class FactoryCase(GateCase):
         with open(os.path.join(self.cwd, ".eaos", tid, "state.json"), "w", encoding="utf-8") as f:
             json.dump(state, f)
 
+    def eaos_notty(self, *args):
+        """The CLI with no terminal on stdin, whoever runs the suite: what a lead's Bash call is."""
+        r = subprocess.run([sys.executable, EAOS, *args], cwd=self.cwd, env=self.env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        return r.returncode, r.stdout, r.stderr
+
 
 class TestContextFile(FactoryCase):
     def test_context_is_printed_capped_labelled_and_never_part_of_the_change(self):
@@ -395,6 +401,144 @@ class TestGoalSaysWhatIsNext(GoalCase):
         self.grade(gid, "D-1")
         rc, out, err = self.eaos("finish", gid)
         self.assertEqual(rc, 0, out + err)
+
+
+PLAN = ("# Plan: Link shortener\n\nGoal: short links that expire.\n\n"
+        "## Context (facts only the person knows)\n- Paying users are schools.\n\n"
+        "## Requirements\n- R-1 Links expire after 7 days.\n- R-2 Unknown slugs return 404.\n\n"
+        "## Design decisions\n- D-1 Expiry is computed at read time; no background job.\n\n"
+        "## Constraints and context of the work\n- The login flow stays as it is.\n\n"
+        "## Acceptance\n- A-1 An 8-day-old link does not redirect.\n\n"
+        "## Items\n- I-1 [build] expiry | serves R-1 | honours D-1 | paths src/plan.ts | ac Old links show expired\n"
+        "- I-2 [build] 404s | serves R-2 | after I-1\n")
+
+
+class PlanCase(GoalCase):
+    def plan(self, text=PLAN, *extra, name="plan.md"):
+        return self.eaos_notty("goal", "plan", *extra, "--file", self.outside(name, text))
+
+
+class TestPlanInOneCall(PlanCase):
+    def test_split_keeps_the_contract_and_lifts_context_and_items(self):
+        m = runtime_module()
+        contract, context, items, problems, title = m.goal_split_plan(PLAN)
+        self.assertEqual((title, problems), ("Link shortener", []))
+        self.assertNotIn("I-1", contract)
+        self.assertNotIn("schools", contract)
+        self.assertIn("The login flow stays as it is.", contract)     # "Constraints and context" is contract
+        self.assertEqual(context, "- Paying users are schools.")
+        self.assertEqual(items[0]["criteria"], ["Old links show expired"])
+        self.assertEqual((items[1]["after"], items[1]["serves"]), (["I-1"], ["R-2"]))
+        bad = PLAN + "- I-2 [build] again\n- I-3 [paint] x | colour red\nnot an item\n```\n## Items\n```\n"
+        probs = m.goal_split_plan(bad)[3]
+        self.assertEqual(len(probs), 4, probs)                        # twice, unknown kind, unknown field, not an item
+        self.assertEqual(m.goal_split_plan(INTENT)[1:4], ("", [], []))
+
+    def test_one_call_records_the_plan_and_the_lock_makes_the_items(self):
+        snap0 = self.eaos("snapshot")[1]
+        before = self.task_dirs()
+        rc, out, err = self.plan(PLAN.replace("- I-2 [build] 404s | serves R-2 | after I-1\n", "")
+                                 .replace("honours D-1", "honours D-9"))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("R-2 is served by no item", out)
+        self.assertIn("I-1 honours D-9", out)
+        self.assertIn("Nothing was recorded", out)
+        self.assertEqual(self.task_dirs(), before)
+        self.assertEqual(self.eaos_notty("goal", "plan", "--file",
+                                         os.path.join(os.path.realpath(self.tmp.name), "missing", "no.md"))[0], 2)
+
+        rc, out, err = self.plan()
+        self.assertEqual(rc, 0, out + err)
+        gid = out.splitlines()[0]
+        self.assertRegex(gid, r"^T-\d+$")
+        self.assertEqual([ln for ln in out.splitlines() if re.fullmatch(r"T-\d+", ln.strip())], [gid])
+        self.assertIn("GOAL PLAN recorded", out)
+        self.assertIn("Paying users are schools.", out)               # the drafted context is shown
+        self.assertIn(f"goal plan {gid} --file", out)                 # the way to change it carries the id
+        self.assertIn(f"goal lock {gid}", out.splitlines()[-1])
+        g = self.state(gid)["goal"]
+        self.assertEqual((g["decisions"], len(g["staged"]), g["items"]), (["D-1"], 2, []))
+        self.assertEqual(len(self.task_dirs()), len(before) + 1)      # no item task before the lock
+        self.assertEqual(self.eaos("snapshot")[1], snap0)             # the context file is not a change
+
+        rc, out, err = self.plan(PLAN.replace("404s", "unknown slugs"))   # again, no id: the same goal
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(out.splitlines()[0], gid)
+        self.assertEqual(len(self.task_dirs()), len(before) + 1)
+        with open(os.path.join(self.cwd, "eaos.context.md")) as f:
+            self.assertEqual(f.read(), "- Paying users are schools.\n")
+        self.assertIn("kept as it is", out)
+
+        rc, out, err = self.eaos_notty("goal", "lock", gid)
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(out.startswith("OK: intent locked"), out)
+        made = re.findall(r"^  (I-\d) -> (T-\d+) ", out, re.M)
+        self.assertEqual([m[0] for m in made], ["I-1", "I-2"])
+        one, two = made[0][1], made[1][1]
+        self.assertIn(f"NEXT: {one} [build] expiry", out)
+        self.assertIn(f"rules {one} --paths src/plan.ts", out)
+        g = self.state(gid)["goal"]
+        self.assertEqual((g["staged"], g["items"][1]["after"]), ([], [one]))
+        s1 = self.state(one)
+        self.assertEqual((s1["goal"], s1["serves"], s1["honours"]), (gid, ["R-1"], ["D-1"]))
+        self.assertEqual(s1["criteria_text"]["AC-1"], "Old links show expired")
+        with open(os.path.join(self.cwd, ".eaos", "CURRENT")) as f:
+            self.assertEqual(f.read().strip(), gid)                   # the chat stays on the goal
+        self.assertEqual(self.eaos("goal", "check", gid)[0], 0)
+        out = self.eaos("rules", one, "--paths", "src/plan.ts")[1]
+        self.assertIn(f"context: eaos.context.md", out)
+        self.assertIn(f"shown to the person at the lock of {gid}", out)
+        self.assertNotIn("Paying users are schools.", out)            # an item gets the reference line only
+        self.assertIn(f"open goal: {gid}", self.eaos("init")[1])
+
+        rc, out, err = self.plan(PLAN, gid)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("is locked", out)
+
+        # a lock that died after the first item: calling it again makes nothing twice
+        dirs = self.task_dirs()
+        st = self.state(gid)
+        st["goal"]["staged"] = [
+            {"local": "I-1", "kind": "build", "title": "expiry", "serves": ["R-1"], "after": [],
+             "honours": ["D-1"], "paths": ["src/plan.ts"], "criteria": ["Old links show expired"], "task": one},
+            {"local": "I-2", "kind": "build", "title": "unknown slugs", "serves": ["R-2"], "after": ["I-1"],
+             "honours": [], "paths": [], "criteria": [], "task": None}]
+        st["goal"]["items"] = st["goal"]["items"][:1]
+        self.put_state(gid, st)
+        rc, out, err = self.eaos_notty("goal", "lock", gid)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.task_dirs(), dirs)
+        self.assertEqual([i["task"] for i in self.state(gid)["goal"]["items"]], [one, two])
+        self.assertEqual(self.eaos_notty("goal", "lock", gid)[0], 1)  # already locked, nothing pending
+
+    def test_the_lock_waits_for_a_person_and_a_big_task_is_told_it_is_a_goal(self):
+        rc, out, err = self.plan()
+        gid = out.splitlines()[0]
+        chat = self.outside("chat.jsonl", json.dumps(
+            {"type": "user", "uuid": "p1", "message": {"content": "build the shortener"}}) + "\n")
+        st = self.state(gid)
+        st["ask"] = {"id": "p1", "text": "build the shortener", "before": [], "transcript": chat, "session": "s1"}
+        self.put_state(gid, st)
+        rc, out, err = self.eaos_notty("goal", "lock", gid)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"LOCK REFUSED: {gid}", out)
+        self.assertIsNone(self.state(gid)["goal"].get("intent_sha"))
+        with open(chat, "a") as f:
+            f.write(json.dumps({"type": "user", "uuid": "p2", "message": {"content": "yes, lock it"}}) + "\n")
+        rc, out, err = self.eaos_notty("goal", "lock", gid)
+        self.assertEqual(rc, 0, out + err)
+
+        many = ",".join(f"src/a{i}.ts" for i in range(16))
+        rc, out, err = self.eaos("task", "new", "sweep", "--brief", "--paths", many, "--criterion", "AC-1: done")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("GOAL-SIZE: 16 planned paths", out)
+        tid = re.search(r"^T-\d+$", out, re.M).group(0)
+        self.assertEqual([ln for ln in self.state(tid)["gate"]["applies"] if "GOAL-SIZE" in ln], [])
+        rc, out, err = self.eaos("task", "new", "small", "--brief", "--paths", "src/lonely.ts",
+                                 "--criterion", "AC-1: done")
+        self.assertNotIn("GOAL-SIZE", out)
+        item = self.state(gid)["goal"]["items"][1]["task"]
+        self.assertNotIn("GOAL-SIZE", self.eaos("rules", item, "--paths", many)[1])   # never for an item
 
 
 if __name__ == "__main__":
