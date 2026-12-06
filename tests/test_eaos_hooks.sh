@@ -796,6 +796,10 @@ rm -f "$PROJ/.eaos/sessions/gs"
 # the chats below are bound to the goal, as a plan call binds one: an unbound chat never adopts a task
 for s in g1 g2 g3; do printf '%s\n' "$GID" > "$PROJ/.eaos/sessions/$s"; done
 
+printf '%s\n' "$GID" > "$PROJ/.eaos/sessions/g0"
+run_hook stop "$(printf '{"cwd":"%s","session_id":"g0","transcript_path":"%s/gone.jsonl"}' "$PROJ" "$PROJ")"
+assert_eq "(goal) a transcript handed over that cannot be read lets the chat go" "0" "$HOOK_RC"
+case "$HOOK_ERR" in *"GOAL NOT DONE"*) bad "(goal) an unreadable transcript held the chat" ;; *) ok "(goal) and it is not held" ;; esac
 run_hook stop "$(printf '{"cwd":"%s","session_id":"g1"}' "$PROJ")"
 assert_eq "(goal) stop is blocked while an item is ready" "2" "$HOOK_RC"
 assert_contains "(goal) the block carries the marker" "$HOOK_ERR" "GOAL NOT DONE"

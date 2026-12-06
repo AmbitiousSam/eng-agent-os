@@ -622,6 +622,55 @@ class TestGoalHold(GoalCase):
         self.assertEqual(self.hold(g2, "s1")[:2], (0, ""))        # shipping waits for a person
         self.assertEqual(self.hold("T-999", "s1")[0], 0)          # no such task: never a reason to hold
 
+    def test_every_refusal_lets_the_chat_stop(self):
+        g0 = self.goal("Unlocked")
+        self.assertEqual(self.hold(g0, "s1")[:2], (0, ""))        # not locked
+
+        gid = self.goal()
+        self.old_lock(gid)
+        a = self.item(gid, "expiry", "R-1")
+        b = self.item(gid, "404s", "R-2")                          # independent of a
+        self.assertEqual(self.hold(gid, "s1")[0], 1)              # the baseline: held
+        held = lambda: self.hold(gid, "s1")
+
+        def with_state(tid, change):
+            self.fresh(gid)
+            st = self.state(tid)
+            keep = json.loads(json.dumps(st))
+            change(st)
+            self.put_state(tid, st)
+            try:
+                rc, out, _err = held()
+                self.assertEqual((rc, out), (0, ""), f"{tid}: {out}")
+            finally:
+                self.put_state(tid, keep)
+
+        with_state(gid, lambda s: s.update(status="blocked"))      # the goal is blocked for a person
+        with_state(a, lambda s: s.update(status="blocked", blocked={"reason": "r", "issue": "a person"}))
+        for us in ("active", "asked", "blocked", "stale"):         # a unit at work, asking, blocked or stale
+            with_state(a, lambda s, us=us: s.update(units={"U-1": {"id": "U-1", "status": us}}))
+        with_state(gid, lambda s: s["spawns"].update(count=999))   # the goal's own spawn budget is spent
+        with_state(a, lambda s: s["spawns"].update(count=999))     # the item's spawn budget is spent
+
+        self.fresh(gid)                                            # the contract changed after the lock
+        path = os.path.join(self.cwd, ".eaos", gid, "intent.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n- R-9 slipped in after the lock\n")
+        self.assertEqual(held()[:2], (0, ""))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+        self.fresh(gid)                                            # an item's state could not be read
+        sp = os.path.join(self.cwd, ".eaos", b, "state.json")
+        os.rename(sp, sp + ".away")
+        self.assertEqual(held()[:2], (0, ""))
+        os.rename(sp + ".away", sp)
+
+        self.fresh(gid)
+        self.assertEqual(held()[0], 1)                             # restored: held again
+
 
 if __name__ == "__main__":
     unittest.main()

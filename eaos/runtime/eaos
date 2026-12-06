@@ -4997,23 +4997,27 @@ def _goal_hold(args):
             sys.exit(0)
         gstate = st if gid == args.id else load_state(gid)
         g = gstate.get("goal")
-        if gstate.get("kind") != "goal" or not isinstance(g, dict) or gstate.get("status") == "closed" \
-                or g.get("waiting"):
-            sys.exit(0)
+        if gstate.get("kind") != "goal" or not isinstance(g, dict) \
+                or gstate.get("status") in ("closed", "blocked") or g.get("waiting"):
+            sys.exit(0)                               # closed, blocked for a person, or waiting on one
         cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
         ctx = max(int((s.get("context") or {}).get("last") or 0) for s in (st, gstate))
         if ctx > int(cfg.get("goal_continue_below_tokens") or GOAL_CONTINUE_BELOW):
             sys.exit(0)                               # the next line would say: a fresh chat
-        kind, item, _rows = goal_progress(gid, gstate)
+        kind, item, rows = goal_progress(gid, gstate)
+        if any(r[1] == "missing" for r in rows):
+            sys.exit(0)                               # an item could not be read: never a reason to hold
         marks = [str(g.get("locked_at") or "")]
         if kind == "next":
             if item["kind"] == "ship":
                 sys.exit(0)                           # shipping waits for a person
             ist = load_state(item["task"])
             units = ist.get("units") if isinstance(ist.get("units"), dict) else {}
-            if any(isinstance(u, dict) and u.get("status") == "asked" for u in units.values()):
-                sys.exit(0)                           # a unit is out: the lead waits for it
-            if int((ist.get("spawns") or {}).get("count") or 0) >= spawn_budget(cfg, ist):
+            if any(isinstance(u, dict) and u.get("status") in ("active", "asked", "blocked", "stale")
+                   for u in units.values()):
+                sys.exit(0)                           # a unit is at work, asking, blocked or stale
+            if int((gstate.get("spawns") or {}).get("count") or 0) >= spawn_budget(cfg, gstate) \
+                    or int((ist.get("spawns") or {}).get("count") or 0) >= spawn_budget(cfg, ist):
                 sys.exit(0)                           # no unit can be started: the person decides
             key = item["task"]
         elif kind == "accept":

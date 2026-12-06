@@ -486,7 +486,8 @@ PYCTX
   goal_msg=""
   if [ -n "$current_task" ] && [ -n "${SESSION_ID:-}" ]; then
     hold_args=(goal hold "$current_task" --session "$SESSION_ID")
-    if [ -n "${TRANSCRIPT_PATH:-}" ] && [ -f "$TRANSCRIPT_PATH" ]; then
+    # handed over but unreadable: still passed, so the runtime sees "could not look" and lets go
+    if [ -n "${TRANSCRIPT_PATH:-}" ]; then
       hold_args+=(--transcript "$TRANSCRIPT_PATH")
     fi
     gout="$(cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" "${hold_args[@]}" 2>/dev/null)"
