@@ -182,6 +182,7 @@ install_file "$EAOS_DIR/eaos/runtime/eaos_rules.py" "$CONFIG_DIR/bin/eaos_rules.
 install_file "$EAOS_DIR/eaos/runtime/eaos_reach.py" "$CONFIG_DIR/bin/eaos_reach.py"
 install_file "$EAOS_DIR/eaos/runtime/eaos_ask.py" "$CONFIG_DIR/bin/eaos_ask.py"
 install_file "$EAOS_DIR/eaos/runtime/eaos_roles.py" "$CONFIG_DIR/bin/eaos_roles.py"
+install_file "$EAOS_DIR/eaos/runtime/eaos_see.py" "$CONFIG_DIR/bin/eaos_see.py"
 chmod +x "$CONFIG_DIR/bin/eaos" "$CONFIG_DIR/bin/eaos-hook.sh"
 
 # ---------------------------------------------------------------------------------------
@@ -193,7 +194,7 @@ okc=0; bad=0
 chk() { if [ -e "$1" ]; then okc=$((okc + 1)); else printf "  \033[0;31m✗ MISSING\033[0m %s\n" "$1"; bad=$((bad + 1)); fi; }
 chk "$COMMANDS_DIR/agentic-os.md"
 for a in eaos-builder eaos-reader eaos-checker; do chk "$AGENTS_DIR/$a.md"; done
-chk "$CONFIG_DIR/routing.yaml"; chk "$CONFIG_DIR/bin/eaos"; chk "$CONFIG_DIR/bin/eaos-hook.sh"; chk "$CONFIG_DIR/bin/eaos_ledger.py"; chk "$CONFIG_DIR/bin/eaos_rules.py"; chk "$CONFIG_DIR/bin/eaos_reach.py"; chk "$CONFIG_DIR/bin/eaos_ask.py"; chk "$CONFIG_DIR/bin/eaos_roles.py"; chk "$SKILL_DIR/SKILL.md"
+chk "$CONFIG_DIR/routing.yaml"; chk "$CONFIG_DIR/bin/eaos"; chk "$CONFIG_DIR/bin/eaos-hook.sh"; chk "$CONFIG_DIR/bin/eaos_ledger.py"; chk "$CONFIG_DIR/bin/eaos_rules.py"; chk "$CONFIG_DIR/bin/eaos_reach.py"; chk "$CONFIG_DIR/bin/eaos_ask.py"; chk "$CONFIG_DIR/bin/eaos_roles.py"; chk "$CONFIG_DIR/bin/eaos_see.py"; chk "$SKILL_DIR/SKILL.md"
 for c in "$EAOS_DIR"/eaos/checklists/*.md; do chk "$CONFIG_DIR/checklists/$(basename "$c")"; done
 leftover="$(find "$AGENTS_DIR" -maxdepth 1 -name 'agency-*.md' 2>/dev/null | wc -l | tr -d ' ')"
 printf "  \033[0;32m✓\033[0m %s files present; legacy agency-agents remaining: %s\n" "$okc" "$leftover"
