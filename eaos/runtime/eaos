@@ -3563,16 +3563,20 @@ def _handoff_gate(args):
                  for v in applied["violations"]]
     return {"files": files, "problems": problems, "checks": ran}
 
-def _unverdicted(state):
+def _unverdicted(state, scenarios=False):
     """The criteria the task declared that have no verdict yet, in order: what `finish` must
-    still be given. The checker's own ids (CHK-1, P-nnn) are not the lead's to answer."""
+    still be given. The checker's own ids (CHK-1, P-nnn) are not the lead's to answer.
+    scenarios: where no checker runs, the lead wrote the scenarios and grades them too."""
     done = state.get("criteria") or {}
     declared = list(state.get("criteria_ids") or []) or sorted(state.get("criteria_text") or {})
-    return [c for c in declared if c not in done and c != "CHK-1" and not re.match(r"^P-\d+$", c)]
+    left = [c for c in declared if c not in done and c != "CHK-1" and not re.match(r"^P-\d+$", c)]
+    return left + ([s for s in state.get("scenarios") or [] if s not in done] if scenarios else [])
 
 def _verdict_flags(ids):
-    """The flags that give each id its verdict, in the form `finish` takes them."""
-    return " ".join(f'--verdict "{i}=verified: <what ran, what happened>"' for i in ids)
+    """The flags that give each id its verdict, in the form `finish` takes them. A scenario's
+    `verified` names the passing check that ran it, as `eaos scenario grade` requires."""
+    return " ".join(f'--verdict "{i}=verified@<check id>: <what ran, what happened>"' if re.match(r"^S-\d+$", i)
+                    else f'--verdict "{i}=verified: <what ran, what happened>"' for i in ids)
 
 def handoff_message(u, status, pre, assumed, not_done, next_line=None):
     """A unit's final message, built by the runtime: the unit returns it unchanged and the lead
@@ -6767,6 +6771,10 @@ def gate_run(args):
                                          f"already failed: say whether what it held then added failures", 200))
                  for p in claimed]
     critical = R.critical_hits(files + reach + coupled_files + outside, repo.get("critical"))
+    # Scenarios send the work to a checker only when a builder built it: where the lead built it,
+    # the lead wrote them and grades them with evidence, like the criteria.
+    built = any(u.get("kind") in WRITING_KINDS and u.get("status") != "cancelled"
+                and (u.get("handoff") or {}).get("kind") == "ready" for u in (state.get("units") or {}).values())
     # Size alone is answered by evidence: a test check that passed on this tree (and a look, for a
     # change a browser shows). Whatever else asks for the checker still does.
     size_covered = look_first = False
@@ -6776,7 +6784,7 @@ def gate_run(args):
         size_covered, look_first, cover_note = size_cover(load_state(args.id), files, current)
     required, reasons, level = R.decide_checker(
         len(files), ch["lines"], repo.get("checker_when"), critical, coupled_files, bool(unknown),
-        applied["check"], len(state.get("scenarios", [])), is_git,
+        applied["check"], len(state.get("scenarios", [])) if built else 0, is_git,
         size_covered=size_covered or look_first)
     if unknown:     # name what could not be looked at, where the general reason stood
         named = "reach unknown: " + ", ".join(unknown)
@@ -6977,7 +6985,7 @@ def gate_run(args):
             print("verdicts passed to finish were not recorded: the checker graded this task")
     else:
         _record_inline_verdicts(args.id, verdicts)
-        left = _unverdicted(load_state(args.id))
+        left = _unverdicted(load_state(args.id), scenarios=True)
         if left:        # finish was called before any proof, as the front door says: now the proof is the lead's
             print(_one_line(f"VERDICTS NEEDED: {args.id}. No checker runs on this change, so the proof is yours. "
                             f"Run what shows {', '.join(left)}, then: eaos finish {args.id} {_verdict_flags(left)}", 900))
@@ -7012,9 +7020,13 @@ def _record_inline_verdicts(task_id, verdicts):
         verdict, _, cite = verdict.partition("@")        # AC-1=verified@0007-see: what it showed
         if not cid.strip() or not verdict.strip() or not evidence.strip():
             die('finish: --verdict needs AC-n=verified|failed|...: "what ran and what happened"', 2)
-        r = subprocess.run(me + ["verify", task_id, "--criterion", cid.strip(), "--verdict",
-                                 verdict.strip(), "--evidence", evidence.strip()]
-                           + (["--check", cite.strip()] if cite.strip() else []),
+        if re.match(r"^S-\d+$", cid.strip()):     # a scenario is graded the way `scenario grade` grades it
+            argv = ["scenario", "grade", task_id, cid.strip(), "--verdict", verdict.strip(),
+                    "--evidence", evidence.strip()]
+        else:
+            argv = ["verify", task_id, "--criterion", cid.strip(), "--verdict", verdict.strip(),
+                    "--evidence", evidence.strip()]
+        r = subprocess.run(me + argv + (["--check", cite.strip()] if cite.strip() else []),
                            capture_output=True, text=True)
         if r.returncode != 0:
             sys.stdout.write(r.stdout)

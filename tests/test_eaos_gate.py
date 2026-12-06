@@ -500,13 +500,26 @@ class TestGateDecides(GateCase):
         self.assertIn("CHECKER REQUIRED", out)
         self.assertNotIn("CHK-1", self.state()["criteria"])
 
-    def test_scenarios_send_the_task_to_the_checker(self):
+    def test_scenarios_the_lead_wrote_for_its_own_work_are_graded_by_the_lead(self):
+        # Before: any scenario sent the task to a checker. Now only a builder's work goes there;
+        # where the lead built it (no units) the lead wrote the scenarios and grades them, with
+        # the evidence a criterion needs: `verified` still names a passing check that ran it.
         self.start("--scenario", "t | g | w | th")
         self.write("src/lonely.ts", "export const alone = 2\n")
-        rc, out, err = self.finish()
+        rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
-        self.assertIn("1 scenario(s) need a checker's verdict", out)
-        self.assertIn("scenarios: eaos scenario list T-001 --for checker", out)
+        self.assertNotIn("CHECKER REQUIRED", out)
+        self.assertIn("VERDICTS NEEDED: T-001.", out)
+        self.assertIn('--verdict "S-001=verified@<check id>: <what ran, what happened>"', out)
+        self.assertEqual(self.state()["gate"]["checker"], {"required": False})
+        rc, out, err = self.finish("--verdict", "S-001=verified: read the code")      # no check named: refused as before
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("`verified` needs --check", err)
+        last = self.state()["checks"][-1]           # a check the gate ran, passed on this tree
+        ref = f"{last['seq']:04d}-{last['category']}"
+        rc, out, err = self.finish("--verdict", f"S-001=verified@{ref}: the test ran it and passed")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["criteria"]["S-001"]["verdict"], "verified")
 
     def test_history_coupling_sends_the_work_to_the_checker_with_the_file_on_the_list(self):
         for i in range(6):

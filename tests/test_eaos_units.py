@@ -614,6 +614,29 @@ class Handoff(UnitCase):
         self.assertIn("CHECKER REQUIRED", out)
         self.assertNotIn("VERDICTS NEEDED", out)
 
+    def test_a_builder_built_change_with_scenarios_goes_to_the_checker(self):
+        # the lead wrote the scenarios for its own work and grades them (see the gate tests);
+        # where a builder built it they are a holdout, and only a checker grades them
+        t = self.start("--scenario", "t | g | w | th")
+        self.unit(t, "--decided", "none")
+        self.write("src/plan.ts", "export const plan = 2\n")
+        self.assertEqual(self.eaos("unit", "handoff", t, "U-001", "--ready")[0], 0)
+        rc, out, err = self.eaos("finish", t)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertIn("1 scenario(s) need a checker's verdict", out)
+        self.assertIn(f"scenarios: eaos scenario list {t} --for checker", out)
+
+    def test_a_unit_that_never_reached_ready_does_not_make_it_a_builders_change(self):
+        t = self.start("--scenario", "t | g | w | th")
+        self.unit(t, "--decided", "none")
+        self.assertEqual(self.eaos("unit", "cancel", t, "U-001", "--reason", "the lead builds it")[0], 0)
+        self.write("src/plan.ts", "export const plan = 2\n")
+        rc, out, err = self.eaos("finish", t)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("VERDICTS NEEDED", out)
+        self.assertIn("S-001", out)
+
     def test_finish_names_each_criterion_still_without_a_verdict_and_the_flag_for_it(self):
         t = self.start("--criterion", "AC-2: the plan shows on the page")
         self.unit(t, "--decided", "none")
