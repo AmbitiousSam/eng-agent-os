@@ -6234,13 +6234,22 @@ def gate_begin(task_id, planned, learn=None, created=False):
     if problem:
         lines.append(_rules_problem_line(problem))
     planned, path_lines = _planned_here(R, X, planned)
-    fresh, before = None, load_state(task_id)
+    fresh, before, item_start = None, load_state(task_id), None
     if not (before.get("gate") or {}).get("on"):
         fresh = {"on": True, "baseline": X.baseline(), "at": now_iso(), "rules_hash": _rules_hash(X),
                  "user_rules": _user_rules_now(R, repo, user)}
         if not created:
             now = _safe_start_snapshot()
-            if not before.get("start_snapshot") or not now:
+            # An item of a goal is created with the lock, before the items ahead of it do their work. Its
+            # start call is its real start: nothing of its own exists yet (no unit, verdict or check), so the
+            # starting snapshot is taken now, as a fresh task's is, and the earlier items' uncommitted
+            # work is "already modified before this task began", not late. Anything else stays strict.
+            fresh_item = (isinstance(before.get("goal"), str) and not before.get("units") and now
+                          and not any((c or {}).get("verdict") for c in (before.get("criteria") or {}).values())
+                          and not before.get("checks"))
+            if fresh_item:
+                item_start = now
+            elif not before.get("start_snapshot") or not now:
                 fresh["late"] = "unknown"
             elif now != before["start_snapshot"]:
                 fresh["late"] = "changed"
@@ -6251,6 +6260,8 @@ def gate_begin(task_id, planned, learn=None, created=False):
         turned_on = bool(fresh) and not (state.get("gate") or {}).get("on")
         if turned_on:
             state["gate"] = fresh
+            if item_start:
+                state["start_snapshot"] = item_start
         base = state["gate"].get("baseline") or {}
         late = LATE.get(state["gate"].get("late"))
         save_state(task_id, state)
@@ -6894,6 +6905,10 @@ def gate_run(args):
         if isinstance(state.get("goal"), str):
             tail.append("  this task is an item of a goal: also pass on every line finish prints from \"GOAL \" "
                         "on. They are for the lead; you do not act on them")
+        if not any(evidence_status(load_state(args.id), cat, current)[0] == "pass" for cat in CHECK_CATEGORIES):
+            tail.insert(0, f"  no check has passed on this tree: run the project's checks through `eaos check "
+                           f"{args.id} --category test --cmd \"<command>\"` before `eaos finish`, which refuses "
+                           f"otherwise")
         tail = see_lines(args.id, files) + tail         # outside the cap, before the closing lines
         cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(context_lines("  "))
         for line in _capped(notes + out, cap) + tail:

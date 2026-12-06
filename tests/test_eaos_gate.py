@@ -397,6 +397,25 @@ class TestGateDecides(GateCase):
         self.assertIn("check lint failed", out)
         self.assertEqual(self.state()["status"], "active")
 
+    def test_a_checker_is_told_to_run_the_checks_when_none_has_passed_on_this_tree(self):
+        self.set_rules(checks=[])                   # nothing in the rules file applies: the gate runs no check
+        self.commit("no checks")
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)
+        self.assertIn("checks the gate ran: none", out)
+        run_line = [ln for ln in out.splitlines() if "--category test --cmd" in ln]
+        self.assertEqual(len(run_line), 1, out)
+        self.assertIn("eaos check T-001 --category test --cmd", run_line[0])
+        self.assertIn("before `eaos finish`", run_line[0])
+        self.assertLess(out.index(run_line[0]), out.index("then record the check itself"))   # before the closing lines
+        self.eaos("check", "T-001", "--category", "test", "--cmd", "true")
+        rc, out, err = self.finish("--verdict", self.OK)       # a check passed on this tree: the line is gone
+        self.assertNotIn("--category test --cmd", out)
+
     def test_a_change_over_the_size_limit_needs_the_checker(self):
         self.start()
         for i in range(4):
@@ -406,6 +425,7 @@ class TestGateDecides(GateCase):
         self.assertIn("CHECKER REQUIRED: T-001 (level internal). size: 4 files", out)
         self.assertIn("criteria: AC-1: it works", out)
         self.assertIn("--criterion CHK-1", out)
+        self.assertNotIn("eaos check T-001 --category test --cmd", out)     # checks passed: nothing to tell
         st = self.state()
         self.assertEqual((st["stakes"], st["status"]), ("internal", "active"))
         self.assertIn("CHK-1", st["criteria_ids"])
@@ -1080,20 +1100,34 @@ class TestTheGateTurnedOnLate(GateCase):
         self.late(out, "edits made before this task's gate was turned on cannot be ruled out")
 
     def test_an_item_of_a_goal_is_checked_but_not_handed_the_other_items_files(self):
+        # `goal lock` creates every item task up front, so an item is created before the items ahead of it
+        # do their work. Its own start call is its real start: with no unit, verdict or check of its own it
+        # takes its starting snapshot now, and the earlier item's uncommitted work is "already modified before
+        # this task began", not late. (An item that already has a verdict or check stays strict: see below.)
         self.eaos("task", "new", "an item of a goal")
         st = dict(self.state(), goal="T-000")
         with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json"), "w") as f:
             json.dump(st, f)
         self.write("src/other.ts", "the item before this one\n")       # another item's work, not committed
-        self.eaos("rules", "T-001", "--paths", "src/lonely.ts")
+        out = self.eaos("rules", "T-001", "--paths", "src/lonely.ts")[1]
+        self.assertNotIn("checker will run", out)
+        self.assertNotIn("late", self.state()["gate"])
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
-        self.assertEqual(rc, 1, out + err)
-        self.late(out, "the code changed in this task before its gate was turned on")
-        # src/other.ts is not handed over, by any reason; what stands beside the change is
-        self.assertEqual(self.places(out), ["P-001 src/plan.ts (beside lonely.ts, not changed)",
-                                            "P-002 src/user.ts (beside lonely.ts, not changed)"], out)
-        self.assertIn("1 path(s) already modified before this task began were not judged: src/other.ts", out)
+        self.assertNotIn("reach unknown", out)
+        self.assertNotIn("before its gate was turned on", out)
+        self.assertNotIn("src/other.ts", "".join(self.places(out)))
+        self.assertIn("1 path(s) already modified before this task began were not judged: src/other.ts", out + err)
+
+    def test_an_item_that_already_has_work_of_its_own_stays_strict_about_a_late_gate(self):
+        self.eaos("task", "new", "an item of a goal")
+        st = dict(self.state(), goal="T-000", checks=[{"id": "0001-test", "category": "test", "exit": 0}])
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json"), "w") as f:
+            json.dump(st, f)
+        self.write("src/other.ts", "work done before the gate was turned on\n")
+        out = self.eaos("rules", "T-001", "--paths", "src/lonely.ts")[1]
+        self.assertIn("the code changed since this task was created, so the checker will run", out)
+        self.assertEqual(self.state()["gate"]["late"], "changed")
 
     def test_the_start_call_of_a_new_task_is_never_late(self):
         self.write("src/other.ts", "someone else\n")
