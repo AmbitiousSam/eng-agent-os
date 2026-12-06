@@ -86,6 +86,7 @@ adapters:
     gate_checks_and_learned_rules: enforced   # eaos finish runs eaos.rules.json checks and learned rules; refuses on a broken one
     checker_required_by_rule: enforced    # eaos finish decides by size, critical path and reach; needs P-nnn and CHK-1 verdicts
     check_evidence_bound_to_snapshot: enforced   # eaos check + unit handoff + verify --require
+    browser_look_bound_to_snapshot: measured   # eaos see: a Chromium-family browser already installed; recorded, never required
     bootstrap_loaded_once: advisory       # the command says not to re-run it; nothing prevents expansion
     unit_state_reaches_completion: enforced      # blocked/stale/active units and void evidence refuse --require
     model_per_unit_kind: enforced         # spawn hook -> eaos spawn --model --unit; a spawn that names no unit is not checked

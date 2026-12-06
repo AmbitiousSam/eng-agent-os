@@ -36,7 +36,7 @@ sources: [agents/verifier.md, commands/agentic-os.md (Step 10), orchestrator/loo
 - A criterion that is a number invites gaming. Name the cheapest way to move it without the work (suppression, config, skipped tests, a helper that launders the forbidden thing), check whether that happened, and count escape hatches before and after. A quiet linter is not evidence of the work the rule exists for.
 
 ## Scenarios (holdouts the maker never saw)
-- `verified` on a scenario names the executed check that exercised it (`--check <id>`). Reading a diff proves shape, not behaviour: grade `manual_confirmation_required` and say what a human must try.
+- `verified` on a scenario names the executed check or look that exercised it (`--check <id>`; a look is `eaos see`, which uses a browser already on the machine and installs nothing). Reading a diff proves shape, not behaviour: grade `manual_confirmation_required` and say what a human must try.
 - One grade per scenario with its OWN evidence: the test or command that exercised that scenario and the observed result. The runtime refuses evidence shared between scenarios.
 - Leaning on the maker's tests is allowed only after you broke the code and saw that test fail (mutation check); say which mutation.
 - `eaos scenario list <task> --for checker` lists end-to-end expectations written at intake

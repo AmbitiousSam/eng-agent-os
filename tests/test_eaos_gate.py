@@ -34,7 +34,7 @@ class GateCase(unittest.TestCase):
         # Never the developer's git configuration: neither for the git these tests run nor for
         # the git the runtime runs (it inherits this environment).
         self.env = dict(os.environ, EAOS_USER_HOME=os.path.join(self.tmp.name, "userhome"),
-                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", EAOS_BROWSER="")
         for k in ("EAOS_SESSION_ID", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF",
                   "GIT_DIFF_OPTS"):
             self.env.pop(k, None)

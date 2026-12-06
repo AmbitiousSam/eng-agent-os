@@ -1878,11 +1878,18 @@ def _who_failed(state):
     return "checker" if ((state.get("gate") or {}).get("checker") or {}).get("required") else "verdict"
 
 def cmd_verify(args):
+    if args.check and (args.require or args.bulk):
+        die("verify: --check goes with one --criterion and --verdict verified", 2)
     if args.require:
         state = load_state(args.id)
         ok, reason, manual, unresolved = require_status(state)
         waivers = waived_units(state)
         print_criteria_table(state)
+        for cid, c in sorted((state.get("criteria") or {}).items()):
+            if isinstance(c, dict) and c.get("check") and c.get("verdict") == "verified" \
+                    and not passing_check(state, c["check"]):
+                print(f"NOTE: {cid} cites {c['check']}, which does not pass against the code as it is now (an "
+                      f"edit came after it): run it again and grade {cid} again")
         if not ok:
             print(f"UNVERIFIED: {reason}")
             sys.exit(1)
@@ -1949,12 +1956,28 @@ def cmd_verify(args):
 
     verdict = canonicalize_verdict(args.verdict)
     reject_deferral_evidence(args.criterion, verdict, args.evidence)
+    cited, no_look = None, False
+    if args.check:
+        if verdict != "verified":
+            die("verify: --check names what showed a `verified`; leave it out for any other verdict", 2)
+        cited = passing_check(load_state(args.id), args.check)
+        if not cited:
+            die(f"verify: check '{args.check}' is not a passing check against the current code (missing, "
+                f"failed, unstable, unavailable, from before an edit, or a look with no `wait` step). next: run "
+                f"it again and cite the new id; if it cannot run, the verdict is manual_confirmation_required", 2)
+    elif verdict == MANUAL_CONFIRMATION_VERDICT:
+        st0 = load_state(args.id)
+        try:    # measured, never a refusal: a person is asked to try what a browser here could have shown
+            no_look = bool(_see_ui(st0.get("paths")) and _mod("eaos_see").find_browser()
+                           and not any(c.get("category") == SEE_CATEGORY for c in st0.get("checks", [])))
+        except Exception:
+            no_look = False
     with task_lock(args.id):
         state = load_state(args.id)
         fp = compute_request_fingerprint(
             "verify", args.id,
             [("criterion", args.criterion), ("verdict", verdict),
-             ("evidence", args.evidence)],
+             ("evidence", args.evidence)] + ([("check", args.check)] if args.check else []),
         )
         idempotency_guard(state, args.idempotency_key, fp, "verify", args.id)
         if state.get("status") == "blocked":
@@ -1964,10 +1987,18 @@ def cmd_verify(args):
         state.setdefault("criteria", {})[args.criterion] = {
             "verdict": verdict, "evidence": args.evidence, "at": ts,
             "seq": next_seq(state),
+            **({"check": args.check} if cited else {}), **({"no_look": True} if no_look else {}),
         }
         if verdict == "failed":
             note_caught(state, _who_failed(state), f"{args.criterion} ({args.evidence})")
-        out = f"OK: {args.criterion} = {verdict}"
+        out = f"OK: {args.criterion} = {verdict}" + (f" (cites {args.check})" if cited else "")
+        if cited and (cited.get("see") or {}).get("served_by") == "running":
+            out += ("\nnote: that look used a server it did not start, so it cannot say the page came from "
+                    "this code")
+        if no_look:
+            out += (f"\nnext: a browser is on this machine and nothing has looked: eaos see {args.id} --url "
+                    f"http://localhost:<port>/<page> --serve \"<start command>\" --step \"wait <text>\" can turn "
+                    f"this into a verdict")
         idempotency_record(state, args.idempotency_key, fp, out)
         save_state(args.id, state)
         warroom_log(args.id, f"[{ts}] VERIFY criterion={args.criterion} "
@@ -2752,6 +2783,8 @@ SEE_CATEGORY = "see"    # a record among the checks that `eaos see` writes; neve
 SEE_TOTAL_SECONDS = 80  # the whole verb, the first snapshot included: with one --timeout (30 at most) on top
                         # it stays under a host's 120 s command limit, so the browser is always stopped by us
 SEE_TEXT_SHOWN = 1500
+SEE_UI_FILES = (".html", ".htm", ".css", ".scss", ".sass", ".less", ".jsx", ".tsx", ".vue", ".svelte", ".astro")
+                        # files a browser shows; a project names its own in .eaos/config.json: "see_ui_ext"
 BOARD_TYPES = ("claim", "finding", "decision", "risk", "question")
 BOARD_STATUSES = ("active", "resolved", "disproven", "superseded")
 BOARD_SUMMARY_MAX = 400
@@ -3181,6 +3214,41 @@ def evidence_status(state, category, current_snapshot):
     if not rec.get("stable"):
         return "unstable", rec
     return ("pass" if rec.get("exit") == 0 else "fail"), rec
+
+def passing_check(state, ref):
+    """The record a verdict cites (`0012-test`, `0007-see`, `12`) when it passed against the code
+    as it is now; otherwise None. A look that held no `wait` step asserted nothing and passes
+    nothing."""
+    m = re.match(r"^0*(\d+)", ref or "")
+    rec = next((c for c in state.get("checks", []) if m and c.get("seq") == int(m.group(1))), None)
+    cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+    if (not rec or rec.get("unavailable") or rec.get("exit") != 0 or not rec.get("stable")
+            or rec.get("snapshot_after") != compute_snapshot(cfg)):
+        return None
+    if rec.get("category") == SEE_CATEGORY and not int((rec.get("see") or {}).get("asserted") or 0):
+        return None
+    return rec
+
+def _see_ui(paths):
+    cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+    ext = cfg.get("see_ui_ext")
+    ext = tuple(str(x).lower() for x in ext) if isinstance(ext, list) and ext else SEE_UI_FILES
+    return any(str(p).lower().endswith(ext) for p in paths or [])
+
+def see_lines(task_id, files, lead=False):
+    """One short line, said only when the change is one a browser shows (files=None: always). It
+    says which case holds on this machine. lead: the reader records its own verdicts at finish."""
+    if files is not None and not _see_ui(files):
+        return []
+    try:
+        found = _mod("eaos_see").find_browser()
+    except Exception as e:
+        return [f"  whether a browser is on this machine could not be told ({type(e).__name__})"]
+    if not found:
+        return ["  no Chrome, Chromium, Edge or Brave here: what only a browser shows is manual_confirmation_required"]
+    how = (f"then --verdict \"AC-n=verified@<id>: <what it showed>\"" if lead else "cite it with --check <id>")
+    return [f"  a browser is here: eaos see {task_id} --url http://localhost:<port>/<page> --serve \"<start "
+            f"command>\" --step \"wait <text>\"; {how}"]
 
 def valid_evidence(state, category, current_snapshot):
     status, rec = evidence_status(state, category, current_snapshot)
@@ -4527,12 +4595,7 @@ def cmd_scenario(args):
                     "EXECUTED this scenario and passed against the current code. If you only read "
                     "the code, grade it manual_confirmation_required (say what a human must try) "
                     "or blocked.", 2)
-            m = re.match(r"^0*(\d+)", args.check)
-            st0 = load_state(args.id)
-            rec = next((c for c in st0.get("checks", []) if m and c.get("seq") == int(m.group(1))), None)
-            cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
-            if (not rec or rec.get("unavailable") or rec.get("exit") != 0 or not rec.get("stable")
-                    or rec.get("snapshot_after") != compute_snapshot(cfg)):
+            if not passing_check(load_state(args.id), args.check):
                 die(f"scenario grade: check '{args.check}' is not a passing check against the current "
                     f"code (missing, failed, unstable, unavailable, or from before an edit)", 2)
         with task_lock(args.id):
@@ -5103,7 +5166,7 @@ def goal_accept_lines(gid, state):
             f"  when every line is graded and none failed: {me} finish {gid} (it closes the goal), and end your "
             f"reply with every line it prints; if anything failed, do not run it: say which and why"]
     cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(ctx)
-    return head + _capped(body, cap) + tail
+    return head + _capped(body, cap) + see_lines(gid, None) + tail
 
 def goal_next_lines(gid, state, closed=None, brief=False):
     """What a lead reads to carry a goal on: after the lock, from `goal next`, after an item
@@ -6822,6 +6885,7 @@ def gate_run(args):
         if isinstance(state.get("goal"), str):
             tail.append("  this task is an item of a goal: also pass on every line finish prints from \"GOAL \" "
                         "on. They are for the lead; you do not act on them")
+        tail = see_lines(args.id, files) + tail         # outside the cap, before the closing lines
         cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(context_lines("  "))
         for line in _capped(notes + out, cap) + tail:
             print(line)
@@ -6837,6 +6901,8 @@ def gate_run(args):
         if left:        # finish was called before any proof, as the front door says: now the proof is the lead's
             print(_one_line(f"VERDICTS NEEDED: {args.id}. No checker runs on this change, so the proof is yours. "
                             f"Run what shows {', '.join(left)}, then: eaos finish {args.id} {_verdict_flags(left)}", 900))
+            for ln in see_lines(args.id, files, lead=True):
+                print(ln.strip())
             print("Nothing was reported or closed.")
             sys.exit(1)
     for r in R.flagged(rules):
@@ -6863,10 +6929,12 @@ def _record_inline_verdicts(task_id, verdicts):
     for v in verdicts or []:
         cid, _, rest = v.partition("=")
         verdict, _, evidence = rest.partition(":")
+        verdict, _, cite = verdict.partition("@")        # AC-1=verified@0007-see: what it showed
         if not cid.strip() or not verdict.strip() or not evidence.strip():
             die('finish: --verdict needs AC-n=verified|failed|...: "what ran and what happened"', 2)
         r = subprocess.run(me + ["verify", task_id, "--criterion", cid.strip(), "--verdict",
-                                 verdict.strip(), "--evidence", evidence.strip()],
+                                 verdict.strip(), "--evidence", evidence.strip()]
+                           + (["--check", cite.strip()] if cite.strip() else []),
                            capture_output=True, text=True)
         if r.returncode != 0:
             sys.stdout.write(r.stdout)
@@ -7049,6 +7117,7 @@ def build_parser():
                                "and 'fail'->failed are accepted for compatibility but "
                                "always persisted as the canonical value (fix 3).")
     p_verify.add_argument("--evidence", default=None)
+    p_verify.add_argument("--check", default=None, help="id of a check or look that showed it, e.g. 0007-see")
     p_verify.add_argument("--require", action="store_true")
     p_verify.add_argument("--bulk", action="store_true")
     p_verify.add_argument("--idempotency-key", dest="idempotency_key", default=None)

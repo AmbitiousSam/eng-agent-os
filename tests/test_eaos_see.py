@@ -315,5 +315,59 @@ class TestSeeVerb(SeeCase):
         self.assertEqual(rc, 0, out + err)
 
 
+class TestCitingALook(SeeCase):
+    def verify(self, verdict, evidence, *extra):
+        return self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", verdict, "--evidence", evidence, *extra)
+
+    def test_a_verdict_cites_a_look_only_while_it_holds_for_the_code(self):
+        self.start(paths="site/index.html")
+        self.write("site/index.html", PAGE + "<p>changed</p>\n")
+        browser = self.env["EAOS_BROWSER"]
+
+        rc, out, err = self.finish()                                  # no checker on a change this small
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("VERDICTS NEEDED", out)
+        self.assertIn("a browser is here", out)
+        self.assertIn("verified@", out)
+        self.env["EAOS_BROWSER"] = ""
+        self.assertIn("no Chrome, Chromium, Edge or Brave", self.finish()[1])
+        rc, out, err = self.verify("manual_confirmation_required", "open site/index.html on a phone and submit the form")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("next:", out)
+        self.assertNotIn("no_look", self.state()["criteria"]["AC-1"])
+        self.env["EAOS_BROWSER"] = browser
+        rc, out, err = self.verify("manual_confirmation_required", "open site/index.html on a phone and submit the form")
+        self.assertIn("next:", out)                                   # a browser is here and nothing looked
+        self.assertTrue(self.state()["criteria"]["AC-1"]["no_look"])
+
+        ref = self.ref(self.see("--file", "site/index.html", "--step", "wait Sign in")[1])
+        rc, out, err = self.verify("verified", "the page shows the sign-in form", "--check", ref)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"cites {ref}", out)
+        self.assertEqual(self.state()["criteria"]["AC-1"]["check"], ref)
+
+        empty = self.ref(self.see("--file", "site/index.html")[1])    # a look that asserted nothing
+        rc, out, err = self.verify("verified", "the page loads", "--check", empty)
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("next:", err)
+        self.assertEqual(self.verify("failed", "the form is missing", "--check", ref)[0], 2)
+        self.assertEqual(self.eaos("verify", "T-001", "--require", "--check", ref)[0], 2)
+        rc, out, err = self.finish("--verdict", "AC-1=verified@9999-see: the page shows the form")
+        self.assertEqual(rc, 2, out + err)                            # the @id reached verify --check
+        self.assertIn("is not a passing check", err)
+
+        self.write("site/index.html", PAGE + "".join(f"<p>line {i}</p>\n" for i in range(170)))
+        rc, out, err = self.verify("verified", "the page shows the sign-in form", "--check", ref)
+        self.assertEqual(rc, 2, out + err)                            # the look is from before the edit
+        out = self.eaos("verify", "T-001", "--require")[1]
+        self.assertIn(f"NOTE: AC-1 cites {ref}", out)
+
+        rc, out, err = self.finish()                                  # big enough for a checker now
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("eaos-checker", out)
+        self.assertIn("a browser is here", out)
+        self.assertIn("eaos finish T-001", [ln for ln in out.splitlines() if ln.strip()][-1])
+
+
 if __name__ == "__main__":
     unittest.main()
