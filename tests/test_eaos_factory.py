@@ -221,5 +221,96 @@ class TestDesignDecisions(GoalCase):
         self.assertNotIn("Decision", self.eaos("goal", "status", g2)[1])
 
 
+class TestGoalSaysWhatIsNext(GoalCase):
+    def test_each_close_names_the_next_step_and_acceptance_is_one_command(self):
+        long_intent = INTENT + "".join(f"- A-{n} " + "long acceptance line " * 18 + "\n" for n in range(2, 27))
+        gid = self.goal()
+        self.old_lock(gid, long_intent)
+        a = self.item(gid, "expiry", "R-1", "--honours", "D-1")
+        b = self.item(gid, "404s", "R-2", "--after", a)
+
+        rc, out, err = self.eaos("goal", "next")                 # no id: the one open goal
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("spawn budget (live", out)
+        self.assertIn(f"NEXT: {a} [build] expiry", out)
+        self.assertIn("  - R-1 Links expire after 7 days.", out)
+        self.assertIn("honours: D-1", out)
+        self.assertIn(f"rules {a} --paths FILES", out)
+        self.assertNotIn("fresh context", out)
+        self.assertEqual(self.eaos("goal", "accept", gid)[0], 3)
+
+        rc, out, err = self.close_item(a)
+        self.assertIn(rc, (0, 3), out + err)
+        self.assertIn(f"GOAL {gid}: 1/2 items closed ({a} verified). For the lead", out)
+        self.assertIn(f"NEXT: {b} [build] 404s", out)
+        rc, out, err = self.close_item(b)
+        self.assertIn(f"GOAL {gid}: 2/2 items closed", out)
+        self.assertIn(f"goal accept {gid} and do what it prints", out)
+        self.assertNotIn("ACCEPTANCE NEEDED", out)               # the brief is the checker's to fetch
+
+        rc, out, err = self.eaos("goal", "next", gid)            # the lead asking again gets the same one line
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("ACCEPTANCE NEEDED", out)
+        rc, out, err = self.eaos("goal", "accept", gid)
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(out.startswith(f"ACCEPTANCE NEEDED: {gid}"), out)
+        self.assertIn("    A-1: An 8-day-old link does not redirect.", out)
+        self.assertIn("    D-1: Expiry is computed at read time", out)
+        self.assertIn("more line(s) not shown", out)             # the long contract was cut ...
+        last = [ln for ln in out.splitlines() if ln.strip()][-1]
+        self.assertIn(f"finish {gid}", last)                     # ... and the closing line was not
+
+        self.grade(gid, "A-1", "failed")
+        out = self.eaos("goal", "accept", gid)[1]
+        self.assertIn("A-1: An 8-day-old link does not redirect. (was failed: grade it again)", out)
+        self.assertNotIn("stands: A-1", out)
+        for n in range(1, 27):
+            self.grade(gid, f"A-{n}")
+        out = self.eaos("goal", "accept", gid)[1]
+        self.assertIn("ACCEPTANCE NEEDED", out)                  # D-1 is still to grade
+        self.assertIn("stands: A-1", out)
+        self.grade(gid, "D-1")
+        rc, out, err = self.eaos("goal", "accept", gid)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"ACCEPTANCE GRADED: {gid}", out)
+
+        self.goal("A second goal")
+        rc, out, err = self.eaos("goal", "next")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("name the goal", err)
+
+    def test_a_goal_that_cannot_go_on_says_why_and_never_says_next(self):
+        gid = self.goal()
+        path = self.outside("intent.md", INTENT)
+        self.eaos("goal", "intent", gid, "--file", path)
+        rc, out, err = self.eaos("goal", "next", gid)
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn(f"NOT LOCKED: {gid}", out)
+        self.eaos("goal", "lock", gid)
+        rc, out, err = self.eaos("goal", "next", gid)
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn(f"NO ITEMS: {gid}", out)
+
+        a = self.item(gid, "expiry", "R-1")
+        rc, out, err = self.close_item(a, "blocked")             # closes without a pass
+        self.assertIn(f"GOAL {gid}: 1/1 items closed", out)
+        self.assertIn("BLOCKED: no item is ready", out)
+        self.assertIn("--kind fix", out)
+        self.assertNotIn("NEXT:", out)
+
+        c = self.item(gid, "fix: expiry", "R-1", kind="fix")
+        rc, out, err = self.eaos("episode", "close", c, "--abandon", "--reason", "not needed after all")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"GOAL {gid}: 2/2 items closed", out)      # an abandoned item is said too
+        self.assertIn("BLOCKED: no item is ready", out)
+
+        # an item whose state is gone: the close of another says it could not look, never nothing
+        d = self.item(gid, "fix again", "R-1", kind="fix")
+        e = self.item(gid, "404s", "R-2")
+        os.remove(os.path.join(self.cwd, ".eaos", d, "state.json"))
+        rc, out, err = self.close_item(e)
+        self.assertIn(f"GOAL {gid}:", out)
+
+
 if __name__ == "__main__":
     unittest.main()

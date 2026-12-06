@@ -45,7 +45,9 @@ discard them and grade from the spec and the code.
   line `A-n` against the finished whole and record each on the goal:
   `$E verify <goal> --criterion A-n --verdict ... --evidence "..."`. Items that all passed prove
   nothing about the whole; an acceptance line that fails while every item is verified is drift, and
-  it is the finding that matters most.
+  it is the finding that matters most. Your brief comes from `$E goal accept <goal>`: run it when the
+  lead gave you only that one line. Grade every design decision `D-n` it lists the same way: verified
+  means you saw that the code, or its behaviour, is as decided.
 - **When a criterion is a number** (zero lint errors, coverage, bundle size, a count going down), ask
   what the cheapest way to move that number without doing the work would be, then look for it:
   suppressions, a widened config, deleted or skipped tests, and **a new helper or alias that launders
@@ -67,8 +69,9 @@ discard them and grade from the spec and the code.
   on record and stand: do not derive them again.
 - **Close on APPROVE or CONDITIONAL.** When every verdict is recorded and none failed, run
   `$E finish <task>` yourself. It closes the task and prints lines for the lead's report, from
-  "For your report" on: end your reply with those lines, as they are. On REJECT, or if `finish`
-  refuses, do not close: say why.
+  "For your report" on: end your reply with those lines, as they are. On an item of a goal `finish`
+  also prints lines from `GOAL` on: pass them on as they are; they tell the lead what to start, and
+  you do not act on them. On REJECT, or if `finish` refuses, do not close: say why.
 
 Return to the lead: APPROVE / CONDITIONAL / REJECT, the failing or conditional criteria,
 and the board entry ids you posted. Nothing else.

@@ -2301,6 +2301,8 @@ def cmd_episode_close(args):
             warroom_log(args.id, f"[{ts}] EPISODE closed verdict={verdict} "
                                   f"close_revision={close_revision}")
     print(out)
+    if not args.amend:
+        _goal_after_close(args.id)      # outside both locks: it reads the goal and its items
     sys.exit(0)
 
 # ---------- audit ----------
@@ -4462,8 +4464,200 @@ def goal_completion(state):
                        ": graded on the goal with the acceptance lines")
     return True, ""
 
+GOAL_CONTINUE_BELOW = 70000     # lead context (tokens) at the last stop: above it the next item starts in a fresh chat
+
+def _only_open_goal():
+    goals = []
+    for t in active_task_ids():
+        try:
+            if load_state(t).get("kind") == "goal":
+                goals.append(t)
+        except SystemExit:
+            continue
+    if len(goals) == 1:
+        return goals[0]
+    die("name the goal: " + (", ".join(goals) if goals else "no open goal here"), 2)
+
+def goal_progress(gid, state):
+    """(kind, item, rows). kind: unlocked | changed | empty | next | item-blocked | stuck | accept."""
+    g = state.get("goal") if isinstance(state.get("goal"), dict) else {}
+    rows = [(i, *goal_item_verdict(i["task"])) for i in g.get("items", [])]
+    if not g.get("intent_sha"):
+        return "unlocked", None, rows
+    if not goal_intent_intact(gid, g):
+        return "changed", None, rows
+    if not rows:
+        return "empty", None, rows
+    done = {i["task"] for i, st, v in rows if st == "closed" and v in GOAL_OK_VERDICTS}
+    for i, st, v in rows:
+        if st == "closed" or st == "missing" or [a for a in i.get("after", []) if a not in done]:
+            continue
+        return ("item-blocked" if st == "blocked" else "next"), i, rows
+    if any(st != "closed" or v not in GOAL_OK_VERDICTS for _i, st, v in rows):
+        return "stuck", None, rows
+    return "accept", None, rows
+
+def goal_to_grade(state):
+    """(to grade, stands): the acceptance and decision lines of a goal. A line stands only when
+    its verdict passes AND was recorded after the last item closed and the last amendment.
+    Anything failed, blocked or older goes back on the list: nothing failed is said to stand."""
+    g = state.get("goal") if isinstance(state.get("goal"), dict) else {}
+    crit = state.get("criteria") or {}
+    marks = [str(a.get("at") or "") for a in g.get("amendments") or [] if isinstance(a, dict)]
+    for i in g.get("items", []):
+        eps = read_episode_lines_for_task(i["task"])
+        if eps:
+            marks.append(str(eps[-1].get("closed") or ""))
+    last = max(marks or [""])
+    todo, stands = [], []
+    for x in list(g.get("acceptance", [])) + list(g.get("decisions", [])):
+        c = crit.get(x) or {}
+        ok = c.get("verdict") in ("verified", MANUAL_CONFIRMATION_VERDICT) and str(c.get("at") or "") >= last
+        (stands if ok else todo).append(x)
+    return todo, stands
+
+def goal_accept_lines(gid, state):
+    """The acceptance checker's whole brief. The lines that say how to grade and how to close are
+    never inside the cap."""
+    g = state.get("goal") if isinstance(state.get("goal"), dict) else {}
+    me = os.path.abspath(__file__)
+    todo, stands = goal_to_grade(state)
+    if not todo:
+        return [f"ACCEPTANCE GRADED: {gid}. next: {me} finish {gid}"]
+    P = goal_parse(_goal_text(gid) or "")
+    crit = state.get("criteria") or {}
+    cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+
+    def row(x):
+        was = (crit.get(x) or {}).get("verdict")
+        note = ""
+        if was:
+            note = (" (graded before the last change: grade it again)"
+                    if was in ("verified", MANUAL_CONFIRMATION_VERDICT) else f" (was {was}: grade it again)")
+        return "    " + _one_line(f"{x}: {P['text'].get(x, '(see the contract)')}", 400) + note
+
+    head = [f"ACCEPTANCE NEEDED: {gid}. Every item closed with a pass; nothing has yet proven the whole.",
+            f"If you are the lead: start a new `eaos-checker` in the foreground (run_in_background: false) with "
+            f"this one line and nothing else: \"Run {me} goal accept {gid} and do what it prints.\" When it "
+            f"approves it closes the goal itself: then write your report.",
+            "If you are that checker: what follows is your whole brief, with checklists/verdict.md. Never the "
+            "lead's transcript or claims.",
+            f"  goal: {state.get('title')} (you are grading a goal, not a task)"]
+    ctx = context_lines("  ")
+    body = ctx + [f"  contract: .eaos/{gid}/intent.md (locked {str(g.get('intent_sha'))[:12]}); what each item "
+                  f"proved: {me} goal status {gid}"]
+    a = [x for x in todo if x in g.get("acceptance", [])]
+    d = [x for x in todo if x in g.get("decisions", [])]
+    if d:       # before the acceptance lines: the cap cuts from the end, and decisions are few and short
+        body.append("  design decisions, each: is the code as decided? verified = you saw it in the code or its "
+                    "behaviour; failed = the code went another way:")
+        body += [row(x) for x in d]
+    if a:
+        body.append("  acceptance, each by execution against the finished whole:")
+        body += [row(x) for x in a]
+    if stands:
+        body.append("  already graded since the last change, stands: " + ", ".join(stands))
+    items = ", ".join(f"{i['task']} {goal_item_verdict(i['task'])[1]}" for i in g.get("items", []))
+    aim = min(CHECKER_AIM_MAX, CHECKER_AIM_BASE + 2 * len(a) + len(d))
+    tail = [f"  code: snapshot {snapshot_short(compute_snapshot(cfg))}; items: {items}",
+            f"  stay in proportion: aim for about {aim} commands in all; read or run several things in one command.",
+            checker_bounds(0, None, 0)[1],
+            f"  grade each: {me} verify {gid} --criterion <A-n|D-n> --verdict verified|failed|blocked|"
+            f"not_reproducible|manual_confirmation_required --evidence \"<command, output, file:line>\"",
+            f"  when every line is graded and none failed: {me} finish {gid} (it closes the goal), and end your "
+            f"reply with every line it prints; if anything failed, do not run it: say which and why"]
+    cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(ctx)
+    return head + _capped(body, cap) + tail
+
+def goal_next_lines(gid, state, closed=None, brief=False):
+    """What a lead reads to carry a goal on: after the lock, from `goal next`, after an item
+    closes, and from the Stop rule. One story, one start call. -> (lines, exit code).
+    closed: the item that just closed. brief: print the acceptance brief itself (`goal accept`)."""
+    kind, i, rows = goal_progress(gid, state)
+    me = os.path.abspath(__file__)
+    out = []
+    if closed:
+        st, v = goal_item_verdict(closed)
+        out.append(f"GOAL {gid}: {sum(1 for _i, s, _v in rows if s == 'closed')}/{len(rows)} items closed "
+                   f"({closed} {v or st}). For the lead (a checker passes these lines on as they are and does "
+                   f"not act on them):")
+    if kind == "unlocked":
+        return out + [f"NOT LOCKED: {gid}. next: show the person the contract ({me} goal status {gid}), wait "
+                      f"for a yes, then {me} goal lock {gid}"], 3
+    if kind == "changed":
+        return out + [f"CONTRACT CHANGED after the lock: restore .eaos/{gid}/intent.md or record it: "
+                      f"{me} goal amend {gid} --file <file> --reason \"<who asked, why>\""], 3
+    if kind == "empty":
+        return out + [f"NO ITEMS: {gid}. next: {me} goal item {gid} --title \"...\" "
+                      f"--kind investigate|build|fix|ship --serves R-1"], 3
+    if kind == "accept":
+        if brief or not goal_to_grade(state)[0]:
+            return out + goal_accept_lines(gid, state), 0
+        return out + [f"next: every item closed with a pass and nothing has yet proven the whole. Start a new "
+                      f"`eaos-checker` in the foreground (run_in_background: false) with this one line and "
+                      f"nothing else: \"Run {me} goal accept {gid} and do what it prints.\" When it approves it "
+                      f"closes the goal itself: then write your report."], 0
+    if kind == "stuck":
+        open_items = [x["task"] for x, st, v in rows if st != "closed"]
+        failed = [f"{x['task']}={v}" for x, st, v in rows if st == "closed" and v not in GOAL_OK_VERDICTS]
+        return out + ["BLOCKED: no item is ready. open: " + (", ".join(open_items) or "-")
+                      + "; closed without a pass: " + (", ".join(failed) or "-"),
+                      f"next: an item that closed without a pass is fixed by a new item, never by reopening the "
+                      f"verdict: {me} goal item {gid} --title \"fix: ...\" --kind fix --serves R-1"], 3
+    cfg_n = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+    ist = load_state(i["task"])
+    out.append(f"spawn budget (live, follows the work; do NOT read config.json for it): "
+               f"goal {state['spawns']['count']}/{spawn_budget(cfg_n, state)}, "
+               f"{i['task']} {ist['spawns']['count']}/{spawn_budget(cfg_n, ist)}")
+    if kind == "item-blocked":
+        b = ist.get("blocked") or {}
+        return out + [f"NEXT IS BLOCKED: {i['task']} [{i['kind']}] {i['title']}",
+                      f"  recorded reason: {b.get('issue') or b.get('reason')}",
+                      "  If that reason was a spawn cap, compare it with the live budget above: a block "
+                      "recorded under the old fixed cap is stale when the budget now has room.",
+                      f"  resume: {os.path.basename(sys.argv[0])} phase {i['task']} --unblock --reason "
+                      f"\"<why it no longer holds>\""], 3
+    out.append(f"NEXT: {i['task']} [{i['kind']}] {i['title']}")
+    out.append(f"serves: {', '.join(i['serves']) or '(nothing: an investigation)'}")
+    P = goal_parse(_goal_text(gid) or "")
+    out += [f"  - {r} {_one_line(P['text'][r], 300)}" for r in i["serves"] if r in P["text"]]
+    if i.get("honours"):
+        out.append("honours: " + ", ".join(i["honours"]))
+        out += [f"  - {d} {_one_line(P['text'].get(d, '(not in the contract)'), 300)}" for d in i["honours"]]
+    ctx = int((state.get("context") or {}).get("last") or 0)
+    limit = int(cfg_n.get("goal_continue_below_tokens") or GOAL_CONTINUE_BELOW)
+    if os.environ.get("EAOS_QUEUE_ID"):
+        out.append(f"next: stop here: the runner starts {i['task']} in a fresh session.")
+    elif ctx > limit:
+        out.append(f"next: stop here and tell the person: {i['task']} starts in a fresh chat (/agentic-os next). "
+                   f"This chat's context at its last stop was {ctx:,} tokens, over {limit:,}.")
+    elif (ist.get("gate") or {}).get("on"):
+        out.append(f"next: {i['task']} is started, not finished: carry it to {me} finish {i['task']}.")
+    else:
+        paths = ",".join(i.get("paths") or []) or "FILES"
+        out.append(f"next: start it now, in this chat: {me} rules {i['task']} --paths {paths}. Do not stop to "
+                   f"report between items: the report is for the goal. If a person must decide something "
+                   f"first: {me} goal wait {gid} --reason \"<what>\", then stop.")
+    return out, 0
+
+def _goal_after_close(task_id):
+    """An item of a goal just closed (finish, or episode close --abandon): where the goal stands
+    and the one step that carries it on. When that cannot be worked out it says so."""
+    gid = None
+    try:
+        st = load_state(task_id)
+        gid = st.get("goal")
+        if not isinstance(gid, str) or not gid or st.get("status") != "closed":
+            return
+        for line in goal_next_lines(gid, load_state(gid), closed=task_id)[0]:
+            print(line)
+    except (SystemExit, Exception) as e:
+        if isinstance(gid, str) and gid:
+            print(f"GOAL {gid}: what is next could not be worked out ({type(e).__name__}): "
+                  f"{os.path.abspath(__file__)} goal next {gid}")
+
 def cmd_goal(args):
-    gid = args.id
+    gid = args.id or _only_open_goal()
     task_dir(gid)
     ts = now_iso()
     if args.goal_cmd in ("intent", "amend"):
@@ -4574,48 +4768,13 @@ def cmd_goal(args):
         print(f"OK: {len(g['items'])} items cover {len(g['requirements'])} requirements")
         sys.exit(0)
     rows = [(i, *goal_item_verdict(i["task"])) for i in g.get("items", [])]
-    done = {i["task"] for i, st, v in rows if st == "closed" and v in GOAL_OK_VERDICTS}
-    if args.goal_cmd == "next":
-        for i, st, v in rows:
-            if st == "closed":
-                continue
-            waiting = [a for a in i.get("after", []) if a not in done]
-            if waiting:
-                continue
-            cfg_n = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
-            ist = load_state(i["task"])
-            print(f"spawn budget (live, follows the work; do NOT read config.json for it): "
-                  f"goal {state['spawns']['count']}/{spawn_budget(cfg_n, state)}, "
-                  f"{i['task']} {ist['spawns']['count']}/{spawn_budget(cfg_n, ist)}")
-            if st == "blocked":
-                b = ist.get("blocked") or {}
-                print(f"NEXT IS BLOCKED: {i['task']} [{i['kind']}] {i['title']}")
-                print(f"  recorded reason: {b.get('issue') or b.get('reason')}")
-                print("  If that reason was a spawn cap, compare it with the live budget above: a block "
-                      "recorded under the old fixed cap is stale when the budget now has room.")
-                print(f"  resume: {os.path.basename(sys.argv[0])} phase {i['task']} --unblock --reason \"<why it no longer holds>\"")
-                sys.exit(3)
-            print(f"NEXT: {i['task']} [{i['kind']}] {i['title']}")
-            print(f"serves: {', '.join(i['serves']) or '(nothing: an investigation)'}")
-            try:
-                with open(goal_intent_path(gid), encoding="utf-8") as f:
-                    for ln in f.read().splitlines():
-                        m = re.match(_ID_LINE % "R", ln)
-                        if m and m.group(1) in i["serves"]:
-                            print(f"  {ln.strip()}")
-            except OSError:
-                pass
-            print(f"run it as its own task in a fresh context: eaos status --packet {i['task']}")
-            sys.exit(0)
-        open_items = [i["task"] for i, st, v in rows if st != "closed"]
-        failed = [f"{i['task']}={v}" for i, st, v in rows if st == "closed" and v not in GOAL_OK_VERDICTS]
-        if open_items or failed:
-            print("BLOCKED: no item is ready. open: " + (", ".join(open_items) or "-")
-                  + "; closed without a pass: " + (", ".join(failed) or "-"))
-            sys.exit(3)
-        print("ALL ITEMS CLOSED: grade the acceptance lines on the goal with a clean-context "
-              f"checker, then `eaos finish {gid}`")
-        sys.exit(0)
+    if args.goal_cmd in ("next", "accept"):
+        lines, rc = goal_next_lines(gid, state, brief=args.goal_cmd == "accept")
+        if args.goal_cmd == "accept" and goal_progress(gid, state)[0] != "accept":
+            rc = 3
+        for line in lines:
+            print(line)
+        sys.exit(rc)
     if args.goal_cmd == "status":
         print(f"# Goal {gid}: {state.get('title')}")
         print(f"intent: {'LOCKED ' + g['intent_sha'][:12] if g.get('intent_sha') else 'not locked'}"
@@ -5966,6 +6125,9 @@ def gate_run(args):
                 f"  when every verdict is recorded and none failed: eaos finish {args.id} (it closes the task), "
                 f"and end your reply with the lines it prints from \"For your report\" on, as they are; "
                 f"if anything failed, do not run it"]
+        if isinstance(state.get("goal"), str):
+            tail.append("  this task is an item of a goal: also pass on every line finish prints from \"GOAL \" "
+                        "on. They are for the lead; you do not act on them")
         cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(context_lines("  "))
         for line in _capped(notes + out, cap) + tail:
             print(line)
@@ -6440,9 +6602,13 @@ def build_parser():
         if name == "amend":
             gp.add_argument("--reason", default=None)
         gp.set_defaults(func=cmd_goal)
-    for name in ("lock", "check", "next", "status"):
+    for name in ("lock", "check"):
         gp = goal_sub.add_parser(name)
         gp.add_argument("id")
+        gp.set_defaults(func=cmd_goal)
+    for name in ("next", "status", "accept"):       # the id may be left out: the one open goal
+        gp = goal_sub.add_parser(name)
+        gp.add_argument("id", nargs="?", default=None)
         gp.set_defaults(func=cmd_goal)
     gp = goal_sub.add_parser("item")
     gp.add_argument("id")
