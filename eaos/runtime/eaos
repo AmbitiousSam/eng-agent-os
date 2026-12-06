@@ -4462,6 +4462,12 @@ def goal_completion(state):
     if undecided:
         return False, ("design decision(s) without a verdict: " + ", ".join(undecided) +
                        ": graded on the goal with the acceptance lines")
+    stale = [x for x in goal_to_grade(state)[0]
+             if (criteria.get(x) or {}).get("verdict") in ("verified", MANUAL_CONFIRMATION_VERDICT)]
+    if stale:
+        return False, ("line(s) graded before the last item closed or the contract was amended: "
+                       + ", ".join(stale) + ": a clean-context checker grades them again "
+                       f"(`eaos goal next {gid}`)")
     return True, ""
 
 GOAL_CONTINUE_BELOW = 70000     # lead context (tokens) at the last stop: above it the next item starts in a fresh chat
@@ -4497,18 +4503,31 @@ def goal_progress(gid, state):
         return "stuck", None, rows
     return "accept", None, rows
 
+def _goal_last_change(g):
+    """When the code under a goal last changed: the last item close or amendment."""
+    marks = [str(a.get("at") or "") for a in g.get("amendments") or [] if isinstance(a, dict)]
+    for i in g.get("items", []):
+        eps = read_episode_lines_for_task(i["task"])
+        if eps:
+            marks.append(str(eps[-1].get("closed") or ""))
+    return max(marks or [""])
+
+def goal_failed_lines(state):
+    """Acceptance and decision lines graded failed since the last change: the whole was
+    disproven, and grading the same code again cannot change that. Only a new item can."""
+    g = state.get("goal") if isinstance(state.get("goal"), dict) else {}
+    crit = state.get("criteria") or {}
+    last = _goal_last_change(g)
+    return [x for x in list(g.get("acceptance", [])) + list(g.get("decisions", []))
+            if (crit.get(x) or {}).get("verdict") == "failed" and str((crit.get(x) or {}).get("at") or "") >= last]
+
 def goal_to_grade(state):
     """(to grade, stands): the acceptance and decision lines of a goal. A line stands only when
     its verdict passes AND was recorded after the last item closed and the last amendment.
     Anything failed, blocked or older goes back on the list: nothing failed is said to stand."""
     g = state.get("goal") if isinstance(state.get("goal"), dict) else {}
     crit = state.get("criteria") or {}
-    marks = [str(a.get("at") or "") for a in g.get("amendments") or [] if isinstance(a, dict)]
-    for i in g.get("items", []):
-        eps = read_episode_lines_for_task(i["task"])
-        if eps:
-            marks.append(str(eps[-1].get("closed") or ""))
-    last = max(marks or [""])
+    last = _goal_last_change(g)
     todo, stands = [], []
     for x in list(g.get("acceptance", [])) + list(g.get("decisions", [])):
         c = crit.get(x) or {}
@@ -4590,6 +4609,21 @@ def goal_next_lines(gid, state, closed=None, brief=False):
     if kind == "empty":
         return out + [f"NO ITEMS: {gid}. next: {me} goal item {gid} --title \"...\" "
                       f"--kind investigate|build|fix|ship --serves R-1"], 3
+    gone = [x["task"] for x, st, _v in rows if st == "missing"]
+    if gone:
+        out.append("COULD NOT READ: " + ", ".join(f".eaos/{t}/state.json" for t in gone)
+                   + ": what those items did is unknown, and the goal cannot close without them")
+    if kind == "accept" and not brief and goal_failed_lines(state):
+        crit = state.get("criteria") or {}
+        bad = goal_failed_lines(state)
+        return out + [f"ACCEPTANCE FAILED: {gid}. graded failed since the last change: "
+                      + "; ".join(_one_line(f"{x} ({(crit.get(x) or {}).get('evidence') or 'no evidence'})", 200)
+                                  for x in bad),
+                      "Do not start another checker: the code it would grade is the code that failed. "
+                      "Tell the person what failed, or fix it.",
+                      f"next: a failed line is fixed by a new item, never by grading it again: {me} goal item "
+                      f"{gid} --title \"fix: ...\" --kind fix --serves R-1 (the requirement it breaks); "
+                      f"once that item closes the line goes back to the checker"], 3
     if kind == "accept":
         if brief or not goal_to_grade(state)[0]:
             return out + goal_accept_lines(gid, state), 0
@@ -4598,12 +4632,21 @@ def goal_next_lines(gid, state, closed=None, brief=False):
                       f"nothing else: \"Run {me} goal accept {gid} and do what it prints.\" When it approves it "
                       f"closes the goal itself: then write your report."], 0
     if kind == "stuck":
-        open_items = [x["task"] for x, st, v in rows if st != "closed"]
+        open_items = [x["task"] for x, st, v in rows if st not in ("closed", "missing")]
         failed = [f"{x['task']}={v}" for x, st, v in rows if st == "closed" and v not in GOAL_OK_VERDICTS]
-        return out + ["BLOCKED: no item is ready. open: " + (", ".join(open_items) or "-")
-                      + "; closed without a pass: " + (", ".join(failed) or "-"),
-                      f"next: an item that closed without a pass is fixed by a new item, never by reopening the "
-                      f"verdict: {me} goal item {gid} --title \"fix: ...\" --kind fix --serves R-1"], 3
+        lines = ["BLOCKED: no item is ready. open: " + (", ".join(open_items) or "-")
+                 + "; closed without a pass: " + (", ".join(failed) or "-")
+                 + "; could not read: " + (", ".join(gone) or "-")]
+        if gone:
+            lines.append(f"next: restore .eaos/<item>/state.json for {', '.join(gone)} (from version control "
+                         f"or a backup) and run {me} goal next {gid}; if it cannot be restored, tell the person")
+        if failed:
+            lines.append(f"next: an item that closed without a pass is fixed by a new item, never by reopening "
+                         f"the verdict: {me} goal item {gid} --title \"fix: ...\" --kind fix --serves R-1")
+        if not gone and not failed:
+            lines.append(f"next: the open items wait on each other or on no ready item: {me} goal status {gid}, "
+                         f"then tell the person")
+        return out + lines, 3
     cfg_n = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
     ist = load_state(i["task"])
     out.append(f"spawn budget (live, follows the work; do NOT read config.json for it): "

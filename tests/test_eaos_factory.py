@@ -310,6 +310,91 @@ class TestGoalSaysWhatIsNext(GoalCase):
         os.remove(os.path.join(self.cwd, ".eaos", d, "state.json"))
         rc, out, err = self.close_item(e)
         self.assertIn(f"GOAL {gid}:", out)
+        self.assertIn(f"COULD NOT READ: .eaos/{d}/state.json", out)
+        self.assertIn(f"could not read: {d}", out)
+        self.assertNotIn(f"open: {d}", out)                       # never said to be open
+        self.assertIn(f"restore .eaos/<item>/state.json for {d}", out)
+        self.assertNotIn("NEXT:", out)
+        rc, out, err = self.eaos("goal", "next", gid)
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn(f"COULD NOT READ: .eaos/{d}/state.json", out)
+
+        # an item still to start while another cannot be read: the NEXT line says it too
+        f = self.item(gid, "more", "R-2")
+        rc, out, err = self.eaos("goal", "next", gid)
+        self.assertIn(f"COULD NOT READ: .eaos/{d}/state.json", out)
+        self.assertIn(f"NEXT: {f}", out)
+
+    def test_a_close_whose_goal_cannot_be_read_says_so(self):
+        gid = self.goal()
+        self.old_lock(gid)
+        a = self.item(gid, "expiry", "R-1")
+        self.item(gid, "404s", "R-2")
+        st = self.state(gid)
+        with open(os.path.join(self.cwd, ".eaos", gid, "state.json"), "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        rc, out, err = self.close_item(a)
+        self.assertIn(f"GOAL {gid}: what is next could not be worked out", out)
+        self.assertIn(f"goal next {gid}", out)
+        self.put_state(gid, st)
+
+    def backdate(self, gid, *cids):
+        st = self.state(gid)
+        for c in cids:
+            st["criteria"][c]["at"] = "2000-01-01T00:00:00"
+        self.put_state(gid, st)
+
+    def test_a_failed_line_stops_the_checkers_and_names_a_fix_item(self):
+        gid = self.goal()
+        self.old_lock(gid)
+        a = self.item(gid, "expiry", "R-1", "--honours", "D-1")
+        b = self.item(gid, "404s", "R-2")
+        for t in (a, b):
+            self.assertIn(self.close_item(t)[0], (0, 3))
+        self.grade(gid, "A-1", "failed")
+        self.grade(gid, "D-1")
+        for _ in range(2):                                        # asking again changes nothing
+            rc, out, err = self.eaos("goal", "next", gid)
+            self.assertEqual(rc, 3, out + err)
+            self.assertIn(f"ACCEPTANCE FAILED: {gid}", out)
+            self.assertIn("A-1 (executed against the finished whole", out)
+            self.assertIn("--kind fix", out)
+            self.assertNotIn("Start a new", out)
+            self.assertNotIn("do what it prints", out)
+            self.assertNotIn("NEXT:", out)
+        self.assertEqual(self.eaos("finish", gid)[0], 1)
+
+        # a fix item closes: the failed line is older than the change and goes back to a checker
+        self.backdate(gid, "A-1", "D-1")
+        c = self.item(gid, "fix: expiry", "R-1", kind="fix")
+        rc, out, err = self.close_item(c)
+        self.assertNotIn("ACCEPTANCE FAILED", out)
+        self.assertIn(f"goal accept {gid} and do what it prints", out)
+        out = self.eaos("goal", "accept", gid)[1]
+        self.assertIn("(was failed: grade it again)", out)
+
+    def test_finish_refuses_a_goal_on_grades_older_than_the_last_close(self):
+        gid = self.goal()
+        self.old_lock(gid)
+        a = self.item(gid, "expiry", "R-1", "--honours", "D-1")
+        b = self.item(gid, "404s", "R-2")
+        for t in (a, b):
+            self.assertIn(self.close_item(t)[0], (0, 3))
+        self.grade(gid, "A-1")
+        self.grade(gid, "D-1")
+        self.backdate(gid, "A-1", "D-1")
+        c = self.item(gid, "more", "R-2")
+        self.assertIn(self.close_item(c)[0], (0, 3))
+        self.assertIn(f"goal accept {gid} and do what it prints", self.eaos("goal", "next", gid)[1])
+        rc, out, err = self.eaos("finish", gid)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("graded before the last item closed", out + err)
+        self.assertIn("A-1, D-1", out + err)
+        self.assertNotIn("closed (verdict", out + err)
+        self.grade(gid, "A-1")
+        self.grade(gid, "D-1")
+        rc, out, err = self.eaos("finish", gid)
+        self.assertEqual(rc, 0, out + err)
 
 
 if __name__ == "__main__":
