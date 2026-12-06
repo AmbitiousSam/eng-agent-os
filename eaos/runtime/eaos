@@ -5175,6 +5175,8 @@ def goal_next_lines(gid, state, closed=None, brief=False):
     """What a lead reads to carry a goal on: after the lock, from `goal next`, after an item
     closes, and from the Stop rule. One story, one start call. -> (lines, exit code).
     closed: the item that just closed. brief: print the acceptance brief itself (`goal accept`)."""
+    if state.get("status") == "closed":     # nothing is left: a closed goal never says to finish it
+        return [f"GOAL CLOSED: {gid}. Every item passed and the whole was graded; there is nothing more to run."], 0
     kind, i, rows = goal_progress(gid, state)
     me = os.path.abspath(__file__)
     out = []
@@ -5523,7 +5525,8 @@ def cmd_goal(args):
     if args.goal_cmd in ("next", "accept"):
         _goal_clear_wait(gid)
         lines, rc = goal_next_lines(gid, state, brief=args.goal_cmd == "accept")
-        if args.goal_cmd == "accept" and goal_progress(gid, state)[0] != "accept":
+        if (args.goal_cmd == "accept" and state.get("status") != "closed"
+                and goal_progress(gid, state)[0] != "accept"):
             rc = 3
         for line in lines:
             print(line)
@@ -5552,7 +5555,10 @@ def cmd_goal(args):
                 by = ", ".join(i["task"] for i, _, _ in rows if d in i.get("honours", [])) or "(whole goal)"
                 print(f"| {d} | {by} | {crit.get(d, {}).get('verdict', 'ungraded')} |")
         ok, reason = goal_completion(state)
-        print(f"\ncompletion: {'READY for `eaos finish`' if ok else 'not yet — ' + reason}")
+        if state.get("status") == "closed":
+            print("\ncompletion: closed")
+        else:
+            print(f"\ncompletion: {'READY for `eaos finish`' if ok else 'not yet — ' + reason}")
         sys.exit(0)
 
 # ---------- finish: the three closing commands as one, stopping at the first refusal ----------

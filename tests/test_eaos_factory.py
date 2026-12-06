@@ -285,6 +285,20 @@ class TestGoalSaysWhatIsNext(GoalCase):
         self.assertEqual(rc, 2, out + err)
         self.assertIn("name the goal", err)
 
+        rc, out, err = self.eaos("finish", gid)                  # the goal closes ...
+        self.assertEqual(rc, 0, out + err)
+        for sub in ("next", "accept"):                           # ... and nothing says to finish it again
+            rc, out, err = self.eaos("goal", sub, gid)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn(f"GOAL CLOSED: {gid}", out)
+            self.assertNotIn("finish", out)
+            self.assertNotIn("next:", out)
+            self.assertNotIn("ACCEPTANCE", out)
+        rc, out, err = self.eaos("goal", "status", gid)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("completion: closed", out)
+        self.assertNotIn("READY", out)
+
     def test_a_goal_that_cannot_go_on_says_why_and_never_says_next(self):
         gid = self.goal()
         path = self.outside("intent.md", INTENT)
