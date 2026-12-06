@@ -23,7 +23,7 @@
 9. Write the tests first and watch them fail for the right reason. If a test as written fails for another reason than the missing feature (a helper behaves differently from what this plan read), stop and report what you saw.
 10. No model tokens are spent outside your own session: no floor runs, no `claude -p`.
 11. Every commit message ends with the repository's usual trailer line (see `git log -3`).
-12. `/Users/sivakumar/Documents/westyre/synergina-app` and `~/.eaos-floor` are read-only.
+12. `/Users/sivakumar/Code/synergina-app` and `~/.eaos-floor` are read-only.
 
 ## What was read and what was not run
 
@@ -4135,7 +4135,7 @@ This is the "run a check with the new eaos, understand, fix if major" step of th
 1. **Gate.** After Task 5 and again after Task 8: `bash tests/run.sh` must end `ALL GATES PASSED`. `wc -c eaos/agentic-os.md` prints 7989.
 2. **Replay on real state, read only** (copy first; never write into the originals):
    ```bash
-   cp -R /Users/sivakumar/Documents/westyre/synergina-app/.eaos /tmp/replay-eaos && cd "$(mktemp -d)" && git init -q && cp -R /tmp/replay-eaos .eaos
+   cp -R /Users/sivakumar/Code/synergina-app/.eaos /tmp/replay-eaos && cd "$(mktemp -d)" && git init -q && cp -R /tmp/replay-eaos .eaos
    E=/Users/sivakumar/Downloads/eng-agent-os/eaos/runtime/eaos
    python3 $E init; python3 $E goal status; python3 $E goal next; python3 $E audit <an open task>
    ```
@@ -6882,7 +6882,7 @@ One process at a time. The lid stays open and the machine on power for any run t
 
 1. **Gate.** `bash tests/run.sh` ends `ALL GATES PASSED`. `wc -c eaos/agentic-os.md` prints 7989. Count the temp repositories the four new test files make: 20.
 2. **`claude --help`, no tokens.** Every flag `eaos_line.host_argv` passes is there. `eaos run --dry-run` on a queue of one prints a command line you would type yourself.
-3. **Replay, read only, on a copy:** `eaos retro --all` on a copy of `/Users/sivakumar/Documents/westyre/synergina-app/.eaos` and on two `~/.eaos-floor/runs/*/.eaos`. It must not print a number over tasks that never recorded it. `eaos ship <an old closed task>` on the copy must refuse with the older-build line and still write the PR text.
+3. **Replay, read only, on a copy:** `eaos retro --all` on a copy of `/Users/sivakumar/Code/synergina-app/.eaos` and on two `~/.eaos-floor/runs/*/.eaos`. It must not print a number over tasks that never recorded it. `eaos ship <an old closed task>` on the copy must refuse with the older-build line and still write the PR text.
 4. **By hand, in a scratch repository with a scratch remote:** `eaos ship` without a grant (prints the commands), then with `eaos.ship.json` on the default branch (pushes, opens no PR without `gh`). Check the default branch on the remote did not move.
 5. **Real runs, value first.** Queue F1 and F2 (`eaos queue add`, `eaos run`), each as the floor runs them, lean. For each write down, in this order: what was delivered and what the gate and the checker caught; lead responses; prompts the person typed (the lock, any answer); tokens. Compare with the Stage 1 runs and with the recorded ones (F1 1.21M, F2 1.06M; bare lean 0.49M, 0.63M). Then `eaos retro`, and check each of its lines against what you saw.
 6. **Report plainly.** If the line did not raise what was caught or lower what the person typed and what it cost, say so with the numbers. The acceptance lines of the spec (V, L, T, K) are the checklist. Then decide with Siva: install (`./setup.sh`, his call while T-042 is open) and use it on real work.
