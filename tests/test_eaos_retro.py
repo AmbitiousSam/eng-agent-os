@@ -106,7 +106,7 @@ class TestRetroPure(unittest.TestCase):
         self.assertEqual(M.due(eps[:1], None), 0)                                # a close by an older build is not counted
 
     def test_numbers_are_said_only_over_what_was_recorded(self):
-        gate = {"on": True, "rules_seen": ["R-001"], "docs_left": ["README.md"], "checker": {"places": []}}
+        gate = {"on": True, "rules_seen": ["R-001"], "docs_left": ["README.md"], "checker": {"required": True}}
         tasks = [
             {"id": "T-001", "ep": ep("T-001", 0, prompts=1, ask_id="a1"), "caught": [], "gate": gate,
              "cost": {"total": 1000000, "lead_responses": 10, "exact": True}},
@@ -115,7 +115,9 @@ class TestRetroPure(unittest.TestCase):
              "gate": dict(gate, docs_left=None), "cost": {"total": 3000000, "lead_responses": 30, "exact": True},
              "no_look": 1, "lead_edits_refused": 2},
             {"id": "T-003", "ep": ep("T-003", 2, prompts=3, ask_id="a2"), "caught": None, "gate": None, "cost": None},
-            {"id": "T-004", "ep": ep("T-004", 3, verdict="partial", abandoned=True), "caught": [], "gate": None, "cost": None},
+            {"id": "T-004", "ep": ep("T-004", 3, verdict="partial", abandoned=True), "caught": [],
+             "gate": dict(gate, docs_left=[], checker={"required": False}),       # gated, no checker was needed
+             "cost": {"total": 90000000, "lead_responses": 900, "exact": False}},   # part of its run unmeasured
             {"id": "T-005", "ep": None}, {"id": "T-006", "ep": None, "unread": True}]
         rules = [{"id": "R-002", "form": "forbid", "source": {"at": "2026-11-01T00:00:00"},
                   "waived": [{"reason": "generated file"}, {"reason": "test only"}]},
@@ -131,7 +133,7 @@ class TestRetroPure(unittest.TestCase):
                      "1 criteria left for a person", "could have shown: 1 verdict", "prompts: 4 typed for 2 ask(s), 1 of them",
                      "not counted for 1 task(s)", "refused before the person saw it: 2 time(s) in 1 task(s); not recorded for 1",
                      "  gate 1: check lint 1, rule R-002 (forbid) 1", "  checker 1: kind not kept 1",
-                     "lead edits past the allowance: 2 (T-002)", "checker: asked for on 2 of 2 gated task(s)",
+                     "lead edits past the allowance: 2 (T-002)", "checker: asked for on 2 of 3 gated task(s)",
                      "rule R-002 (forbid): waived 2 time(s), refused 1", "E learn '{\"op\":\"keep\",\"id\":\"R-002\"}'",
                      "1 rule(s) carry no date", "README.md 1 task(s)", "could not be looked at for 1 task(s)",
                      "cost: median 2.00M tokens and 20 lead response(s) a task (2 measured); nothing earlier",

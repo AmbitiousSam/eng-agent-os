@@ -5774,7 +5774,8 @@ def cmd_goal(args):
         sys.exit(0)
     rows = [(i, *goal_item_verdict(i["task"])) for i in g.get("items", [])]
     if args.goal_cmd in ("next", "accept"):
-        _goal_clear_wait(gid)
+        if not os.environ.get("EAOS_LOOK_ONLY"):        # `eaos run --dry-run` looks and changes nothing
+            _goal_clear_wait(gid)
         lines, rc = goal_next_lines(gid, state, brief=args.goal_cmd == "accept")
         if (args.goal_cmd == "accept" and state.get("status") != "closed"
                 and goal_progress(gid, state)[0] != "accept"):
@@ -7704,7 +7705,13 @@ def _q():
     L = _mod("eaos_line")
     return L, L.queue_dir(eaos_dir())
 
+def _q_unreadable(e):
+    return (f"REFUSED: {e['id']}'s file could not be read ({e['unreadable']}). Nothing was changed: its ask is "
+            f"in that file. Restore it, or remove the file by hand.")
+
 def _q_save(qdir, e):
+    if e.get("unreadable"):     # a stand-in for a file that could not be read: writing it would lose the ask
+        die(_q_unreadable(e), 2)
     os.makedirs(qdir, exist_ok=True)
     if not _write_json(os.path.join(qdir, e["id"] + ".json"), e):
         die(f"ERROR: {e['id']} could not be written", 2)
@@ -7759,6 +7766,9 @@ def cmd_queue(args):
         e = next((x for x in L.entries(qdir) if x["id"] == words[0]), None)
         if e is None:
             die(f"no such ask: {words[0]}", 2)
+        if e.get("unreadable"):
+            print(_q_unreadable(e))
+            sys.exit(1)
         if e.get("status") == "running" and alive:
             print(f"REFUSED: {e['id']} is running (an `eaos run` is working this queue). Stop it first.")
             sys.exit(1)
@@ -7779,6 +7789,11 @@ def cmd_queue(args):
     sys.exit(0)
 
 # ---------- the runner (the Claude Code CLI only: routing.yaml adapters) ----------
+
+# Waits an answer cannot clear: a session resumed with words cannot take the contract's yes, tidy the
+# person's working tree, mend git or the remote, or reopen a task that closed without a pass. `no-task`
+# (the session asked a question), `open`, `blocked` and `accept` are work a resumed session can do.
+NO_ANSWER_WAITS = ("lock", "loose", "ship", "not-passed", "look")
 
 RUN_LEFT_ALONE = (".eaos", "eaos.rules.json", "eaos.context.md")     # never "somebody's loose work"
 
@@ -7810,7 +7825,7 @@ def _run_loose():
             keep.append(p)
     return keep
 
-def _run_next(e):
+def _run_next(e, read_only=False):
     """What this ask needs now, read from disk -> ("session", kind, prompt, sid to resume or None)
     | ("wait", code, note) | ("closed", [tasks to ship], verdict words)."""
     me = os.path.abspath(__file__)
@@ -7849,7 +7864,8 @@ def _run_next(e):
         return ("wait", "lock", f"the contract of {tid} waits for your yes: read .eaos/{tid}/intent.md, then "
                                 f"`eaos goal lock {tid}` and `eaos run`")
     r = subprocess.run([sys.executable, me, "goal", "next", tid], capture_output=True, text=True,
-                       env={k: v for k, v in os.environ.items() if k != "EAOS_QUEUE_ID"})
+                       env=dict({k: v for k, v in os.environ.items() if k != "EAOS_QUEUE_ID"},
+                                **({"EAOS_LOOK_ONLY": "1"} if read_only else {})))
     out = r.stdout.strip()
     if r.returncode == 3:
         return ("wait", "blocked", _one_line(out or r.stderr, 600))
@@ -7938,15 +7954,17 @@ def cmd_run(args):
         print("RUN STOPPED: .eaos/ is tracked by git here, and shipping switches branches, which would switch "
               "the state too. Untrack it (.gitignore) first.")
         sys.exit(1)
-    os.makedirs(qdir, exist_ok=True)
-    try:
-        held = S.claim(os.path.join(qdir, ".running"))
-    except S.CouldNotLook as x:
-        print(f"RUN STOPPED: the run lock could not be taken: {x}")
-        sys.exit(EXIT_INFRA)
-    if held is None:
-        print(f"RUN BUSY: another `eaos run` is working here ({S.holder(os.path.join(qdir, '.running'))}). One at a time.")
-        sys.exit(1)
+    held = None
+    if not args.dry_run:        # a dry run changes nothing: no queue directory, no lock file
+        os.makedirs(qdir, exist_ok=True)
+        try:
+            held = S.claim(os.path.join(qdir, ".running"))
+        except S.CouldNotLook as x:
+            print(f"RUN STOPPED: the run lock could not be taken: {x}")
+            sys.exit(EXIT_INFRA)
+        if held is None:
+            print(f"RUN BUSY: another `eaos run` is working here ({S.holder(os.path.join(qdir, '.running'))}). One at a time.")
+            sys.exit(1)
     if not args.permission_mode and not args.dry_run:
         print("note: no --permission-mode was given, so each session asks as your host settings say; a tool call "
               "they do not allow is refused and the ask may end as a wait.")
@@ -7961,13 +7979,17 @@ def cmd_run(args):
         raise _RunStopped()
 
     def wait_on(e, code, note, turn=None):
-        e.update(status="waiting", wait=code, note=note)
-        _q_save(qdir, e)
-        print(f"RUN STOPPED: {e['id']} waits on you: {note}")
+        if not args.dry_run:
+            e.update(status="waiting", wait=code, note=note)
+            _q_save(qdir, e)
+        print(f"{'RUN WOULD STOP' if args.dry_run else 'RUN STOPPED'}: {e['id']} waits on you: {note}")
         if turn and turn.get("result"):
             print(f"--- {e['id']} last message ---\n{turn['result']}")
-        print(f'answer: eaos queue answer {e["id"]} "<your answer>"   (or: eaos queue done {e["id"]} | '
-              f'eaos queue drop {e["id"]})')
+        if code in NO_ANSWER_WAITS:     # a resumed session cannot clear these: only the person (or the world) can
+            print(f'then: eaos run   (or: eaos queue done {e["id"]} | eaos queue drop {e["id"]})')
+        else:
+            print(f'answer: eaos queue answer {e["id"]} "<your answer>"   (or: eaos queue done {e["id"]} | '
+                  f'eaos queue drop {e["id"]})')
         return 3
 
     def work():
@@ -7979,15 +8001,23 @@ def cmd_run(args):
                 print(f"RUN FINISHED: {done} done, queue is empty")
                 return 0
             e = cur["e"] = todo[0]          # read again from disk before every step: the disk is the truth
+            if e.get("unreadable"):
+                print(_one_line(f"RUN STOPPED: {e['id']} failed: its file could not be read ({e['unreadable']}). "
+                                f"Nothing behind it starts. Its ask is in that file: restore it, or remove the "
+                                f"file by hand.", 600))
+                return 1
             if e.get("status") == "failed":
                 print(_one_line(f"RUN STOPPED: {e['id']} failed: {e.get('note')}. Nothing behind it starts. "
                                 f"Try it again: eaos queue answer {e['id']}; or: eaos queue done {e['id']} | "
                                 f"eaos queue drop {e['id']}", 600))
                 return 1
-            step = _run_next(e)
+            step = _run_next(e, args.dry_run)
             turn = turn_of.get(e["id"])
             if step[0] == "wait":
                 return wait_on(e, step[1], step[2], turn)
+            if step[0] == "closed" and args.dry_run:
+                print(f"{e['id']} would ship {', '.join(step[1])}: {step[2]}. Nothing was shipped (dry run).")
+                return 0
             if step[0] == "closed":
                 shipped = []
                 for tid in step[1]:
@@ -8033,14 +8063,15 @@ def cmd_run(args):
         code = work()
     except _RunStopped:
         S.stop(cur["p"], grace=5)
-        if cur["e"] is not None:
+        if cur["e"] is not None and not cur["e"].get("unreadable") and not args.dry_run:
             cur["e"].update(status="waiting", wait="stopped", note="the run was stopped by a signal")
             _write_json(os.path.join(qdir, cur["e"]["id"] + ".json"), cur["e"])
         print("RUN STOPPED: stopped by a signal. The session was ended; start again with `eaos run`.")
         sys.stdout.flush()
         os._exit(130)       # the watch ends whatever is still alive when this process is gone
     watch.done()
-    held.close()
+    if held is not None:
+        held.close()
     sys.exit(code)
 
 # ---------- argparse wiring ----------

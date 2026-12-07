@@ -140,7 +140,7 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
 
     gated = [t for t in inwin if isinstance(t.get("gate"), dict) and t["gate"].get("on")]
     s["gated"] = len(gated)
-    s["checker"] = sum(1 for t in gated if t["gate"].get("checker"))
+    s["checker"] = sum(1 for t in gated if (t["gate"].get("checker") or {}).get("required"))
 
     # rules: per rule, where it was in scope, what it refused, how often it was waived
     with_scope = [t for t in closed if isinstance(t.get("gate"), dict) and isinstance(t["gate"].get("rules_seen"), list)]
@@ -171,7 +171,8 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
     s["docs_blind"] = blind
 
     def cost(group):
-        m = [t["cost"] for t in group if isinstance(t.get("cost"), dict) and t["cost"].get("total")]
+        m = [t["cost"] for t in group if isinstance(t.get("cost"), dict) and t["cost"].get("total")
+             and t["cost"].get("exact") is not False]       # a part-measured total is not a measure
         return {"measured": len(m), "unmeasured": len(group) - len(m), "tokens": _median([c["total"] for c in m]),
                 "responses": _median([c.get("lead_responses") or 0 for c in m])}
 
@@ -253,8 +254,8 @@ def lines(s, me="eaos"):
                 line += "; nothing earlier to compare with"
             out.append(line + (f"; not measured for {now['unmeasured']} task(s)" if now["unmeasured"] else ""))
         else:
-            out.append(f"cost: not measured for any of the {s['tasks']} task(s) (no ledger lines: the Stop hook "
-                       f"writes them)")
+            out.append(f"cost: not measured for any of the {s['tasks']} task(s) (no ledger lines, or only part of the "
+                       f"run was measured: the Stop hook writes them)")
     if s["queue"]:
         out.append("queue: " + ", ".join(f"{n} {k}" for k, n in sorted(s["queue"].items())) + f" ({me} queue)")
     if s["open"]:

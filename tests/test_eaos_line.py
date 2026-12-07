@@ -83,6 +83,15 @@ class TestLinePure(unittest.TestCase):
                      "- T-013 part [verified] serves R-1", "- clean-context checker: verified", "- `npm test`: exit 0",
                      "## Changed (70 files)", "- and 10 more", "Prompts after the ask: 0", "EAOS T-012, closed"):
             self.assertIn(said, body)
+        goal = dict(st, id="T-020", goal={"acceptance": ["A-1", "A-2"], "decisions": ["D-1"], "items": []},
+                    criteria_ids=["A-1", "A-2", "D-1"],
+                    criteria={"A-1": {"verdict": "verified"}, "A-2": {"verdict": "verified"},
+                              "D-1": {"verdict": "manual_confirmation_required", "evidence": "look"}})
+        body = L.pr_body(goal, "verified", ["Asked"], [], [], [])         # a goal's lines are graded by a checker
+        self.assertNotIn("no checker ran", body)
+        self.assertIn("acceptance graded by a clean-context checker (`goal accept`)", body)
+        self.assertIn("1 manual_confirmation_required, 2 verified", body)
+        self.assertIn("no checker ran", L.pr_body(dict(st, criteria={}), "verified", ["Asked"], [], [], []))
 
     def test_the_queue_is_read_from_disk_and_a_turn_that_is_not_a_turn_is_named(self):
         with tempfile.TemporaryDirectory() as d:
@@ -94,6 +103,8 @@ class TestLinePure(unittest.TestCase):
             got = L.entries(d)
             self.assertEqual([e["id"] for e in got], ["Q-002", "Q-003", "Q-010"])
             self.assertEqual(got[1]["status"], "failed")                  # unreadable is said, never skipped
+            self.assertEqual(got[1]["unreadable"], os.path.join(d, "Q-003.json"))     # and never taken for a real ask
+            self.assertNotIn("unreadable", got[0])
             self.assertEqual(L.next_id(d), "Q-011")
             turn = os.path.join(d, "turn.json")
             self.assertIsNone(L.read_turn(turn))
@@ -361,6 +372,17 @@ class TestQueue(LineCase):
         self.assertEqual(self.q("done", "Q-001")[0], 0)                   # no runner holds the lock: it is not running
         self.assertEqual(self.entry("Q-001")["status"], "done")
         self.assertEqual(self.q("drop", "Q-002")[0], 0)
+        bad = os.path.join(self.cwd, ".eaos", "queue", "Q-007.json")      # a file that cannot be read keeps its ask
+        with open(bad, "w") as f:
+            f.write('{"ask": "the original ask", "status": "failed"')
+        for how in (("answer", "Q-007", "go"), ("done", "Q-007"), ("drop", "Q-007")):
+            rc, out, err = self.q(*how)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("could not be read", out)
+            self.assertIn(bad, out)
+        with open(bad) as f:
+            self.assertIn("the original ask", f.read())                   # never overwritten
+        os.remove(bad)
         self.assertIn("queue is empty", self.q()[1])                      # done and dropped asks are not listed as work
         self.assertIn("Q-003 queued (0 ahead of it)", self.q("add", "next thing")[1])
 
@@ -414,6 +436,15 @@ class RunCase(LineCase):
 
     def run_queue(self, *args):
         return self.eaos("run", "--unattended", *args)
+
+    def queue_files(self):
+        qdir = os.path.join(self.cwd, ".eaos", "queue")
+        out = {}
+        for name in sorted(os.listdir(qdir)):
+            if os.path.isfile(os.path.join(qdir, name)):
+                with open(os.path.join(qdir, name)) as f:
+                    out[name] = f.read()
+        return out
 
     def work(self, tid, title, path):
         """The ops of one session that does a whole small task."""
@@ -490,9 +521,18 @@ class TestRun(RunCase):
         self.eaos("queue", "drop", "Q-003")
 
         self.write("stray.txt", "nobody's task\n")
+        before = self.queue_files()
+        rc, out, err = self.run_queue("--dry-run")                        # a dry run says the wait and saves nothing
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("RUN WOULD STOP", out)
+        self.assertIn("stray.txt", out)
+        self.assertEqual(self.queue_files(), before)
+        self.assertEqual(json.loads(before["Q-004.json"])["status"], "queued")
         rc, out, err = self.run_queue()
         self.assertEqual(rc, 3, out + err)
         self.assertIn("stray.txt", out)                                   # never start an ask on somebody's loose work
+        self.assertNotIn("queue answer", out)                             # an answer cannot tidy the person's tree
+        self.assertIn("eaos queue drop Q-004", out)
         os.remove(os.path.join(self.cwd, "stray.txt"))
         self.eaos("queue", "answer", "Q-004")
 
@@ -504,6 +544,23 @@ class TestRun(RunCase):
             e = json.load(f)
         self.assertEqual((e["status"], len(e["sessions"])), ("failed", 1))  # the session id was kept: it can be resumed
 
+        self.eaos("queue", "drop", "Q-004")                               # a closed task a dry run must not ship
+        self.eaos("queue", "add", "dry shipped")
+        tid, _ = self.done("dry shipped", "src/dry.ts", {"src/dry.ts": "export const d = 1\n"})
+        st = self.state(tid)
+        st["queue"] = "Q-005"
+        self.put_state(tid, st)
+        before = (self.queue_files(), self.gitout("branch", "--list"), self.gitout("status", "--porcelain"),
+                  self.gitout("rev-parse", "HEAD"), self.state(tid))
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"Q-005 would ship {tid}", out)
+        self.assertEqual((self.queue_files(), self.gitout("branch", "--list"), self.gitout("status", "--porcelain"),
+                          self.gitout("rev-parse", "HEAD"), self.state(tid)), before)
+        rc, out, err = self.run_queue()                                   # and it is still there to ship
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Q-005 DONE", out)
+
     def test_a_goal_stops_for_the_lock_then_runs_an_item_a_session(self):
         plan = os.path.join(os.path.realpath(self.tmp.name), "goal-plan.md")
         self.eaos("queue", "add", "let plans change and tell others")
@@ -512,6 +569,7 @@ class TestRun(RunCase):
         rc, out, err = self.run_queue()
         self.assertEqual(rc, 3, out + err)
         self.assertIn("the contract of T-001 waits for your yes", out)
+        self.assertNotIn("queue answer", out)                             # a session cannot give the person's yes
         self.assertEqual(self.log()[0]["codes"], [0, 0, 1])               # the session could not lock it
         self.assertIsNone(self.state("T-001")["goal"].get("intent_sha"))
         rc, out, err = self.eaos("goal", "lock", "T-001")                 # the person does

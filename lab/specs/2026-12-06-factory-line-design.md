@@ -182,7 +182,7 @@ and adds no lead response. Nothing is added to the front door (7,989 of 8,000 by
      paths (one commit a task; a goal gets one commit an item), and goes back to the starting branch;
   5. prints the exact `git push` and `gh pr create` commands.
 - It runs the push and the PR itself only when `eaos.ship.json` **on the remote's default branch, asked
-  at that moment with `git ls-remote --symref origin HEAD`**, holds `{"ship": ["push", "pr"]}`.
+  at that moment with `git ls-remote --symref origin HEAD`**, holds `{"allow": ["push", "pr"]}`.
 - It pushes only a branch it made, holding only its own commits, that does not touch `eaos.ship.json`
   or `eaos.rules.json`. Otherwise it prints the commands.
 - It never merges and never commits to or pushes the default branch. An existing branch that is not

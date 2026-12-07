@@ -88,8 +88,18 @@ def pr_body(state, verdict, asked, closing, checks, files, items=()):
                                    for t, ti, v, sv in items]
     out += ["", "## Checked"]
     chk = crit.get("CHK-1")
-    out.append("- clean-context checker: %s" % chk.get("verdict") if chk else
-               "- no checker ran on this change (under the repository's limits); the maker proved the criteria")
+    goal = state.get("goal")
+    if isinstance(goal, dict):      # a goal's acceptance lines are graded by a clean-context checker (goal accept)
+        graded = [(crit.get(x) or {}).get("verdict") or "no verdict"
+                  for x in list(goal.get("acceptance") or []) + list(goal.get("decisions") or [])]
+        tally = {}
+        for v in graded:
+            tally[v] = tally.get(v, 0) + 1
+        out.append("- acceptance graded by a clean-context checker (`goal accept`), by execution against the whole"
+                   + (": " + ", ".join("%d %s" % (n, v) for v, n in sorted(tally.items())) if tally else ""))
+    else:
+        out.append("- clean-context checker: %s" % chk.get("verdict") if chk else
+                   "- no checker ran on this change (under the repository's limits); the maker proved the criteria")
     out += ["- `%s`: exit %s" % (c.get("cmd"), c.get("exit")) for c in checks]
     out += ["", "## Changed (%d files)" % len(files)] + ["- %s" % f for f in files[:60]]
     if len(files) > 60:
@@ -116,7 +126,8 @@ def entries(qdir):
             if not isinstance(e, dict):
                 raise ValueError(name)
         except (OSError, ValueError):
-            e = {"status": "failed", "note": "its file could not be read", "ask": ""}
+            e = {"status": "failed", "note": "its file could not be read", "ask": "",
+                 "unreadable": os.path.join(qdir, name)}      # a stand-in: never written back over the file
         e["id"] = name[:-5]
         out.append(e)
     return sorted(out, key=lambda e: int(e["id"][2:]))
