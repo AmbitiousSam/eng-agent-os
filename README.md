@@ -196,6 +196,15 @@ pre-registered and its grader is built, but it has not been run. The Cursor and 
 from their documented skill loading and has not been exercised on a real task. Developed and tested
 on macOS. Read `lab/EVAL-PROTOCOL.md` before believing any claim here, including this one.
 
+## The factory line
+
+- `eaos goal plan --file plan.md` records a contract, its design decisions, the context and the items in one call. The person locks it; the runtime then names each next step until acceptance.
+- `eaos see <task> --url http://localhost:3000/ --step "wait <text>"` looks at a page with a browser already on the machine and records it as a check a verdict can cite.
+- `eaos ship <task|goal>` puts closed work on its own branch, one commit a task, with the PR text. It pushes only where `eaos.ship.json` on the remote's default branch allows. It never merges.
+- `eaos queue add "<ask>"` and `eaos run` work a queue of asks with lean headless sessions (Claude Code CLI only), and stop wherever a person is needed.
+- `eaos retro` reads the records and says how the work went: prompts, refusals, rules that never applied, cost. It spends no tokens. `eaos learn '<json>'` answers it.
+- `eaos.context.md`, when there, is printed in every brief: what only the person knows.
+
 ## Repository map
 
 Three folders. The product is `eaos/`, about thirty files, and it is all the installer copies.

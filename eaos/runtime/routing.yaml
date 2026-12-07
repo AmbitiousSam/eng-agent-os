@@ -89,6 +89,7 @@ adapters:
     browser_look_bound_to_snapshot: measured   # eaos see: a Chromium-family browser already installed; recorded, never required
     ship_only_what_was_verified: enforced   # eaos ship: own branch, file hashes from the gate, push only by eaos.ship.json on the remote's default branch
     queue_runner_headless: enforced   # eaos run: Claude Code CLI only (-p, --session-id, --resume, lean start); one session per ask or goal item; no permission mode unless typed
+    retro_from_records: measured   # eaos retro: reads runs.jsonl, state, the ledger and the rules; writes only its own mark
     bootstrap_loaded_once: advisory       # the command says not to re-run it; nothing prevents expansion
     unit_state_reaches_completion: enforced      # blocked/stale/active units and void evidence refuse --require
     model_per_unit_kind: enforced         # spawn hook -> eaos spawn --model --unit; a spawn that names no unit is not checked

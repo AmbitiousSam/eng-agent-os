@@ -203,7 +203,7 @@ printf "  \033[0;32m✓\033[0m %s files present; legacy agency-agents remaining:
 [ "$bad" -eq 0 ] || { say "Install incomplete."; exit 1; }
 say ""
 say "Installed. Runtime state is PROJECT-LOCAL (./.eaos/ in the project you run it in)."
-say "Hooks are opt-in:   ./runtime/install-eaos-hooks.sh"
+say "Hooks are opt-in:   ./eaos/runtime/install-eaos-hooks.sh"
 say "Usage in Claude Code (restart it after first install):   /agentic-os <task>"
 say "Usage in Cursor:        /agentic-os <task>      (global skill, any repo)"
 say "Usage in Codex:         \$agentic-os <task>     (global skill, any repo)"

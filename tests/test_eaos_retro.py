@@ -158,5 +158,81 @@ class TestRetroPure(unittest.TestCase):
         self.assertIn("the 10 before: 1.00M and 10: up 2.0 times", text)
 
 
+class TestRetroVerb(RetroCase):
+    def new(self, title, path):
+        rc, out, err = self.eaos("task", "new", title, "--brief", "--paths", path, "--criterion", "AC-1: it works")
+        self.assertEqual(rc, 0, out + err)
+        return re.search(r"^T-\d+$", out, re.M).group(0)
+
+    def test_the_records_are_read_back_and_the_answer_needs_no_task(self):
+        rc, out, err = self.eaos("retro")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("RETRO: no task has closed here yet", out)
+
+        a = self.new("first", "src/lonely.ts")
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.eaos("verify", a, "--criterion", "AC-1", "--verdict", "failed", "--evidence", "ran it: it printed 1")
+        self.assertEqual(self.state(a)["caught"][-1]["kinds"], ["criterion"])
+        self.assertEqual(self.eaos("finish", a, "--verdict", self.OK)[0], 0)
+        first = self.episodes()[-1]
+        self.assertEqual((first["prompts"], first["ask_id"], first["abandoned"]), (None, None, False))
+        self.assertIsInstance(self.state(a)["gate"]["rules_seen"], list)
+
+        b = self.new("second", "src/other.ts")
+        chat = os.path.join(os.path.realpath(self.tmp.name), "chat.jsonl")
+        with open(chat, "w") as f:
+            for pid, text in (("p1", "change the other value"), ("p2", "no, to 2")):
+                f.write(json.dumps({"type": "user", "uuid": pid, "message": {"content": text}}) + "\n")
+        st = self.state(b)
+        st["ask"] = {"id": "p1", "text": "change the other value", "before": [], "transcript": chat, "session": "s1"}
+        self.put_state(b, st)
+        self.write("src/other.ts", "export const other = 2\n")
+        self.assertEqual(self.eaos("finish", b, "--verdict", self.OK)[0], 0)
+        second = self.episodes()[-1]
+        self.assertEqual((second["prompts"], second["ask_id"]), (2, "p1"))
+
+        c = self.new("third", "src/plan.ts")
+        self.assertEqual(self.eaos("episode", "close", c, "--abandon", "--reason", "not needed")[0], 0)
+        self.assertTrue(self.episodes()[-1]["abandoned"])
+
+        rc, out, err = self.eaos("retro", "--json")
+        self.assertEqual(rc, 0, out + err)
+        s = json.loads(out)
+        self.assertEqual((s["tasks"], s["prompts"]["typed"], s["prompts"]["uncounted"]), (3, 2, [a, c]))
+        mark = os.path.join(self.cwd, ".eaos", "retro.json")
+        self.assertFalse(os.path.exists(mark))                            # --json and --all never move the mark
+        rc, out, err = self.eaos("retro")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("RETRO: 3 task(s) closed (every task here", out)
+        self.assertIn("prompts: 2 typed for 1 ask(s)", out)
+        self.assertIn("not counted for 2 task(s)", out)
+        self.assertIn("1 abandoned", out)
+        self.assertIn("  checker 1: criterion 1", out.replace("lead 1:", "checker 1:").replace("maker 1:", "checker 1:").replace("verdict 1:", "checker 1:"))
+        with open(mark) as f:
+            self.assertEqual(json.load(f)["count"], 3)
+        self.assertIn("RETRO: no task has closed since the last retro", self.eaos("retro")[1])
+        self.assertIn("RETRO: 3 task(s) closed (every task here", self.eaos("retro", "--all")[1])
+
+        rc, out, err = self.eaos("learn", '{"form":"note","scope":["src/**"],"text":"README.md names this: read it",'
+                                          '"why":"the readme drifted twice"}')
+        self.assertEqual(rc, 0, out + err)
+        rid = re.search(r"R-\d+", out).group(0)
+        self.assertEqual(self.eaos("learn", "not json")[0], 1)
+        d = self.new("fourth", "src/user.ts")                             # a gated task is open now
+        rc, out, err = self.eaos("learn", json.dumps({"op": "remove", "id": rid}))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("REFUSED", out)
+        self.assertIn(d, out)
+        self.assertEqual(self.eaos("learn", json.dumps({"op": "keep", "id": rid}))[0], 0)
+
+        with open(os.path.join(self.cwd, ".eaos", "runs.jsonl"), "a") as f:
+            for n in range(10):
+                f.write(json.dumps({"task": f"T-9{n:02d}", "closed": "2026-12-06T10:00:00", "close_revision": 1,
+                                    "verdict": "verified", "prompts": 1}) + "\n")
+        out = self.eaos("init")[1]
+        self.assertIn("retro due: 10 task(s) closed since the last one", out)
+        self.assertIn(" retro", out)
+
+
 if __name__ == "__main__":
     unittest.main()

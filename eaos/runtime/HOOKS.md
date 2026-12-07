@@ -1,6 +1,6 @@
 # Hook accelerators (M-007, mechanisms.yaml)
 
-**What they do:** three Claude Code hooks — `PreToolUse` (matcher `Task|Agent`),
+**What they do:** four Claude Code hook entries — `PreToolUse` (matcher `Task|Agent`), the `PreToolUse` guard (Read, Grep, Glob, Bash, Edit, Write, MultiEdit, NotebookEdit),
 `PostToolUse` (matcher `Bash`) and `Stop` — all invoke `eaos/runtime/eaos-hook.sh`, which
 shells out to the real `eaos` CLI so `eaos spawn` and `eaos audit` happen without the
 model choosing to run them, so the session is bound to its task the moment
@@ -42,7 +42,7 @@ literal with an optional path/`python3` prefix **or a shell variable holding it*
 `E=~/.claude/eaos/bin/eaos; $E task new` is what the orchestrator actually writes — the
 2026-09-09 real run had every hook fire fail open because the binder demanded a literal),
 requires the tool's
-`exit_code` to be 0, takes the **last** non-empty stdout line as the id, and then runs
+`exit_code` to be 0, takes the one stdout line that is a bare task id (`T-nnn`; exactly one must be there), and then runs
 `eaos session bind --fresh`, which the CLI accepts only for a task created within the last
 5 minutes that no other session already claims (review round 5, item 2 — command text and
 stdout are untrusted, so a crafted `echo "eaos task new"; echo T-001` cannot hijack an

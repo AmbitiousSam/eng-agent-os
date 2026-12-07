@@ -978,6 +978,7 @@ def cmd_init(args):
         hint = None
     if hint:
         print(hint)
+    _retro_due_line()
     try:        # open goals with their next call, or the one line that says when an ask is a goal
         shown = 0
         for t in active_task_ids():
@@ -2367,6 +2368,7 @@ def cmd_episode_close(args):
     print(out)
     if not args.amend:
         _goal_after_close(args.id)      # outside both locks: it reads the goal and its items
+        _retro_due_line(only_at_the_mark=True)
     sys.exit(0)
 
 # ---------- audit ----------
@@ -4265,6 +4267,144 @@ def _lead_edit_hash(rel):
             return hashlib.sha256(f.read()).hexdigest()
     except (OSError, ValueError):
         return None
+
+# ---------- retro: what the records say (no tokens) ----------
+
+RETRO_FILE = "retro.json"
+
+def _retro_mark():
+    try:
+        with open(os.path.join(eaos_dir(), RETRO_FILE), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+def _retro_read(M):
+    """-> (well-formed episodes in file order, lines skipped). ([], 0) when there is no file;
+    (None, 0) when it is there and cannot be read, which is not "no task closed"."""
+    try:
+        with open(runs_path(), encoding="utf-8", errors="replace") as f:
+            return M.episodes(f.read().splitlines())
+    except FileNotFoundError:
+        return [], 0
+    except OSError:
+        return None, 0
+
+def _retro_tasks(M, eps, problems):
+    last = M.latest(eps)
+    L, rows = None, []
+    if os.path.lexists(ledger_path()):
+        try:
+            L = _ledger()
+            rows = L.read_lines(ledger_path())
+        except Exception as e:
+            L = None
+            problems.append(f"the token ledger could not be read ({type(e).__name__}): cost is not said")
+    out = []
+    for tid in sorted(set(stateful_task_ids()) | set(last)):
+        t = {"id": tid, "ep": last.get(tid), "caught": None, "gate": None, "cost": None, "no_look": 0}
+        try:
+            with open(os.path.join(eaos_dir(), tid, "state.json"), encoding="utf-8") as f:
+                st = json.load(f)
+            if not isinstance(st, dict):
+                raise ValueError("not an object")
+        except FileNotFoundError:
+            st = None           # closed, and its directory removed since: the episode line is all there is
+        except (OSError, ValueError, RecursionError):
+            st, t["unread"] = None, True
+        if st is not None:
+            t["caught"] = st.get("caught") if isinstance(st.get("caught"), list) else None
+            t["gate"] = st.get("gate") if isinstance(st.get("gate"), dict) else None
+            t["lead_edits_refused"] = st.get("lead_edits_refused")
+            t["no_look"] = sum(1 for c in (st.get("criteria") or {}).values() if isinstance(c, dict) and c.get("no_look"))
+        if L is not None and t["ep"]:
+            try:
+                tot = L.task_totals(rows, tid)
+                if tot["records"]:
+                    t["cost"] = {"total": tot["total"], "lead_responses": tot["lead"]["responses"],
+                                 "exact": not tot["unmeasured"]}
+            except Exception:
+                pass
+        out.append(t)
+    return out
+
+def _retro_due_line(only_at_the_mark=False):
+    """One line when a retro is due. Could not look prints nothing. After a close it is said only
+    as the count reaches a multiple of the mark, so it is not repeated on every close."""
+    try:
+        M = _mod("eaos_retro")
+        eps, _ = _retro_read(M)
+        n = M.due(eps or [], _retro_mark())
+        if n >= M.DUE and (not only_at_the_mark or n % M.DUE == 0):
+            print(f"retro due: {n} task(s) closed since the last one. It costs no tokens: say in your report that "
+                  f"the person can run `{os.path.abspath(__file__)} retro`.")
+    except (SystemExit, Exception):
+        pass
+
+def cmd_retro(args):
+    """`eaos retro`: what the records here say about how the work went. Reads only; the one
+    thing it writes is its own mark (.eaos/retro.json), and only on a plain run."""
+    if not os.path.isdir(eaos_dir()):
+        die("RETRO: no .eaos here: nothing has been recorded in this project", 2)
+    M = _mod("eaos_retro")
+    eps, skipped = _retro_read(M)
+    if eps is None:
+        die("RETRO STOPPED: .eaos/runs.jsonl is there and could not be read. Nothing was summarised and the "
+            "mark was not moved.", 2)
+    problems, rules, queue = [], [], []
+    try:
+        R, repo, user, problem = _load_rules(strict=False)
+        rules = R.active_rules(repo, user)
+        if problem:
+            problems.append(_one_line(f"a rules file has problems, so what is said of rules may be short: {problem}", 300))
+    except (SystemExit, Exception) as e:
+        problems.append(f"the rules could not be read ({type(e).__name__}): nothing is said of rules")
+    try:
+        L, qdir = _q()
+        queue = L.entries(qdir)
+    except (SystemExit, Exception):
+        problems.append("the queue could not be read")
+    s = M.summarize(_retro_tasks(M, eps, problems), rules, _retro_mark(), len(eps), skipped,
+                    everything=args.all, queue=queue, problems=problems)
+    if args.json:
+        print(json.dumps(s, sort_keys=True))
+        sys.exit(0)
+    for line in M.lines(s, os.path.abspath(__file__)):
+        print(line)
+    if s["tasks"] and not args.all:
+        with project_lock():
+            ok = _write_json(os.path.join(eaos_dir(), RETRO_FILE), {"at": now_iso(), "count": len(eps), "tasks": s["tasks"]})
+        if not ok:
+            print("the mark could not be written: the next retro will count these tasks again")
+    sys.exit(0)
+
+def cmd_learn(args):
+    """`eaos learn '<json>'`: a lesson with no task open, which is how a retro is answered. A rule
+    is not removed or made to ask for less this way while a gated task is open: that goes through
+    the task's own finish, where the checker sees it."""
+    try:
+        entry = json.loads(args.entry)
+    except ValueError:
+        entry = None
+    op = (entry.get("op") or "add") if isinstance(entry, dict) else "add"
+    if op not in ("add", "widen", "keep"):
+        gated = []
+        for t in active_task_ids():
+            try:
+                if (load_state(t).get("gate") or {}).get("on"):
+                    gated.append(t)
+            except SystemExit:
+                continue
+        if gated:
+            print(f"REFUSED: {', '.join(gated)} is open under the gate. A rule is removed or made to ask for less "
+                  f"through that task's finish (eaos finish <task> --learn '...'), or after it closes.")
+            sys.exit(1)
+    R, repo, user, problem = _load_rules(strict=False)
+    said = apply_learn(R, _mod("eaos_reach"), repo, user, [args.entry], "retro", problem=problem)
+    for line in said:
+        print(line)
+    sys.exit(1 if any(ln.startswith(("LEARN REJECTED", "LEARN NOT STORED")) for ln in said) or not said else 0)
 
 def cmd_ctx(args):
     with task_lock(args.id):
@@ -8087,6 +8227,15 @@ def build_parser():
     p_run.add_argument("--dry-run", dest="dry_run", action="store_true")
     p_run.add_argument("--unattended", action="store_true", help="started by a script the person wrote, not at a terminal")
     p_run.set_defaults(func=cmd_run)
+
+    p_retro = sub.add_parser("retro", help="what the records here say: prompts, refusals, waived and quiet rules, cost. No tokens")
+    p_retro.add_argument("--all", action="store_true", help="every closed task, not only those since the last retro; the mark stays")
+    p_retro.add_argument("--json", action="store_true")
+    p_retro.set_defaults(func=cmd_retro)
+
+    p_learn = sub.add_parser("learn", help="store one lesson with no task open (the answer to a retro line)")
+    p_learn.add_argument("entry", help="the same JSON `finish --learn` takes")
+    p_learn.set_defaults(func=cmd_learn)
 
     p_unit = sub.add_parser("unit")
     unit_sub = p_unit.add_subparsers(dest="unit_cmd", required=True)
