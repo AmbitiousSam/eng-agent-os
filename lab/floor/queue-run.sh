@@ -39,5 +39,7 @@ for f in $(cd "$RUN/.eaos/queue" && ls -d Q-*/ | sort); do
     cp "$RUN/.eaos/queue/$f$t" "$META/turn-$n.json"
   done
 done
+[ -f "$META/turn-1.json" ] && python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("session_id") or "")' \
+  "$META/turn-1.json" > "$META/session"      # measure.py reads the first session id here
 echo "eaos run exit $RC; $n turn file(s) in $META"
 exit $RC

@@ -33,3 +33,38 @@ Front door: intake.md only for a vague ask; scenarios only for a builder's work 
 Read: P1 went from 1.35M (13/13) to 0.87M (13/13): value held, cost down 36%. Still 2.8 times bare
 (0.31M, 13/13). The remaining distance is lead responses (22 against 9), part of it `see` usage (one
 `--help`, 4 looks) and part the usual spread. F1's checker ran for a real reason and stays.
+
+## Stage 2 check (S2), 2026-12-07 evening
+
+Build `da53be8` installed (`./setup.sh`). Runs through `lab/floor/queue-run.sh`: the prompt is queued
+(`eaos queue add`) and worked by `eaos run` (lean Sonnet sessions, ship at close), started from the
+app's Terminal panel. Graded blind on the branch `eaos ship` made.
+
+| Run | Score | Lead responses | Units | Prompts typed | Tokens | Shipped |
+|---|---|---|---|---|---|---|
+| F1 eaosrun-lean | 5/5 | 15 | 1 checker | 1 | 1.20M | branch, 1 commit, PR text, push commands printed (no remote) |
+| F2 eaosrun-lean | 8/8 | 12 | 2 checker runs | 1 | 2.46M | branch, 1 commit, 4 files, PR text |
+| F1 stage 1 (eaos15) | 5/5 | 20 | | 1 | 1.23M | |
+| F2 recorded (eaos14) | | | | | 1.06M | |
+| bare lean | F1 5/5, F2 8/8 | | | 1 | 0.49M / 0.63M | |
+
+What was caught:
+- F1: the gate refused a new lint warning the lead left (unused import), fixed before the report.
+- F2: the checker refused AC-1: "You're all caught up" showed while a session was booked. Fixed,
+  re-checked, approved. The hidden scenarios do not test that case, so the score cannot show it.
+
+Cost: F1 is level with stage 1 (1.20M vs 1.23M, 15 vs 20 responses). F2 cost 2.46M, 2.3x the
+recorded EAOS run and 3.9x bare: two checker runs of roughly equal size were about 70% of it.
+Score is equal to bare on both.
+
+Runner: one session per ask, no stop, nothing typed after the ask, ship worked on both. Wall time
+7.5 and 10 minutes.
+
+`eaos retro` in each run: every line matched (gate refusal kinds, checker 1 of 1, cost and responses
+equal to measure.py).
+
+Found:
+- The lead's report says "Nothing committed" / "say if I should commit" after the runner already
+  committed the change to a branch. The report is written before ship runs; under `eaos run` it
+  contradicts the ship lines above it.
+- F2's lead also made its own branch (the prompt asks for one), so ship's branch is a second one.
