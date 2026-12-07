@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""eaos_retro: what the records of a project say about how the work went. Pure: the runtime
+reads the files and hands over rows; this counts and words them. No tokens, no model.
+
+Rules it keeps: a number is printed only over tasks that recorded it, and the tasks that did not
+are counted beside it; "could not look" is never "nothing"; nothing here judges a task again.
+stdlib only."""
+import json
+import re
+
+DUE = 10            # closed tasks since the last retro before one is said to be due
+NOISE = 1.5         # at one run a task, a cost change under this factor is not a finding
+QUIET_AFTER = 10    # gated tasks a rule must have had the chance to apply to before "in scope of none" is said
+NAMES = 5           # how many ids or paths a line names before it counts the rest
+_ISO = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
+PASS = ("verified", "conditional-manual")
+
+
+def episodes(lines):
+    """runs.jsonl -> ([well-formed episode, in file order, each with "pos"], lines skipped). A
+    line counts only when it is an object with a task id and a closed time in the runtime's own
+    form: one bad line never moves or mutes the window."""
+    out, skipped = [], 0
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            e = json.loads(raw)
+        except (ValueError, RecursionError):
+            skipped += 1
+            continue
+        if not (isinstance(e, dict) and isinstance(e.get("task"), str) and isinstance(e.get("closed"), str)
+                and _ISO.match(e["closed"])):
+            skipped += 1
+            continue
+        e["pos"] = len(out)
+        out.append(e)
+    return out, skipped
+
+
+def latest(eps):
+    """{task: its last episode, with "first" = the position of its first close}. An amended close
+    is the same task: it is never counted as newly closed."""
+    out = {}
+    for e in eps:
+        first = out[e["task"]]["first"] if e["task"] in out else e["pos"]
+        out[e["task"]] = dict(e, first=first)
+    return out
+
+
+def window(eps, mark, everything=False):
+    """-> (tasks closed since the mark, how many well-formed lines the mark had seen or None).
+    The mark is a count of well-formed lines, not a time: clocks and hand edits cannot move it.
+    A mark that is larger than the file (the file was cut) is no mark."""
+    seen = mark.get("count") if isinstance(mark, dict) else None
+    if everything or not isinstance(seen, int) or isinstance(seen, bool) or seen < 0 or seen > len(eps):
+        seen = None
+    return {t: e for t, e in latest(eps).items() if seen is None or e["first"] >= seen}, seen
+
+
+def due(eps, mark):
+    """Tasks closed since the last retro whose close kept what a retro reads (the `prompts` key).
+    Closes by an older build are not counted: a retro over them would have little to say."""
+    return sum(1 for e in window(eps, mark)[0].values() if "prompts" in e)
+
+
+def _median(xs):
+    xs = sorted(xs)
+    return None if not xs else (xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2)
+
+
+def _some(names, n=NAMES):
+    names = list(names)
+    return ", ".join(str(x) for x in names[:n]) + (f" (+{len(names) - n} more)" if len(names) > n else "")
+
+
+def _tokens(n):
+    return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}k"
+
+
+def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queue=(), problems=()):
+    """tasks: one row a task that closed or is open: {"id", "ep": its latest episode with
+    "first" or None, "caught": list or None, "gate": dict or None, "cost": {"total",
+    "lead_responses", "exact"} or None, "no_look": int, "lead_edits_refused": int or None,
+    "unread": bool}. rules: active rule dicts. mark: the last retro's mark or None.
+    total_lines: well-formed lines in runs.jsonl now. -> a dict of plain values."""
+    seen = mark.get("count") if isinstance(mark, dict) else None
+    if everything or not isinstance(seen, int) or isinstance(seen, bool) or seen < 0 or seen > total_lines:
+        seen = None
+    closed = sorted((t for t in tasks if t.get("ep")), key=lambda t: t["ep"]["first"])
+    inwin = [t for t in closed if seen is None or t["ep"]["first"] >= seen]
+    before = [t for t in closed if t not in inwin][-10:]
+    s = {"tasks": len(inwin), "all": len(closed), "count": total_lines, "since": (mark or {}).get("at") if seen is not None else None,
+         "every": seen is None, "skipped": skipped, "problems": list(problems),
+         "open": [t["id"] for t in tasks if not t.get("ep") and not t.get("unread")],
+         "unread": [t["id"] for t in tasks if t.get("unread")]}
+    verdicts = {}
+    for t in inwin:
+        v = "abandoned" if t["ep"].get("abandoned") else str(t["ep"].get("verdict") or "no verdict")
+        verdicts[v] = verdicts.get(v, 0) + 1
+    s["verdicts"] = verdicts
+    s["manual"] = sum(1 for t in inwin for c in (t["ep"].get("criteria") or {}).values()
+                      if isinstance(c, dict) and c.get("verdict") == "manual_confirmation_required")
+    s["no_look"] = sum(int(t.get("no_look") or 0) for t in inwin)
+
+    # prompts: one count an ask. Tasks that share an ask (items of a goal in one chat) are one.
+    asks, uncounted = {}, []
+    for t in inwin:
+        n = t["ep"].get("prompts")
+        if not isinstance(n, int) or isinstance(n, bool):
+            uncounted.append(t["id"])
+            continue
+        key = t["ep"].get("ask_id") or t["id"]
+        if key not in asks or n >= asks[key][0]:
+            asks[key] = (n, t["id"])
+    s["prompts"] = {"asks": len(asks), "typed": sum(n for n, _ in asks.values()),
+                    "one": sum(1 for n, _ in asks.values() if n == 1),
+                    "most": max(asks.values()) if asks else None, "uncounted": uncounted}
+
+    # refused before the person saw it
+    by, kinds, unrecorded, refused_rule = {}, {}, [], {}
+    for t in inwin:
+        if not isinstance(t.get("caught"), list):
+            unrecorded.append(t["id"])
+            continue
+        for c in t["caught"]:
+            if not isinstance(c, dict):
+                continue
+            who = str(c.get("by") or "?")
+            by[who] = by.get(who, 0) + 1
+            for k in c.get("kinds") or ["kind not kept"]:
+                kinds.setdefault(who, {})
+                kinds[who][k] = kinds[who].get(k, 0) + 1
+                m = re.match(r"^rule (\S+)", str(k))
+                if m:
+                    refused_rule[m.group(1)] = refused_rule.get(m.group(1), 0) + 1
+    s["caught"] = {"by": by, "kinds": kinds, "unrecorded": unrecorded,
+                   "tasks": sum(1 for t in inwin if t.get("caught"))}
+    s["lead_edits"] = {t["id"]: t["lead_edits_refused"] for t in inwin if t.get("lead_edits_refused")}
+
+    gated = [t for t in inwin if isinstance(t.get("gate"), dict) and t["gate"].get("on")]
+    s["gated"] = len(gated)
+    s["checker"] = sum(1 for t in gated if t["gate"].get("checker"))
+
+    # rules: per rule, where it was in scope, what it refused, how often it was waived
+    with_scope = [t for t in closed if isinstance(t.get("gate"), dict) and isinstance(t["gate"].get("rules_seen"), list)]
+    rows, undated = [], 0
+    for r in rules:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        at = (r.get("source") or {}).get("at") if isinstance(r.get("source"), dict) else None
+        if not isinstance(at, str):
+            undated += 1
+        since = [t for t in with_scope if isinstance(at, str) and str(t["ep"].get("closed")) >= at]
+        waived = [w for w in r.get("waived") or [] if isinstance(w, dict)]
+        rows.append({"id": r["id"], "form": r.get("form"),
+                     "in_scope": sum(1 for t in since if r["id"] in t["gate"]["rules_seen"]),
+                     "chances": len(since), "refused": refused_rule.get(r["id"], 0), "waived": len(waived),
+                     "reasons": [str(w.get("reason") or "")[:60] for w in waived[-2:]], "kept": bool(r.get("kept"))})
+    s["rules"] = rows
+    s["rules_undated"] = undated
+
+    docs, blind = {}, 0
+    for t in gated:
+        left = t["gate"].get("docs_left")
+        if left is None and "docs_left" in t["gate"]:
+            blind += 1
+        for p in left or []:
+            docs[p] = docs.get(p, 0) + 1
+    s["docs"] = sorted(docs.items(), key=lambda kv: (-kv[1], kv[0]))
+    s["docs_blind"] = blind
+
+    def cost(group):
+        m = [t["cost"] for t in group if isinstance(t.get("cost"), dict) and t["cost"].get("total")]
+        return {"measured": len(m), "unmeasured": len(group) - len(m), "tokens": _median([c["total"] for c in m]),
+                "responses": _median([c.get("lead_responses") or 0 for c in m])}
+
+    s["cost"], s["cost_before"] = cost(inwin), cost(before)
+    waits = {}
+    for e in queue:
+        if isinstance(e, dict) and e.get("status") in ("waiting", "failed"):
+            k = str(e.get("wait") or e.get("status"))
+            waits[k] = waits.get(k, 0) + 1
+    s["queue"] = waits
+    return s
+
+
+def lines(s, me="eaos"):
+    """The summary as lines for a person. Every line but the first is printed only when it has
+    something to say; what could not be counted is said beside what was."""
+    if not s["tasks"]:
+        head = ("RETRO: no task has closed here yet" if not s["all"] else
+                f"RETRO: no task has closed since the last retro ({s['since']}); {s['all']} closed in all")
+        out = [head]
+    else:
+        out = [f"RETRO: {s['tasks']} task(s) closed "
+               + ("(every task here; no retro before this one)" if s["every"] else
+                  f"since the last retro ({s['since']}); {s['all']} closed in all")]
+        out.append("closed: " + ", ".join(f"{n} {v}" for v, n in sorted(s["verdicts"].items(), key=lambda kv: -kv[1]))
+                   + (f"; {s['manual']} criteria left for a person to confirm" if s["manual"] else ""))
+        if s["no_look"]:
+            out.append(f"a person was asked to try what a browser on this machine could have shown: {s['no_look']} "
+                       f"verdict(s). `{me} see` can look first")
+        p = s["prompts"]
+        if p["asks"]:
+            out.append(f"prompts: {p['typed']} typed for {p['asks']} ask(s), {p['one']} of them took one prompt; "
+                       f"most: {p['most'][1]} ({p['most'][0]})"
+                       + (f"; not counted for {len(p['uncounted'])} task(s)" if p["uncounted"] else ""))
+        else:
+            out.append(f"prompts: not counted for any of the {s['tasks']} task(s) (closed by an older build, or "
+                       f"the chat could not be read)")
+        c = s["caught"]
+        total = sum(c["by"].values())
+        if total or c["unrecorded"]:
+            out.append(f"refused before the person saw it: {total} time(s) in {c['tasks']} task(s)"
+                       + (f"; not recorded for {len(c['unrecorded'])} task(s)" if c["unrecorded"] else ""))
+            for who, n in sorted(c["by"].items(), key=lambda kv: -kv[1]):
+                ks = sorted(c["kinds"].get(who, {}).items(), key=lambda kv: (-kv[1], kv[0]))
+                out.append(f"  {who} {n}: " + _some(f"{k} {m}" for k, m in ks))
+        if s["lead_edits"]:
+            out.append(f"lead edits past the allowance: {sum(s['lead_edits'].values())} ({_some(sorted(s['lead_edits']))})")
+        if s["gated"]:
+            out.append(f"checker: asked for on {s['checker']} of {s['gated']} gated task(s)")
+        for r in s["rules"]:
+            if r["waived"] >= 2 and not r["kept"]:
+                out.append(f"  rule {r['id']} ({r['form']}): waived {r['waived']} time(s), refused {r['refused']}, in "
+                           f"scope of {r['in_scope']} of {r['chances']} task(s); last reasons: {'; '.join(r['reasons'])}. "
+                           f"Keep it: {me} learn '{{\"op\":\"keep\",\"id\":\"{r['id']}\"}}'  remove it: {me} learn "
+                           f"'{{\"op\":\"remove\",\"id\":\"{r['id']}\"}}'")
+            elif r["chances"] >= QUIET_AFTER and not r["in_scope"]:
+                out.append(f"  rule {r['id']} ({r['form']}): in scope of none of the {r['chances']} gated task(s) "
+                           f"closed since it was learned. Its scope may be wrong, or it is no longer needed: "
+                           f"{me} rules, then {me} learn '{{\"op\":\"remove\",\"id\":\"{r['id']}\"}}'")
+        if s["rules_undated"]:
+            out.append(f"  {s['rules_undated']} rule(s) carry no date, so nothing is said of how often they applied")
+        if s["docs"]:
+            out.append("living writing that named a change and was left as it was, where no checker looked: "
+                       + _some(f"{p} {n} task(s)" for p, n in s["docs"]) + ". To have it read each time: "
+                       + me + " learn '{\"form\":\"note\",\"scope\":[\"<the code>\"],\"text\":\"<the file> names "
+                       "this: read it when this changes\",\"why\":\"<one line>\"}'")
+        if s["docs_blind"]:
+            out.append(f"  whether writing was left could not be looked at for {s['docs_blind']} task(s)")
+        now, was = s["cost"], s["cost_before"]
+        if now["measured"]:
+            line = (f"cost: median {_tokens(now['tokens'])} tokens and {now['responses']:g} lead response(s) a task "
+                    f"({now['measured']} measured)")
+            if was["measured"] and was["tokens"]:
+                f = now["tokens"] / was["tokens"]
+                line += (f"; the {was['measured']} before: {_tokens(was['tokens'])} and {was['responses']:g}: "
+                         + (f"up {f:.1f} times" if f >= NOISE else f"down to {f:.1f} of it" if f <= 1 / NOISE else
+                            f"no clear change (under {NOISE:g} times is noise at one run a task)"))
+            else:
+                line += "; nothing earlier to compare with"
+            out.append(line + (f"; not measured for {now['unmeasured']} task(s)" if now["unmeasured"] else ""))
+        else:
+            out.append(f"cost: not measured for any of the {s['tasks']} task(s) (no ledger lines: the Stop hook "
+                       f"writes them)")
+    if s["queue"]:
+        out.append("queue: " + ", ".join(f"{n} {k}" for k, n in sorted(s["queue"].items())) + f" ({me} queue)")
+    if s["open"]:
+        out.append(f"open: {len(s['open'])} task(s): {_some(s['open'])}")
+    if s["unread"]:
+        out.append(f"could not read: {_some(s['unread'])}")
+    if s["skipped"]:
+        out.append(f"{s['skipped']} line(s) of runs.jsonl are not episode records and were not counted")
+    out += [f"could not look: {p}" for p in s["problems"]]
+    return out
