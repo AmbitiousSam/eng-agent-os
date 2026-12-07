@@ -640,6 +640,39 @@ class TestSizeIsCoveredByEvidence(GateCase):
         self.assertIn("CHECKER REQUIRED: T-001 (level internal). critical path: money", out)
         self.assertNotIn("(limits", out)            # size is not among the reasons
 
+    def test_finish_check_runs_the_command_as_a_test_check_where_none_is_configured(self):
+        self.set_rules(checks=[])
+        out = self.start()
+        self.assertIn('`eaos finish T-001 --check "<cmd>"`', out)       # the start call names it
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("CHECKER REQUIRED", out)                          # no passing test: size still asks
+        self.assertIn('--check "<command>"', out)                       # and the refusal names the flag
+        rc, out, err = self.finish("--verdict", self.OK, "--check", "true", "--check", "echo second")
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, r"size: 4 files, \d+ lines, covered by check \d{4}-test")
+        cmds = [(c["category"], c["cmd"]) for c in self.state()["checks"]]
+        self.assertIn(("test", "true"), cmds)
+        self.assertIn(("test", "echo second"), cmds)
+
+    def test_finish_check_that_fails_stops_the_finish_and_names_it(self):
+        self.set_rules(checks=[])
+        self.start()
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK, "--check", "echo broken; exit 3")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("NOT READY: T-001", out)
+        self.assertIn('--check "echo broken; exit 3"', out)
+        self.assertNotEqual(self.state()["status"], "closed")
+
+    def test_finish_check_on_a_task_with_no_gate_runs_too(self):
+        rc, out, err = self.eaos("task", "new", "no gate", "--criterion", "AC-1: it works")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.finish("--check", "false", "--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("NOT READY", out)
+
     def test_a_rules_file_edited_during_the_task_still_needs_the_checker(self):
         self.start()
         self.big()

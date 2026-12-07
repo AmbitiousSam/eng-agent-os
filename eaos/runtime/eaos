@@ -1819,7 +1819,8 @@ def require_status(state):
             return (False, "the code changed since this task began and no check has passed through "
                     "the runtime against the current code — run one, e.g. `eaos check <task> "
                     "--category lint --cmd \"<the project's command>\"` (any category; "
-                    "`--category other` for a doc or config change)", [], [])
+                    "`--category other` for a doc or config change), or `eaos finish <task> "
+                    "--check \"<the project's command>\"`", [], [])
     if open_risks:
         return (False, "high RISK(s) without a verdict: " + ", ".join(f"R-{m}" for m in open_risks) +
                 " — test each: " + "; ".join(
@@ -6357,6 +6358,9 @@ def gate_begin(task_id, planned, learn=None, created=False):
             shown.insert(len(shown) - 1 if shown and shown[-1].startswith("gate will run") else len(shown),
                          "  history: could not be read, so what usually changes with these paths is not known")
         lines += shown
+        if not R.checks_for(repo, planned):
+            lines.append("  no configured check applies: at the end `eaos finish " + task_id + " --check \"<cmd>\"` "
+                         "runs yours (a test command) as the gate's check")
         for path, _f, why in X.tied_by_convention(planned)[:3]:
             lines.append("  " + _one_line(f"tied by convention: {path} ({why})", 320))
         if hidden:
@@ -6531,6 +6535,27 @@ def _unit_waived(state):
     return {w["rule"] for u in units_of(state).values() if u.get("status") != "cancelled"
             for w in (u.get("waived") or [])}
 
+def _finish_checks(task_id, cmds):
+    """`finish --check "<cmd>"`: each command runs as a gate check of category test on the tree as
+    it is, as `eaos check <task> --category test --cmd` runs it. A command that already passed
+    on this exact tree is not run again. -> one line for each that did not pass."""
+    me = [sys.executable, os.path.abspath(__file__)]
+    cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+    problems = []
+    for cmd in cmds or []:
+        if not cmd or not cmd.strip():
+            die('finish: --check needs the command to run: --check "<cmd>"', 2)
+        current = compute_snapshot(cfg)
+        if any(rec.get("cmd") == cmd and rec.get("category") == "test" and rec.get("stable") and rec.get("exit") == 0
+               and rec.get("snapshot_after") == current for rec in load_state(task_id).get("checks", [])):
+            continue
+        r = subprocess.run(me + ["check", task_id, "--category", "test", "--timeout", str(GATE_CHECK_TIMEOUT),
+                                 "--cmd", cmd], capture_output=True, text=True)
+        if r.returncode != 0:
+            problems.append(_one_line(f"--check \"{cmd}\" did not pass: "
+                                      f"{(r.stdout.strip().splitlines() or ['no output'])[-1]}", 400))
+    return problems
+
 def gate_run(args):
     """The gate, at the start of `finish`. Returns when finish may go on to verify, report and
     close; exits 1 with a short message when the work is not ready, a checker must run, or what
@@ -6543,6 +6568,10 @@ def gate_run(args):
             R, repo, user, _ = _load_rules(strict=True)
             for line in apply_learn(R, _mod("eaos_reach"), repo, user, learn, args.id):
                 print(line)
+        bad = _finish_checks(args.id, getattr(args, "check", None))
+        if bad:
+            print(f"NOT READY: {args.id}. {' '.join(bad)} Nothing was reported or closed.")
+            sys.exit(1)
         _record_inline_verdicts(args.id, verdicts)
         return
     R, repo, user, _ = _load_rules(strict=True)
@@ -6684,6 +6713,7 @@ def gate_run(args):
         notes.append(_one_line("check " + ", ".join(
             n + (f" (exit code {codes[n]}, it was {was[n]} at the start call)" if codes.get(n) != was.get(n) else "")
             for n in same) + ": still failing as before the task, no new failure lines", 400))
+    failed += _finish_checks(args.id, getattr(args, "check", None))     # the lead's own: run before anything is decided
     problems = failed + [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. "
                          f"Why: {v['rule'].get('why') or '-'}" for v in applied["violations"]]
     if problems:
@@ -6698,8 +6728,8 @@ def gate_run(args):
               '--waive R-nnn="why".')
         sys.exit(1)
     if files and not to_run:
-        notes.append("no check in eaos.rules.json applies to these paths; run one yourself "
-                     "(`eaos check`) or add it to the file")
+        notes.append(f"no check in eaos.rules.json applies to these paths; run one yourself "
+                     f"(`eaos finish {args.id} --check \"<cmd>\"` or `eaos check`) or add it to the file")
 
     # 2. what the change reaches, and whether the checker runs. Whatever could not be looked at
     # is named, makes the reach unknown, and goes on the checker's list.
@@ -6880,6 +6910,9 @@ def gate_run(args):
             if since:
                 gate["checker"]["since"] = since
         elif not required:
+            if prev.get("required"):    # asked before, and no longer (a test now passes): its unanswered ids go
+                state["criteria_ids"] = [c for c in state.get("criteria_ids", [])
+                                         if c in state.get("criteria", {}) or not (c == "CHK-1" or re.match(r"^P-\d+$", c))]
             gate["checker"] = {"required": False}
         elif unsettled:     # the checker has accounted for it: it is not asked about again
             gate["rules_edits_ok"] = gate.get("rules_edits", 0)
@@ -6972,7 +7005,7 @@ def gate_run(args):
         if not any(evidence_status(load_state(args.id), cat, current)[0] == "pass" for cat in CHECK_CATEGORIES):
             tail.insert(0, f"  no check has passed on this tree: run the project's checks through `eaos check "
                            f"{args.id} --category test --cmd \"<command>\"` before `eaos finish`, which refuses "
-                           f"otherwise")
+                           f"otherwise (or give it to finish: --check \"<command>\")")
         tail = see_lines(args.id, files) + tail         # outside the cap, before the closing lines
         cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(context_lines("  "))
         for line in _capped(notes + out, cap) + tail:
@@ -7448,6 +7481,9 @@ def build_parser():
                        help='R-nnn="why this learned rule does not apply here" (repeatable)')
     p_fin.add_argument("--verdict", action="append", default=None,
                        help='AC-n=verified|failed|...: "what ran and what happened" (repeatable)')
+    p_fin.add_argument("--check", action="append", default=None, metavar="CMD",
+                       help='a command to run as a gate check of category test on the current tree, as '
+                            '`eaos check <task> --category test --cmd CMD` (repeatable)')
     p_fin.add_argument("--learn", action="append", default=None,
                        help="a lesson as JSON (repeatable): see eaos_rules.py")
     p_fin.set_defaults(func=cmd_finish)
