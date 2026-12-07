@@ -988,6 +988,39 @@ class TestBackfillAndDraft(unittest.TestCase):
         self.assertEqual((data["checks"], data["critical"]), ([], []))
 
 
+class TestDraftPython(unittest.TestCase):
+    def cmds(self, files, has_pytest=True):
+        data = R.draft(sorted(files), files.get, lambda: has_pytest)
+        return [(c["category"], c["cmd"]) for c in data["checks"]]
+
+    def test_pytest_config_and_pytest_importable_draft_pytest(self):
+        for cfg in ({"pytest.ini": "[pytest]\n"}, {"setup.cfg": "[tool:pytest]\naddopts = -q\n"},
+                    {"pyproject.toml": "[tool.pytest.ini_options]\nminversion = '6'\n"}):
+            files = dict(cfg, **{"app/__init__.py": "", "tests/test_a.py": ""})
+            if "pyproject.toml" in files:
+                files = {k: v for k, v in files.items() if not k.startswith("tests/")}
+            self.assertEqual(self.cmds(files), [("test", "python3 -m pytest -q")], cfg)
+
+    def test_pytest_config_without_pytest_falls_back_to_unittest(self):
+        files = {"pytest.ini": "[pytest]\n", "tests/test_a.py": ""}
+        self.assertEqual(self.cmds(files, has_pytest=False), [("test", "python3 -m unittest discover -s tests")])
+
+    def test_a_tests_dir_is_found_by_unittest_with_the_layout_it_has(self):
+        self.assertEqual(self.cmds({"app/__init__.py": "", "tests/__init__.py": "", "tests/test_a.py": ""}),
+                         [("test", "python3 -m unittest discover -s tests -t .")])
+        self.assertEqual(self.cmds({"tests/test_a.py": ""}), [("test", "python3 -m unittest discover -s tests")])
+        self.assertEqual(self.cmds({"test/a_test.py": ""}),
+                         [("test", "python3 -m unittest discover -s test -p '*_test.py'")])
+
+    def test_nothing_to_run_drafts_nothing(self):
+        for files in ({"README.md": ""}, {"tests/data.json": ""}, {"src/a.py": "", "tests/helper.txt": ""}):
+            self.assertEqual(self.cmds(files), [], files)
+
+    def test_a_declared_test_command_wins_over_a_guess(self):
+        files = {"package.json": '{"scripts": {"test": "x"}}', "tests/test_a.py": ""}
+        self.assertEqual(self.cmds(files), [("test", "npm run test --silent")])
+
+
 class TestFailureLines(unittest.TestCase):
     """What a failing check printed, made comparable between the start of a task and its end:
     line numbers, counts, durations, colours and the directory it ran in do not matter."""

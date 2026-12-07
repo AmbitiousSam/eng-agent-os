@@ -120,6 +120,12 @@ class GateCase(unittest.TestCase):
         data.update(parts)
         self.write("eaos.rules.json", json.dumps(data))
 
+    def bare(self):
+        """Nothing here declares a test command: no script, no tests, no rules."""
+        self.write("package.json", json.dumps({"scripts": {}}))
+        self.set_rules(checks=[])
+        self.commit("nothing declared")
+
     def finish(self, *extra, tid="T-001"):
         return self.eaos("finish", tid, *extra)
 
@@ -420,8 +426,7 @@ class TestGateDecides(GateCase):
         self.assertEqual(self.state()["status"], "active")
 
     def test_a_checker_is_told_to_run_the_checks_when_none_has_passed_on_this_tree(self):
-        self.set_rules(checks=[])                   # nothing in the rules file applies: the gate runs no check
-        self.commit("no checks")
+        self.bare()                                 # nothing in the rules file applies and none can be drafted
         self.start()
         for i in range(4):
             self.write(f"src/new{i}.ts", "export {}\n")
@@ -615,6 +620,7 @@ class TestSizeIsCoveredByEvidence(GateCase):
         self.assertIn("CHECKER REQUIRED: T-001 (level internal). size: 5 files", out)
 
     def test_size_without_a_passing_test_still_needs_the_checker(self):
+        self.bare()
         self.set_rules(checks=[{"name": "lint", "category": "lint", "cmd": "true"}])
         self.start()
         self.big()
@@ -641,7 +647,7 @@ class TestSizeIsCoveredByEvidence(GateCase):
         self.assertNotIn("(limits", out)            # size is not among the reasons
 
     def test_finish_check_runs_the_command_as_a_test_check_where_none_is_configured(self):
-        self.set_rules(checks=[])
+        self.bare()
         out = self.start()
         self.assertIn('`eaos finish T-001 --check "<cmd>"`', out)       # the start call names it
         self.big()
@@ -656,8 +662,58 @@ class TestSizeIsCoveredByEvidence(GateCase):
         self.assertIn(("test", "true"), cmds)
         self.assertIn(("test", "echo second"), cmds)
 
+    def test_finish_drafts_a_test_check_from_the_repository_as_it_is_now(self):
+        self.bare()
+        self.start()
+        self.write("app/__init__.py", "VALUE = 1\n")
+        self.write("tests/__init__.py", "")
+        self.write("tests/test_a.py", "import unittest\nfrom app import VALUE\n\n\nclass T(unittest.TestCase):\n"
+                                      "    def test_value(self):\n        self.assertEqual(VALUE, 1)\n")
+        self.write("app/b.py", "B = 2\n")
+        self.write("app/c.py", "C = 3\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        cmd = "python3 -m unittest discover -s tests -t ."
+        self.assertIn(f"drafted check: test = {cmd}", out)
+        self.assertNotIn("no check has passed", out + err)
+        self.assertIn(("test", cmd), [(c["category"], c["cmd"]) for c in self.rules()["checks"]])
+        ran = [c for c in self.state()["checks"] if c["cmd"] == cmd]
+        self.assertEqual([(c["category"], c["exit"]) for c in ran], [("test", 0)])
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_a_failing_drafted_check_stops_the_finish(self):
+        self.bare()
+        self.start()
+        self.write("tests/test_a.py", "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                                      "    def test_value(self):\n        self.assertEqual(1, 2)\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("drafted check: test = python3 -m unittest discover -s tests", out)
+        self.assertIn("NOT READY: T-001", out)
+        self.assertNotEqual(self.state()["status"], "closed")
+
+    def test_finish_with_nothing_to_draft_still_refuses_and_names_check(self):
+        self.bare()
+        self.start()
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertNotIn("drafted check", out)
+        self.assertEqual(self.rules()["checks"], [])
+        self.assertIn('--check "<command>"', out)
+
+    def test_a_configured_test_check_is_never_replaced_by_a_draft(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "true"}])
+        self.commit("a test check")
+        self.start()
+        self.write("tests/test_a.py", "")
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertNotIn("drafted check", out)
+        self.assertEqual([c["cmd"] for c in self.rules()["checks"]], ["true"])
+
     def test_finish_check_that_fails_stops_the_finish_and_names_it(self):
-        self.set_rules(checks=[])
+        self.bare()
         self.start()
         self.big()
         rc, out, err = self.finish("--verdict", self.OK, "--check", "echo broken; exit 3")
@@ -1979,6 +2035,7 @@ exit 1
 
     def test_another_exit_code_with_no_new_line_is_said_and_does_not_block(self):
         # some tools exit with the number of failures: a task that fixes one must not be stopped for it
+        self.bare()
         self.set_rules(checks=[{"name": "tool", "category": "lint",
                                 "cmd": "echo broken; grep -q fixed src/lonely.ts && exit 4; exit 5"}])
         self.start()

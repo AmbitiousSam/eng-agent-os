@@ -22,6 +22,7 @@ Two things hold everywhere in this file, because rules are partly written by a m
           rule holds is executed here; a write never drops what the reader did not understand.
 """
 import difflib
+import fnmatch
 import functools
 import hashlib
 import json
@@ -1267,10 +1268,34 @@ def backfill(rule, files_text, commits, partial=False, budget=None):
     return "recorded", 0
 
 
-def draft(tracked, read):
+def _python_test(tracked, read, has_pytest):
+    """The test command a Python repository declares or shows, or None: pytest where it is
+    configured and importable, else unittest over the tests/ or test/ directory that holds test
+    files. A package layout (tests/__init__.py) is found from the top with -t ."""
+    top = set(tracked)
+    pytest_cfg = "pytest.ini" in top
+    for name, marker in (("pyproject.toml", "[tool.pytest"), ("setup.cfg", "[tool:pytest]")):
+        if not pytest_cfg and name in top:
+            pytest_cfg = marker in (read(name) or "")
+    if pytest_cfg and has_pytest is not None and has_pytest():
+        return "python3 -m pytest -q"
+    for d in ("tests", "test"):
+        names = [p[len(d) + 1:] for p in tracked if p.startswith(d + "/") and p.count("/") == 1]
+        pats = [pat for pat in ("test*.py", "*_test.py") if any(fnmatch.fnmatchcase(n, pat) for n in names)]
+        if not pats:
+            continue
+        cmd = f"python3 -m unittest discover -s {d}"
+        if f"{d}/__init__.py" in top:
+            cmd += " -t ."
+        return cmd + ("" if "test*.py" in pats else " -p '*_test.py'")
+    return None
+
+
+def draft(tracked, read, has_pytest=None):
     """A first rules file from what the repository already declares. No model tokens.
 
-    tracked: tracked file paths. read: callable(path) -> text or None.
+    tracked: tracked file paths. read: callable(path) -> text or None. has_pytest: callable() ->
+    whether pytest can be imported where the check will run (None: not known, so not assumed).
     """
     data = empty()
     for pkg in sorted(p for p in tracked if os.path.basename(p) == "package.json" and p.count("/") <= 2
@@ -1302,6 +1327,10 @@ def draft(tracked, read):
     mk = read("Makefile") if "Makefile" in tracked else None
     if mk and re.search(r"(?m)^test:", mk) and not any(c["category"] == "test" for c in data["checks"]):
         data["checks"].append({"name": "make test", "category": "test", "cmd": "make test", "when": []})
+    if not any(c["category"] == "test" for c in data["checks"]):
+        cmd = _python_test(tracked, read, has_pytest)
+        if cmd:
+            data["checks"].append({"name": "python tests", "category": "test", "cmd": cmd, "when": []})
     names = sorted({part for p in tracked for part in p.split("/")[:-1] if CRITICAL_NAMES.match(part)})
     for n in names:
         entry = {"paths": [f"**/{n}/**"], "why": f"{n} (suggested from the directory name)"}

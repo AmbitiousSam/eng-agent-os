@@ -6278,6 +6278,40 @@ def cmd_index(args):
           + (" (pass it at the spawn)" if M.spawn_model(routing, "map") else ""))
     sys.exit(0)
 
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+def _pytest_importable():
+    """Whether the `python3` a drafted check runs with can import pytest."""
+    try:
+        return subprocess.run(["python3", "-c", "import pytest"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+def draft_test_check(R, X, repo, files):
+    """At finish, when no configured check of category test applies to these paths: draft one from
+    the repository as it is now (the draft of the first start call, which an empty repository
+    gave nothing), record it in the rules file and return it; None when nothing can be drafted."""
+    checks = repo.get("checks") if isinstance(repo, dict) else None
+    if not isinstance(checks, list) or any(c["category"] == "test" for c in R.checks_for(repo, files)):
+        return None
+    tracked = [p for p in (X.git("ls-files", "-z", "--cached", "--others", "--exclude-standard") or "").split("\0") if p]
+    have = {c.get("cmd") for c in checks if isinstance(c, dict)}
+    for c in R.draft(tracked, _read_text, _pytest_importable)["checks"]:
+        if c["category"] == "test" and c["cmd"] not in have and R.checks_for({"checks": [c]}, files):
+            repo.update(checks=checks + [c])
+            try:
+                _save_rules(R, X, "repo", repo)
+            except (R.RulesError, OSError):
+                repo.update(checks=checks)
+                return None
+            return c
+    return None
+
 def gate_begin(task_id, planned, learn=None, created=False):
     """Turn the gate on for a task and return the start-call lines: what the workspace looks
     like, and what applies to the paths the lead plans to change. On a task whose gate is
@@ -6292,14 +6326,8 @@ def gate_begin(task_id, planned, learn=None, created=False):
     lines = []
     if not os.path.lexists(rules_path()) and X.is_git():
 
-        def read(p):
-            try:
-                with open(p, encoding="utf-8") as f:
-                    return f.read()
-            except (OSError, UnicodeDecodeError):
-                return None
-
-        data = R0.draft([p for p in (X.git("ls-files", "-z") or "").split("\0") if p], read)
+        data = R0.draft([p for p in (X.git("ls-files", "-z") or "").split("\0") if p], _read_text,
+                        _pytest_importable)
         try:
             _save_rules(R0, X, "repo", data)
             lines.append(f"drafted eaos.rules.json: {len(data.get('checks') or [])} check(s), "
@@ -6710,6 +6738,9 @@ def gate_run(args):
     # 1. the repository's own checks, and any a learned rule requires
     to_run = []
     if files:
+        made = draft_test_check(R, X, repo, files)
+        if made:
+            notes.append(_one_line(f"drafted check: test = {made['cmd']} (recorded in eaos.rules.json)", 300))
         to_run = R.checks_for(repo, files) + [
             {"name": r["id"], "category": r.get("category") or "other", "cmd": r["cmd"]}
             for r in applied["require"]]
