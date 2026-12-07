@@ -6410,7 +6410,7 @@ def gate_begin(task_id, planned, learn=None, created=False):
         rules = R.active_rules(repo, user)
         commits = X.recent_commits() if is_git else None
         history = [h for h in X.coupled(planned, commits) if h[1] not in planned][:5]
-        users, _ = X.users_of(planned) if is_git else ({}, True)
+        users, users_blind = X.users_of(planned) if is_git else ({}, True)
         reach = sorted({u for us in users.values() for u in us})
         shown, hidden = R.brief(rules, repo.get("critical"), planned, history,
                                 R.checks_for(repo, planned), _lead_budget(),
@@ -6427,6 +6427,19 @@ def gate_begin(task_id, planned, learn=None, created=False):
                          "runs yours (a test command) as the gate's check")
         for path, _f, why in X.tied_by_convention(planned)[:3]:
             lines.append("  " + _one_line(f"tied by convention: {path} ({why})", 320))
+        named = sorted({u for us in users.values() for u in us if _is_writing(u) and u not in planned})
+        living, records = _living_writing(named, commits)
+        if is_git and users_blind:
+            lines.append("  writing that names these paths: could not be searched")
+        elif named and living is None:
+            lines.append(f"  writing that names these paths: {len(named)} file(s); which are kept current could "
+                         f"not be told (no history)")
+        elif living:
+            lines.append("  " + _one_line(
+                "writing that names these paths and is kept current: " + ", ".join(living[:3])
+                + (f" (+{len(living) - 3} more)" if len(living) > 3 else "")
+                + (f"; {len(records)} older note(s) name them too" if records else "")
+                + ". If what it says of them changes, it changes too", 320))
         if hidden:
             lines.append(f"  +{hidden} more rule(s) apply, all enforced at the gate: eaos rules {task_id}")
         st_g = load_state(task_id)
@@ -6493,6 +6506,22 @@ W_RULES, W_CRITICAL, W_TIED, W_USES, W_UNSEEN, W_BESIDE = range(6)
 BESIDE_MAX = 8      # a directory with more other files than this is a shelf, not one piece of work
 
 WRITING = (".md", ".markdown", ".txt", ".rst", ".adoc")
+
+
+WRITING_LIVES = 2       # commits among the recent ones that changed it; below that it is a record, not a living document
+
+def _living_writing(paths, commits):
+    """Writing split into (living, records). Living writing changed in at least WRITING_LIVES of
+    the recent commits: a README is, a session note or a dated plan is not. When history could
+    not be read (commits is None) nothing can be called living: (None, every path)."""
+    if commits is None:
+        return None, list(paths)
+    want, n = set(paths), {}
+    for c in commits:
+        for p in set(c) & want:
+            n[p] = n.get(p, 0) + 1
+    living = sorted((p for p in paths if n.get(p, 0) >= WRITING_LIVES), key=lambda p: (p.count("/"), p))
+    return living, [p for p in paths if p not in living]
 
 
 def _is_writing(path):
@@ -6805,6 +6834,8 @@ def gate_run(args):
     pairs = [p for p in X.coupled(files, commits) if p[1] not in files]
     # not asked of a file the framework finds by name: its "users" would be other routes' namesakes
     users, blind = _users_known(X, [f for f in files if not X.framework_entry(f)]) if is_git else ({}, [])
+    docs, _records = _living_writing(sorted({u for us in users.values() for u in us
+                                             if _is_writing(u) and u not in files and u not in unjudged}), commits)
     reach = sorted({u for us in users.values() for u in us} - set(files))
     coupled_files = sorted({p[1] for p in pairs})
     cand, unknown = [], []      # cand: (weight, path, why) for the checker's list
@@ -6831,7 +6862,9 @@ def gate_run(args):
             notes.append(_one_line(f"tied by convention and not changed: {path} ({why})", 320))
     # Code that uses the change before writing that mentions it: a plan or a note that names a
     # changed file is found the same way as a file that imports it, and must not take the list.
-    cand += sorted(((W_USES, u, f"uses {os.path.basename(f)}") for f, us in users.items() for u in us
+    cand += sorted(((W_USES, u, (f"names {os.path.basename(f)}; not changed, may be out of date"
+                                 if _is_writing(u) else f"uses {os.path.basename(f)}"))
+                    for f, us in users.items() for u in us
                     if u not in changed), key=lambda c: (_is_writing(c[1]), c[1], c[2]))
     outside_shown = {}
     if outside:
@@ -6897,6 +6930,12 @@ def gate_run(args):
         reasons.insert(0, "rules file edited outside eaos")
     if edited or took or gone:
         required, level = True, level if level != "toy" else "internal"
+    # With a checker each such file is a place on its list. Without one nobody is told, so it is
+    # said here: once, as a fact for the report, never as a thing to do before the close.
+    if docs and not required and docs[:GATE_PLACES_MAX] != gate.get("docs_left"):
+        notes.append(_one_line("for your report: writing that names a changed file was not changed: "
+                               + ", ".join(docs[:3]) + (f" (+{len(docs) - 3} more)" if len(docs) > 3 else "")
+                               + ". Nobody checked whether it still holds", 420))
     if look_first and not required:     # the tests passed; what a browser shows has not been looked at
         print(_one_line(f"NOT READY: {args.id}. {over.split(' (limits')[0]}, {cover_note}, but it changes a file a "
                         f"browser shows: look at it first: `{see_command(args.id, files)}`. "
@@ -6926,6 +6965,9 @@ def gate_run(args):
         # `eaos ship` commits exactly this and refuses when a file is no longer what it was.
         gate["changed"] = {f: X.file_hash(f) for f in files}
         gate["changed_outside"] = list(outside)
+        # for the retro: living writing left as it was where nobody judged it. None = could not look.
+        gate["docs_left"] = ([] if required else
+                             None if (not is_git or blind or docs is None) else docs[:GATE_PLACES_MAX])
         prev = gate.get("checker") or {}
         ids = [p["id"] for p in prev.get("places", [])] + ["CHK-1"]
         hooked = args.id in all_session_maps().values()
