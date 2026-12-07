@@ -50,6 +50,9 @@ class FactoryCase(GateCase):
 
 
 class TestContextFile(FactoryCase):
+    # this test needs a checker for size: no test-category check may cover it (2026-12-07)
+    test_check_covers_size = False
+
     def test_context_is_printed_capped_labelled_and_never_part_of_the_change(self):
         snap0 = self.eaos("snapshot")[1]
         self.write("eaos.context.md", "Paying users are schools.\n" + "x" * 3000 + "\n")
