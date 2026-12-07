@@ -1184,6 +1184,8 @@ class CheckerBrief(UnitCase):
         self.assertIn("size of the change:", second)
 
     def test_no_check_that_ran_means_no_such_line(self):
+        # nothing to draft a test check from at finish either (2026-12-07: finish drafts one)
+        self.write("package.json", json.dumps({"scripts": {}}))
         self.set_rules(checks=[])
         t = self.start()
         for i in range(4):
