@@ -353,5 +353,159 @@ class TestQueue(LineCase):
         self.assertNotIn("queue", self.state(out.strip().splitlines()[-1]))
 
 
+FAKE_HOST = os.path.join(ROOT, "tests", "fixtures", "fake_host.py")
+RUN_PLAN = ("# Plan: Plans\n\n## Requirements\n- R-1 Plans can change.\n- R-2 Others are told.\n\n"
+            "## Acceptance\n- A-1 A changed plan is seen by others.\n\n## Items\n"
+            "- I-1 [build] change a plan | serves R-1 | paths src/plan.ts | ac the plan changes\n"
+            "- I-2 [build] tell others | serves R-2 | after I-1 | paths src/other.ts | ac others see it\n")
+
+
+class RunCase(LineCase):
+    def setUp(self):
+        super().setUp()
+        tmp = os.path.realpath(self.tmp.name)
+        host = os.path.join(tmp, "fake-claude")
+        with open(host, "w") as f:
+            f.write(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_HOST}" "$@"\n')
+        os.chmod(host, os.stat(host).st_mode | stat.S_IXUSR)
+        self.plan_path, self.log_path = os.path.join(tmp, "plan.json"), os.path.join(tmp, "host.log")
+        self.env.update(EAOS_RUN_HOST_BIN=host, FAKE_HOST_PLAN=self.plan_path, FAKE_HOST_LOG=self.log_path)
+        self.env.pop("CLAUDECODE", None)            # these tests are run from inside a session
+        self.turns([])
+
+    def turns(self, turns):
+        with open(self.plan_path, "w") as f:
+            json.dump(turns, f)
+
+    def log(self):
+        if not os.path.isfile(self.log_path):
+            return []
+        with open(self.log_path) as f:
+            return [json.loads(ln) for ln in f if ln.strip()]
+
+    def run_queue(self, *args):
+        return self.eaos("run", "--unattended", *args)
+
+    def work(self, tid, title, path):
+        """The ops of one session that does a whole small task."""
+        return [["eaos", "task", "new", title, "--brief", "--paths", path, "--criterion", "AC-1: it works"],
+                ["write", os.path.join(self.cwd, path), f"export const v = '{title}'\n"],
+                ["eaos", "finish", tid, "--verdict", self.OK]]
+
+
+class TestRun(RunCase):
+    def test_asks_are_worked_one_lean_session_each_and_every_stop_names_the_way_on(self):
+        rc, out, err = self.eaos("run")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("terminal", out)                                    # not a terminal, and not said to be unattended
+        self.env["EAOS_QUEUE_ID"] = "Q-001"
+        self.assertIn("RUN REFUSED", self.run_queue()[1])
+        self.env.pop("EAOS_QUEUE_ID")
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("RUN FINISHED: 0 done, queue is empty", out)
+
+        self.eaos("queue", "add", "fix lonely")
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("/agentic-os fix lonely", out)
+        self.assertEqual(self.log(), [])                                  # a dry run starts nothing
+        self.turns([{"ops": self.work("T-001", "fix lonely", "src/lonely.ts"), "result": "It is fixed."}])
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Q-001 DONE: T-001 closed verified", out)
+        self.assertIn("SHIPPED LOCALLY", out)
+        self.assertIn("It is fixed.", out)
+        self.assertIn("RUN FINISHED: 1 done", out)
+        first = self.log()[0]
+        self.assertEqual((first["queue"], first["codes"]), ("Q-001", [0, 0, 0]))
+        self.assertEqual(first["argv"][:3], ["-p", "/agentic-os fix lonely", "--session-id"])
+        self.assertIn("--strict-mcp-config", first["argv"])
+        self.assertNotIn("--permission-mode", first["argv"])
+        self.assertEqual(self.state("T-001")["queue"], "Q-001")
+        self.assertNotEqual(self.gitout("branch", "--list", "eaos/T-001-fix-lonely"), "")
+        with open(os.path.join(self.cwd, ".eaos", "queue", "Q-001.json")) as f:
+            e = json.load(f)
+        self.assertEqual((e["status"], e["sessions"][0]["sid"]), ("done", first["argv"][3]))
+
+        self.eaos("queue", "add", "paint it")                             # the session asks instead of working
+        self.turns([{"result": "Which colour?"},
+                    {"ops": self.work("T-002", "paint it", "src/other.ts"), "result": "Painted blue.",
+                     "denials": [{"tool_name": "Bash"}]}])
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("RUN STOPPED: Q-002 waits on you: the session started no task", out)
+        self.assertIn("Which colour?", out)
+        self.assertIn('eaos queue answer Q-002 "<your answer>"', out)
+        self.assertEqual(self.run_queue()[0], 3)                          # asked again without an answer: the same stop
+        self.assertEqual(len(self.log()), 2)                              # and no new session
+        self.eaos("queue", "answer", "Q-002", "blue")
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 0, out + err)
+        resumed = self.log()[2]["argv"]
+        self.assertEqual(resumed[:4], ["-p", "Answer: blue", "--resume", self.log()[1]["argv"][3]])
+        self.assertIn("note: the host refused 1 tool call(s)", out)       # what is on disk decides, not the refusal
+        self.assertIn("Q-002 DONE: T-002 closed verified", out)
+
+        self.eaos("queue", "add", "third")
+        self.eaos("queue", "add", "fourth")
+        self.turns([{"is_error": True}])
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("RUN FAILED: Q-003", out)
+        rc, out, err = self.run_queue()                                   # a failed ask blocks the ones behind it
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Q-003 failed", out)
+        self.assertIn("eaos queue drop Q-003", out)
+        self.assertEqual(len(self.log()), 4)
+        self.eaos("queue", "drop", "Q-003")
+
+        self.write("stray.txt", "nobody's task\n")
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("stray.txt", out)                                   # never start an ask on somebody's loose work
+        os.remove(os.path.join(self.cwd, "stray.txt"))
+        self.eaos("queue", "answer", "Q-004")
+
+        self.turns([{"sleep": 30, "silent": True}])
+        rc, out, err = self.run_queue("--turn-minutes", "0.03")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("no result after", out)
+        with open(os.path.join(self.cwd, ".eaos", "queue", "Q-004.json")) as f:
+            e = json.load(f)
+        self.assertEqual((e["status"], len(e["sessions"])), ("failed", 1))  # the session id was kept: it can be resumed
+
+    def test_a_goal_stops_for_the_lock_then_runs_an_item_a_session(self):
+        plan = os.path.join(os.path.realpath(self.tmp.name), "goal-plan.md")
+        self.eaos("queue", "add", "let plans change and tell others")
+        self.turns([{"ops": [["write", plan, RUN_PLAN], ["eaos", "goal", "plan", "--file", plan],
+                             ["eaos", "goal", "lock", "T-001"]], "result": "Here is the contract."}])
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("the contract of T-001 waits for your yes", out)
+        self.assertEqual(self.log()[0]["codes"], [0, 0, 1])               # the session could not lock it
+        self.assertIsNone(self.state("T-001")["goal"].get("intent_sha"))
+        rc, out, err = self.eaos("goal", "lock", "T-001")                 # the person does
+        self.assertEqual(rc, 0, out + err)
+
+        def item(tid, path):
+            return [["eaos", "rules", tid, "--paths", path], ["write", os.path.join(self.cwd, path), f"export const v = '{tid}'\n"],
+                    ["eaos", "verify", tid, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran it: saw the value"],
+                    ["eaos", "finish", tid]]
+
+        self.turns([{"ops": item("T-002", "src/plan.ts")}, {"ops": item("T-003", "src/other.ts")},
+                    {"ops": [["eaos", "verify", "T-001", "--criterion", "A-1", "--verdict", "verified",
+                              "--evidence", "ran both: the change was seen"], ["eaos", "finish", "T-001"]],
+                     "result": "The goal is done."}])
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 0, out + err)
+        log = self.log()
+        self.assertEqual([x["argv"][1] for x in log[1:]], ["/agentic-os next", "/agentic-os next", "/agentic-os accept"])
+        self.assertEqual(len({x["argv"][3] for x in log}), 4)             # a fresh session each
+        self.assertIn("Q-001 DONE: T-001 closed", out)
+        self.assertIn("2 commits", out)
+        self.assertIn("The goal is done.", out)
+
+
 if __name__ == "__main__":
     unittest.main()

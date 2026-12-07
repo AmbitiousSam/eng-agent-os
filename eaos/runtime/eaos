@@ -7531,6 +7531,261 @@ def cmd_queue(args):
           + ". Start: eaos run")
     sys.exit(0)
 
+# ---------- the runner (the Claude Code CLI only: routing.yaml adapters) ----------
+
+RUN_LEFT_ALONE = (".eaos", "eaos.rules.json", "eaos.context.md")     # never "somebody's loose work"
+
+class _RunStopped(Exception):
+    """A signal asked the runner to end."""
+
+def _queue_tasks(qid):
+    out = []
+    for t in stateful_task_ids():
+        try:
+            if load_state(t).get("queue") == qid:
+                out.append(t)
+        except SystemExit:
+            pass
+    return sorted(out, key=lambda t: int(t[2:]))
+
+def _run_loose():
+    """Changed or new files that are nobody's task -> [paths]; [] when clean or not a git
+    repository; None when git could not say."""
+    if not _mod("eaos_reach").is_git():
+        return []
+    out = _git("status", "--porcelain")
+    if out is None:
+        return None
+    keep = []
+    for ln in out.splitlines():
+        p = ln[3:].strip().strip('"').split(" -> ")[-1]
+        if p and not any(p == x or p.startswith(x + "/") for x in RUN_LEFT_ALONE):
+            keep.append(p)
+    return keep
+
+def _run_next(e):
+    """What this ask needs now, read from disk -> ("session", kind, prompt, sid to resume or None)
+    | ("wait", code, note) | ("closed", [tasks to ship], verdict words)."""
+    me = os.path.abspath(__file__)
+    sessions = [s for s in e.get("sessions") or [] if isinstance(s, dict) and s.get("sid")]
+    if e.get("answer") is not None and sessions:
+        return ("session", "answer", "Answer: " + e["answer"] if e["answer"] else "Continue.", sessions[-1]["sid"])
+    tasks = _queue_tasks(e["id"])
+    if not tasks:
+        if sessions and e.get("answer") is None:
+            return ("wait", "no-task", "the session started no task")
+        loose = _run_loose()
+        if loose is None:
+            return ("wait", "look", "git could not say whether the working tree is clean")
+        if loose:
+            return ("wait", "loose", _one_line("the working tree holds changes that are nobody's task ("
+                    + ", ".join(loose[:6]) + "): commit or stash them, then `eaos run`", 400))
+        return ("session", "ask", "/agentic-os " + str(e.get("ask") or ""), None)
+    tid = tasks[0]
+    head = load_state(tid)
+    if not isinstance(head.get("goal"), dict):
+        own = [t for t in tasks if not isinstance(load_state(t).get("goal"), str)]
+        rows = [(t, *goal_item_verdict(t)) for t in own]
+        still = [t for t, st, _v in rows if st != "closed"]
+        if still:
+            return ("wait", "open", f"{', '.join(still)} still open after the session")
+        bad = [f"{t} closed {v}" for t, _st, v in rows if v not in GOAL_OK_VERDICTS]
+        if bad:
+            return ("wait", "not-passed", "; ".join(bad) + "; nothing was committed")
+        return ("closed", [t for t, _st, _v in rows], ", ".join(f"{t} closed {v}" for t, _st, v in rows))
+    st, verdict = goal_item_verdict(tid)
+    if st == "closed":
+        if verdict not in GOAL_OK_VERDICTS:
+            return ("wait", "not-passed", f"{tid} closed {verdict}; nothing was committed")
+        return ("closed", [tid], f"{tid} closed {verdict}")
+    if not head["goal"].get("intent_sha"):
+        return ("wait", "lock", f"the contract of {tid} waits for your yes: read .eaos/{tid}/intent.md, then "
+                                f"`eaos goal lock {tid}` and `eaos run`")
+    r = subprocess.run([sys.executable, me, "goal", "next", tid], capture_output=True, text=True,
+                       env={k: v for k, v in os.environ.items() if k != "EAOS_QUEUE_ID"})
+    out = r.stdout.strip()
+    if r.returncode == 3:
+        return ("wait", "blocked", _one_line(out or r.stderr, 600))
+    if r.returncode != 0:       # could not look is not "nothing left"
+        return ("wait", "look", _one_line(f"`eaos goal next {tid}` could not say what is next: {out or r.stderr}", 400))
+    tried = e.get("tried") or []
+    m = re.search(r"^NEXT: (T-\d+)", out, re.M)
+    if m:
+        if m.group(1) in tried:
+            return ("wait", "open", f"{m.group(1)} was given a session and is still open")
+        return ("session", "item:" + m.group(1), "/agentic-os next", None)
+    if "accept" in tried:
+        return ("wait", "accept", f"every item of {tid} closed and the acceptance session did not close it")
+    return ("session", "accept", "/agentic-os accept", None)
+
+def _run_session(L, S, qdir, e, kind, prompt, resume, args, host, watch, cur):
+    import uuid
+    n = len(e.get("sessions") or []) + 1
+    sid = resume or str(uuid.uuid4())
+    os.makedirs(os.path.join(qdir, e["id"]), exist_ok=True)
+    out_path = os.path.join(qdir, e["id"], f"turn-{n}.json")
+    argv = L.host_argv(host, prompt, sid, bool(resume), args.model, args.permission_mode, not args.no_lean)
+    env = dict(os.environ, EAOS_QUEUE_ID=e["id"])
+    env.pop("EAOS_SESSION_ID", None)    # the host's hooks bind the session; an id here would rebind it on every `task new`
+    rec = {"sid": sid, "kind": kind, "at": now_iso(), "turn": os.path.relpath(out_path, qdir),
+           "responses": None, "cost": None, "ms": None}
+    # Written before the host starts: a session that is killed or times out can still be resumed.
+    e.setdefault("sessions", []).append(rec)
+    if kind != "answer":
+        e.setdefault("tried", []).append(kind.split(":")[-1])
+    e.update(answer=None, status="running")
+    _q_save(qdir, e)
+    print(f"{e['id']} session {n} ({kind}) started {now_iso()[11:16]}, {'full' if args.no_lean else 'lean'}, "
+          f"session {sid[:8]}", flush=True)
+    t0, rc = time.monotonic(), None
+    with open(out_path, "wb") as out, open(out_path + ".err", "wb") as err:
+        try:
+            p = subprocess.Popen(argv, cwd=os.getcwd(), env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=err, start_new_session=True)
+        except OSError as x:
+            return None, f"not started ({type(x).__name__})", out_path
+        cur["p"] = p
+        watch.pgid(p.pid)
+        try:
+            rc = p.wait(timeout=args.turn_minutes * 60)
+        except subprocess.TimeoutExpired:
+            rc = None
+        finally:
+            S.stop(p, grace=10)     # the whole group, after every turn: nothing a session started outlives it
+            cur["p"] = None
+    turn = L.read_turn(out_path)
+    if turn:
+        rec.update(responses=turn.get("num_turns"), cost=turn.get("total_cost_usd"), ms=turn.get("duration_ms"))
+        print(f"{e['id']} session {n} ended: {turn.get('num_turns')} responses, "
+              f"${(turn.get('total_cost_usd') or 0):.2f}, {int(time.monotonic() - t0)}s", flush=True)
+    _q_save(qdir, e)
+    return turn, rc, out_path
+
+def cmd_run(args):
+    import shutil
+    import signal
+    L, qdir = _q()
+    S = _mod("eaos_see")
+    if os.environ.get("EAOS_QUEUE_ID") or os.environ.get("CLAUDECODE"):
+        print("RUN REFUSED: `eaos run` is for your terminal, not for a session. Nothing was started.")
+        sys.exit(1)
+    if not args.dry_run and not args.unattended and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("RUN REFUSED: `eaos run` is started by a person at a terminal. From a script the person wrote "
+              "(cron, CI): eaos run --unattended. Nothing was started.")
+        sys.exit(1)
+    host = os.environ.get("EAOS_RUN_HOST_BIN") or shutil.which("claude")
+    if not host and not args.dry_run:
+        print("RUN STOPPED: no `claude` CLI on PATH. `eaos run` drives the Claude Code CLI only; nothing was started.")
+        sys.exit(1)
+    if (_git("ls-files", "--", ".eaos") or "").strip():
+        print("RUN STOPPED: .eaos/ is tracked by git here, and shipping switches branches, which would switch "
+              "the state too. Untrack it (.gitignore) first.")
+        sys.exit(1)
+    os.makedirs(qdir, exist_ok=True)
+    try:
+        held = S.claim(os.path.join(qdir, ".running"))
+    except S.CouldNotLook as x:
+        print(f"RUN STOPPED: the run lock could not be taken: {x}")
+        sys.exit(EXIT_INFRA)
+    if held is None:
+        print(f"RUN BUSY: another `eaos run` is working here ({S.holder(os.path.join(qdir, '.running'))}). One at a time.")
+        sys.exit(1)
+    if not args.permission_mode and not args.dry_run:
+        print("note: no --permission-mode was given, so each session asks as your host settings say; a tool call "
+              "they do not allow is refused and the ask may end as a wait.")
+    me = [sys.executable, os.path.abspath(__file__)]
+    watch = S.Watch()
+    cur = {"p": None, "e": None}
+    caught = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+    def stopped(_signum, _frame):
+        for sig in caught:
+            signal.signal(sig, signal.SIG_IGN)
+        raise _RunStopped()
+
+    def wait_on(e, code, note, turn=None):
+        e.update(status="waiting", wait=code, note=note)
+        _q_save(qdir, e)
+        print(f"RUN STOPPED: {e['id']} waits on you: {note}")
+        if turn and turn.get("result"):
+            print(f"--- {e['id']} last message ---\n{turn['result']}")
+        print(f'answer: eaos queue answer {e["id"]} "<your answer>"   (or: eaos queue done {e["id"]} | '
+              f'eaos queue drop {e["id"]})')
+        return 3
+
+    def work():
+        started = done = 0
+        turn_of = {}
+        while True:
+            todo = [x for x in L.entries(qdir) if x.get("status") in ("queued", "running", "waiting", "failed")]
+            if not todo:
+                print(f"RUN FINISHED: {done} done, queue is empty")
+                return 0
+            e = cur["e"] = todo[0]          # read again from disk before every step: the disk is the truth
+            if e.get("status") == "failed":
+                print(_one_line(f"RUN STOPPED: {e['id']} failed: {e.get('note')}. Nothing behind it starts. "
+                                f"Try it again: eaos queue answer {e['id']}; or: eaos queue done {e['id']} | "
+                                f"eaos queue drop {e['id']}", 600))
+                return 1
+            step = _run_next(e)
+            turn = turn_of.get(e["id"])
+            if step[0] == "wait":
+                return wait_on(e, step[1], step[2], turn)
+            if step[0] == "closed":
+                shipped = []
+                for tid in step[1]:
+                    r = subprocess.run(me + ["ship", tid], capture_output=True, text=True)
+                    if r.returncode != 0:
+                        return wait_on(e, "ship", f"{step[2]}, but {tid} was not committed: "
+                                       + _one_line((r.stdout.strip().splitlines() or [r.stderr.strip()])[0], 300), turn)
+                    shipped += r.stdout.strip().splitlines()
+                e.update(status="done", wait=None, note=step[2])
+                _q_save(qdir, e)
+                done += 1
+                print(f"{e['id']} DONE: {step[2]}")
+                for ln in shipped:
+                    print("  " + ln)
+                if turn and turn.get("result"):
+                    print(f"--- {e['id']} report ---\n{turn['result']}")
+                continue
+            if args.dry_run:
+                print(" ".join(L.host_argv(host or "claude", step[2], step[3] or "<new uuid>", bool(step[3]),
+                                           args.model, args.permission_mode, not args.no_lean)))
+                return 0
+            if started >= args.limit:
+                print(f"RUN FINISHED: {done} done, {len(todo)} still queued (--limit {args.limit} reached)")
+                return 0
+            started += 1
+            turn, rc, path = _run_session(L, S, qdir, e, step[1], step[2], step[3], args, host, watch, cur)
+            turn_of[e["id"]] = turn
+            bad = L.turn_problem(turn, rc if not isinstance(rc, str) else 1, args.turn_minutes)
+            if bad and bad[0] == "failed":
+                note = (rc if isinstance(rc, str) else bad[1]) + (f": see {path}.err" if turn is None else "")
+                e.update(status="failed", wait=None, note=note)
+                _q_save(qdir, e)
+                print(f"RUN FAILED: {e['id']}: {note}. Not done. Again: eaos queue answer {e['id']}")
+                return 1
+            if bad:     # a refused tool call is said; what is on disk decides what happens next
+                print(f"note: {bad[1]}. Allow them in your host settings, or: eaos run --permission-mode <mode>")
+            e["status"] = "queued"
+            _q_save(qdir, e)
+
+    for sig in caught:
+        signal.signal(sig, stopped)
+    try:
+        code = work()
+    except _RunStopped:
+        S.stop(cur["p"], grace=5)
+        if cur["e"] is not None:
+            cur["e"].update(status="waiting", wait="stopped", note="the run was stopped by a signal")
+            _write_json(os.path.join(qdir, cur["e"]["id"] + ".json"), cur["e"])
+        print("RUN STOPPED: stopped by a signal. The session was ended; start again with `eaos run`.")
+        sys.stdout.flush()
+        os._exit(130)       # the watch ends whatever is still alive when this process is gone
+    watch.done()
+    held.close()
+    sys.exit(code)
+
 # ---------- argparse wiring ----------
 
 def build_parser():
@@ -7731,6 +7986,17 @@ def build_parser():
     p_q.add_argument("words", nargs="*")
     p_q.add_argument("--file", default=None)
     p_q.set_defaults(func=cmd_queue)
+
+    p_run = sub.add_parser("run", help="work the queue: one lean headless session per ask or goal item (Claude Code CLI only)")
+    p_run.add_argument("--limit", type=int, default=12, help="sessions this call may start")
+    p_run.add_argument("--model", default=None)
+    p_run.add_argument("--permission-mode", dest="permission_mode", default=None,
+                       help="passed to the host only when given here; EAOS never picks one")
+    p_run.add_argument("--turn-minutes", dest="turn_minutes", type=float, default=60)
+    p_run.add_argument("--no-lean", dest="no_lean", action="store_true")
+    p_run.add_argument("--dry-run", dest="dry_run", action="store_true")
+    p_run.add_argument("--unattended", action="store_true", help="started by a script the person wrote, not at a terminal")
+    p_run.set_defaults(func=cmd_run)
 
     p_unit = sub.add_parser("unit")
     unit_sub = p_unit.add_subparsers(dest="unit_cmd", required=True)
