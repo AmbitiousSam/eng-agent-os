@@ -445,6 +445,30 @@ def _listed(items, n=3):
     return ", ".join(items[:n]) + (f", +{len(items) - n} more" if len(items) > n else "")
 
 
+# What an ignore file may hide without hiding anybody's work: what tools write (2026-12-07; a
+# new repository adds a .gitignore for these, and that alone sent every such task to the checker).
+BUILD_OUTPUT_DIRS = {"__pycache__", "node_modules", ".eaos", "dist", "build", ".venv", "venv",
+                     "coverage", ".next", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+                     ".cache", ".turbo", "out", "target", ".idea", ".vscode", "htmlcov"}
+BUILD_OUTPUT_FILES = re.compile(r"(?:\.pyc|\.pyo|\.log|\.db|\.db-wal|\.db-shm|\.db-journal|"
+                                r"\.sqlite3?|\.coverage|\.DS_Store|\.tsbuildinfo|\.swp)$|^\.DS_Store$|^\.coverage$")
+
+
+def ignored_work(top):
+    """Untracked paths git ignores now that are not tool output: work an ignore rule may hide.
+    [] when everything ignored is tool output; None when git could not say (never "nothing")."""
+    out = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=top)
+    if out is None:
+        return None
+    left = []
+    for p in (x for x in out.split("\0") if x):
+        parts = [q for q in p.rstrip("/").split("/") if q]
+        if any(q in BUILD_OUTPUT_DIRS for q in parts) or (parts and BUILD_OUTPUT_FILES.search(parts[-1])):
+            continue
+        left.append(p.rstrip("/"))
+    return sorted(left)
+
+
 def rearranged(base, changed=(), cwd=None):
     """What says the work tree was rearranged since baseline(). The task's work may then sit
     where change() does not look: on another branch, in the stash, behind an ignore rule.
@@ -495,7 +519,13 @@ def rearranged(base, changed=(), cwd=None):
         reasons.append(".git/info/exclude changed during the task")
     ignores = [p for p in changed if os.path.basename(p) == ".gitignore"]
     if ignores:
-        reasons.append(f"an ignore file changed during the task ({_listed(ignores)})")
+        hidden = ignored_work(top)
+        if hidden is None:
+            reasons.append(f"an ignore file changed during the task ({_listed(ignores)}) and what it "
+                           f"hides could not be listed")
+        elif hidden:
+            reasons.append(f"an ignore file changed during the task ({_listed(ignores)}) and hides "
+                           f"{_listed(hidden)}")
     if blind:
         reasons.append((", ".join(blind[:-1]) + " and " + blind[-1] if len(blind) > 1 else blind[0])
                        + " could not be compared with the start of the task")

@@ -820,13 +820,22 @@ class TestRearranged(RepoCase):
         self.assertEqual(X.rearranged(base, (), self.d), ["the stash holds an entry made during the task"])
 
     def test_an_ignore_file_that_changed(self):
-        self.assertEqual(self.said([".gitignore", "src/a.ts", "pkg/.gitignore"]),
-                         ["an ignore file changed during the task (.gitignore, pkg/.gitignore)"])
+        # an ignore file that hides nobody's work says nothing (2026-12-07): only what it hides counts
+        self.assertEqual(self.said([".gitignore", "src/a.ts", "pkg/.gitignore"]), [])
         with open(os.path.join(self.d, ".git", "info", "exclude"), "a") as f:
             f.write("src/hidden.ts\n")
         self.write("src/hidden.ts", "x\n")
         self.assertEqual(X.change(self.base, self.d)["files"], [])
         self.assertEqual(self.said(), [".git/info/exclude changed during the task"])
+
+    def test_an_ignore_file_that_hides_work_and_not_only_tool_output(self):
+        self.write(".gitignore", "__pycache__/\n*.db\nsrc/hid*.ts\n")
+        self.write("__pycache__/m.cpython-313.pyc", "x")
+        self.write("links.db", "x")
+        self.assertEqual(self.said([".gitignore"]), [])         # tool output only
+        self.write("src/hid1.ts", "work\n")
+        self.assertEqual(self.said([".gitignore", "pkg/.gitignore"]),
+                         ["an ignore file changed during the task (.gitignore, pkg/.gitignore) and hides src/hid1.ts"])
 
     def test_could_not_look_is_a_reason_too(self):
         with self.failing("for-each-ref"):
