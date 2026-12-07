@@ -1940,7 +1940,7 @@ def cmd_verify(args):
                     "verdict": verdict, "evidence": evidence, "at": ts,
                     "seq": next_seq(state)}
                 if verdict == "failed":
-                    note_caught(state, _who_failed(state), f"{criterion} ({evidence})")
+                    note_caught(state, _who_failed(state), f"{criterion} ({evidence})", kinds=[_kind_of(criterion)])
                 warroom_log(args.id, f"[{ts}] VERIFY criterion={criterion} "
                                       f"verdict={verdict} evidence={evidence}")
             out = f"OK: {len(parsed)} criteria recorded via --bulk"
@@ -1993,7 +1993,7 @@ def cmd_verify(args):
             **({"check": args.check} if cited else {}), **({"no_look": True} if no_look else {}),
         }
         if verdict == "failed":
-            note_caught(state, _who_failed(state), f"{args.criterion} ({args.evidence})")
+            note_caught(state, _who_failed(state), f"{args.criterion} ({args.evidence})", kinds=[_kind_of(args.criterion)])
         out = f"OK: {args.criterion} = {verdict}" + (f" (cites {args.check})" if cited else "")
         if cited and (cited.get("see") or {}).get("served_by") == "running":
             out += ("\nnote: that look used a server it did not start, so it cannot say the page came from "
@@ -2208,6 +2208,13 @@ def cmd_report(args):
 # ---------- episode ----------
 
 def cmd_episode_close(args):
+    # The chat is read before any lock is taken: a long transcript must not hold the project.
+    try:
+        seen = load_state(args.id)
+        later = _followups(seen)
+        ask_id = seen["ask"].get("id") if isinstance(seen.get("ask"), dict) else None
+    except SystemExit:
+        later, ask_id = None, None
     with project_lock():
         with task_lock(args.id):
             state = load_state(args.id)
@@ -2321,6 +2328,11 @@ def cmd_episode_close(args):
                 "criteria_total": criteria_total,
                 "verdict": verdict,
                 "tokens": "unavailable",  # the CLI cannot see host token counts; never infer
+                # for the retro: the ask and every prompt after it, as the chat stood at the close
+                # (None: not counted); which ask it was; and whether this close judged nothing
+                "prompts": None if later is None else len(later) + 1,
+                "ask_id": ask_id,
+                "abandoned": bool(args.abandon),
                 "wall_seconds": wall_seconds,
                 "close_revision": close_revision,
             }
@@ -3814,7 +3826,7 @@ def cmd_unit(args):
                                 f"--disposition acted|not-applicable --note \"<why>\"`")
             if problems:
                 if pre and pre["problems"]:     # in the report's "caught" line, as gate_run records a refusal
-                    note_caught(state, "gate", "; ".join(pre["problems"]))
+                    note_caught(state, "gate", "; ".join(pre["problems"]), kinds=["handoff"])
                     save_state(args.id, state)
                 print("HANDOFF REFUSED (not ready):")
                 for p in problems:
@@ -4419,16 +4431,27 @@ def ask_lines(state, lead="Asked"):
     out += [f"Said before that: {_quoted(b)}" for b in ask.get("before") or []]
     return out
 
-def note_caught(state, by, what):
+_CAUGHT_KIND = {"AC": "criterion", "P": "place", "S": "scenario", "CHK": "checker's own check", "R": "risk",
+                "A": "acceptance", "D": "decision"}
+
+def _kind_of(criterion):
+    """What kind of thing a failed verdict was on, in a word a person reads."""
+    return _CAUGHT_KIND.get(str(criterion).split("-")[0], "other")
+
+def note_caught(state, by, what, kinds=None):
     """Something the gate or a check refused before the human saw the work. Kept in the task's
     state at the moment it happens, for the report's "caught" line. The same thing said twice in
-    a row is one catch."""
+    a row is one catch. kinds: what refused it, for the retro ("check lint", "rule R-002
+    (forbid)", "criterion")."""
     # said for a person: no snapshot id, no log path (they also differ from one try to the next)
     what = re.sub(r"\s*\b(?:snapshot|log)=\S+|\s*\(all it printed: [^)]*\)|CHECK FAILED: ", "", str(what))
     what = _one_line(" ".join(what.split()), 220)
     caught = state.setdefault("caught", [])
     if not (caught and caught[-1].get("by") == by and caught[-1].get("what") == what):
-        caught.append({"by": by, "what": what, "at": now_iso()})
+        entry = {"by": by, "what": what, "at": now_iso()}
+        if kinds:
+            entry["kinds"] = [str(k) for k in kinds][:12]
+        caught.append(entry)
 
 def _tok(n):
     n = int(n or 0)
@@ -4459,17 +4482,22 @@ def models_note(rows, task_id):
     return note + (": the same model built it and checked it." if same else ".")
 
 
+def _followups(state):
+    """The prompts typed after the ask -> list; None when the chat cannot be read or was not kept."""
+    ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
+    if not (ask.get("transcript") and ask.get("id")):
+        return None
+    try:
+        return _ask().followups(_ask().prompts(ask["transcript"]), ask["id"])
+    except Exception:
+        return None
+
 def closing_lines(task_id, state):
     """The three lines every report ends with: prompts the person had to type, what was caught
     before they saw the work, and what it cost. Built from state, the transcript and the
     ledger; where one of them cannot be read the line says so instead of guessing."""
     ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
-    later = None
-    if ask.get("transcript") and ask.get("id"):
-        try:
-            later = _ask().followups(_ask().prompts(ask["transcript"]), ask["id"])
-        except Exception:
-            later = None
+    later = _followups(state)
     if later is None:
         said = "Prompts: not counted (the chat could not be read)."
     elif not later:
@@ -4686,7 +4714,7 @@ def cmd_scenario(args):
                 "verdict": verdict, "evidence": args.evidence, "at": ts,
                 "seq": next_seq(state), "scenario": True}
             if verdict == "failed":
-                note_caught(state, _who_failed(state), f"{sid} ({args.evidence})")
+                note_caught(state, _who_failed(state), f"{sid} ({args.evidence})", kinds=["scenario"])
             if verdict == "failed" and not sc.get("revealed"):
                 sc["revealed"] = ts     # a failure reveals it to the maker: regression from now on
                 save_scenarios(args.id, items)
@@ -6649,6 +6677,20 @@ def _finish_checks(task_id, cmds):
                                       f"{(r.stdout.strip().splitlines() or ['no output'])[-1]}", 400))
     return problems
 
+def _rules_seen(R, gate, rules, files):
+    """Rule ids in scope of this change, joined to what earlier finish calls of the task saw: for
+    the retro's "in scope of none". A rule whose scope cannot be read counts as in scope."""
+    seen = set(gate.get("rules_seen") or [])
+    for r in rules:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        try:
+            if R.in_scope(r, files):
+                seen.add(r["id"])
+        except Exception:
+            seen.add(r["id"])
+    return sorted(seen)
+
 def gate_run(args):
     """The gate, at the start of `finish`. Returns when finish may go on to verify, report and
     close; exits 1 with a short message when the work is not ready, a checker must run, or what
@@ -6782,6 +6824,7 @@ def gate_run(args):
     me = [sys.executable, os.path.abspath(__file__)]
     current = compute_snapshot(cfg)
     failed, same, codes = [], [], {}    # same: checks that fail as they did when the task began
+    failed_names = []
     start = _read_start_checks(args.id)
     for c in to_run:
         here = [rec for rec in state.get("checks", []) if rec.get("cmd") == c["cmd"] and rec.get("stable")
@@ -6804,6 +6847,7 @@ def gate_run(args):
                                          if rec.get("cmd") == c["cmd"]), None)
             else:
                 failed += said
+                failed_names.append(c["name"])
     if same:    # one line for all of them; another exit code than at the start is said, and does not block
         was = {c["name"]: (start.get(c["cmd"]) or {}).get("exit") for c in to_run}
         notes.append(_one_line("check " + ", ".join(
@@ -6815,7 +6859,10 @@ def gate_run(args):
     if problems:
         with task_lock(args.id):
             st = load_state(args.id)
-            note_caught(st, "gate", "; ".join(problems))
+            note_caught(st, "gate", "; ".join(problems),
+                        kinds=["check " + n for n in failed_names]
+                        + [f"rule {v['rule']['id']} ({v['rule']['form']})" for v in applied["violations"]])
+            st["gate"]["rules_seen"] = _rules_seen(R, st["gate"], rules, files)
             save_state(args.id, st)
         print(f"NOT READY: {args.id}. Nothing was reported or closed.")
         for line in _capped(notes + problems, budget):
@@ -6968,6 +7015,7 @@ def gate_run(args):
         # for the retro: living writing left as it was where nobody judged it. None = could not look.
         gate["docs_left"] = ([] if required else
                              None if (not is_git or blind or docs is None) else docs[:GATE_PLACES_MAX])
+        gate["rules_seen"] = _rules_seen(R, gate, rules, files)
         prev = gate.get("checker") or {}
         ids = [p["id"] for p in prev.get("places", [])] + ["CHK-1"]
         hooked = args.id in all_session_maps().values()

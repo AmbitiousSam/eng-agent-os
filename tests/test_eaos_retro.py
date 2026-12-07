@@ -65,5 +65,22 @@ class TestWritingThatNamesAChange(RetroCase):
         self.assertEqual([ln for ln in out.splitlines() if "was not changed" in ln], [])   # said once
 
 
+class TestWhatACatchIs(unittest.TestCase):
+    def test_a_catch_keeps_what_kind_of_thing_refused_it(self):
+        m = runtime()
+        self.assertEqual([m._kind_of(c) for c in ("AC-1", "P-003", "S-002", "CHK-1", "R-B-001", "A-2", "D-1", "x")],
+                         ["criterion", "place", "scenario", "checker's own check", "risk", "acceptance", "decision",
+                          "other"])
+        st = {}
+        m.note_caught(st, "gate", "lint failed", kinds=["check lint", "rule R-002 (forbid)"])
+        m.note_caught(st, "gate", "lint failed", kinds=["check lint"])           # the same thing twice is one catch
+        m.note_caught(st, "checker", "AC-1 (it loops)")
+        self.assertEqual(len(st["caught"]), 2)
+        self.assertEqual(st["caught"][0]["kinds"], ["check lint", "rule R-002 (forbid)"])
+        self.assertNotIn("kinds", st["caught"][1])                               # old callers still work
+        self.assertIsNone(m._followups({}))
+        self.assertIsNone(m._followups({"ask": {"id": "p1", "transcript": "/no/such/file"}}))
+
+
 if __name__ == "__main__":
     unittest.main()
