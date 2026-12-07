@@ -7197,6 +7197,254 @@ def cmd_finish(args):
         pass
     sys.exit(3 if conditional else 0)
 
+# ---------- ship ----------
+
+SHIP_NOT_PUSHED = {
+    "absent": "{file} is not on {where}",
+    "not-json": "{file} on {where} is not JSON",
+    "no-list": "{file} on {where} has no \"allow\" list",
+    "bad-list": "\"allow\" in {file} on {where} must be a list holding \"push\" and/or \"pr\"",
+}
+
+def _git_w(*args, timeout=120):
+    """A git command that may write (ship and the runner only). Paths are taken as they are
+    written, never as patterns. -> (exit code, or None when git could not run; output)."""
+    try:
+        r = subprocess.run(["git", "--literal-pathspecs", *args], cwd=os.getcwd(), capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, _one_line(e, 300)
+    return r.returncode, _one_line(r.stdout + r.stderr, 400)
+
+def _ship_remote(L):
+    """-> (the remote's default branch, the commit it is at, problem). Asked of the remote now:
+    a local ref can be written by a session, the remote's answer cannot."""
+    try:
+        r = subprocess.run(["git", "ls-remote", "--symref", "origin", "HEAD"], cwd=os.getcwd(), capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None, None, "the remote `origin` could not be asked"
+    if r.returncode != 0:
+        return None, None, "the remote `origin` did not answer (git ls-remote origin HEAD)"
+    branch, sha = L.parse_symref(r.stdout)
+    if not branch:
+        return None, None, "the remote did not say which branch is its default"
+    return branch, sha, None
+
+def _ship_stop(word, msg):
+    print(_one_line(f"SHIP {word}: {msg}", 700))
+    sys.exit(1)
+
+def cmd_ship(args):
+    import shlex
+    import shutil
+    L, X = _mod("eaos_line"), _mod("eaos_reach")
+    state = load_state(args.id)
+    if isinstance(state.get("goal"), str):
+        _ship_stop("REFUSED", f"{args.id} is an item of goal {state['goal']}. It ships with its goal, once the goal "
+                              f"has closed: eaos ship {state['goal']}")
+    if not X.is_git():
+        _ship_stop("REFUSED", f"{args.id}: not a git repository, so there is nothing to commit or push.")
+    st, verdict = goal_item_verdict(args.id)
+    if st != "closed" or verdict not in GOAL_OK_VERDICTS:
+        _ship_stop("REFUSED", f"{args.id} is {st}" + (f", verdict {verdict}" if verdict else "")
+                   + f". Only work that closed verified or conditional ships: eaos finish {args.id}")
+    done = state.get("ship") if isinstance(state.get("ship"), dict) else {}
+    if done.get("pr"):
+        print(f"ALREADY SHIPPED: {args.id} on branch {done.get('branch')}: {done['pr']}")
+        sys.exit(0)
+    is_goal = isinstance(state.get("goal"), dict)
+    ids = [i["task"] for i in state["goal"].get("items", [])] if is_goal else [args.id]
+    states, work, latest, problems = {}, [], {}, []
+    for t in ids:
+        try:
+            s = states[t] = load_state(t)
+        except SystemExit:
+            problems.append(f"{t} could not be read")
+            continue
+        gate = s.get("gate") if isinstance(s.get("gate"), dict) else {}
+        if not gate.get("on"):
+            problems.append(f"{t} closed without the gate (no start call), so what it changed was never recorded")
+        elif "changed" not in gate:
+            problems.append(f"{t} was closed by an older build, before EAOS kept what a task changed")
+        elif not isinstance(gate["changed"], dict):
+            problems.append(f"git could not say what {t} changed when it closed")
+        else:
+            work.append((t, s, gate["changed"]))
+            latest.update(gate["changed"])      # a later item's record of a file is the one that holds
+    every = sorted(latest)
+    body_rel = os.path.join(".eaos", args.id, "artifacts", "pr-body.md")
+    seen = {}
+    for s in list(states.values()) + [state]:
+        for c in s.get("checks") or []:
+            if isinstance(c, dict) and c.get("cmd") and not c.get("unavailable"):
+                seen[c["cmd"]] = c
+    rows = [(i["task"], i["title"], goal_item_verdict(i["task"])[1], i.get("serves") or [])
+            for i in state["goal"].get("items", [])] if is_goal else ()
+    os.makedirs(os.path.dirname(body_rel), exist_ok=True)
+    with open(body_rel, "w", encoding="utf-8") as f:
+        f.write(L.pr_body(state, verdict, ask_lines(state), closing_lines(args.id, state),
+                          list(seen.values()), every, rows))
+    if problems:
+        _ship_stop("REFUSED", "; ".join(problems) + f". Its files cannot be told from other work. Nothing was "
+                   f"committed: commit by hand. The PR text was still written: {body_rel}")
+    # Already committed by an earlier `ship`: the files are on its branch, not here, and are not read again.
+    todo = [] if "commits" in done else work
+    moved = sorted({f for _t, _s, changed in todo for f, h in changed.items()
+                    if h == X.UNHASHED or X.file_hash(f) != latest.get(f)})
+    if moved:
+        _ship_stop("REFUSED", f"changed since it was verified: {', '.join(moved)}. Nothing was committed. Put the "
+                              f"change through a task, or commit by hand.")
+    if not every:
+        print(f"NOTHING TO SHIP: {args.id} changed no files. The PR text: {body_rel}")
+        sys.exit(0)
+
+    # the branch: always ship's own, never the default one, never one somebody else made
+    start = (_git("branch", "--show-current") or "").strip()
+    head = (_git("rev-parse", "HEAD") or "").strip()
+    if not head:
+        _ship_stop("REFUSED", "this repository has no commit to branch from (or HEAD could not be read). Nothing "
+                              "was committed.")
+    default, remote_sha, remote_problem = _ship_remote(L)
+    want = args.branch or done.get("branch") or L.branch_name(args.id, state.get("title"))
+    if args.branch and (want.startswith("-") or _git_w("check-ref-format", "--branch", want)[0] != 0):
+        _ship_stop("REFUSED", f"`{want}` is not a branch name. Nothing was committed.")
+    if want == start and want != done.get("branch"):
+        _ship_stop("REFUSED", f"{want} is the branch you are on. Ship commits on a branch of its own: leave out "
+                              f"--branch or name a new one. Nothing was committed.")
+    if want in ({default} if default else {"main", "master"}):
+        _ship_stop("REFUSED", f"{want} is the default branch. Nothing is committed there for shipping: leave out "
+                              f"--branch or name another.")
+    exists = _git("rev-parse", "--verify", "--quiet", f"refs/heads/{want}") is not None
+    if exists and want != done.get("branch"):
+        _ship_stop("REFUSED", f"branch {want} already exists and ship did not make it. Name another with --branch, "
+                              f"or delete it. Nothing was committed.")
+    base = done.get("base") or head
+    commits = list(done.get("commits") or [])
+    back = None
+    if todo:
+        rc, out = _git_w("checkout", want) if exists else _git_w("checkout", "-b", want)
+        if rc != 0:
+            _ship_stop("STOPPED", f"could not switch to {want}: {out}. Nothing was committed.")
+        failed = None
+        for t, s, changed in todo:      # one commit a task, of its own paths only
+            tracked = set((_git("--literal-pathspecs", "ls-files", "-z", "--", *changed) or "").split("\0"))
+            files = sorted(f for f in changed if os.path.lexists(f) or f in tracked)
+            sha = None
+            if files:
+                rc, out = _git_w("add", "-A", "--", *files)
+                if rc != 0:
+                    failed = f"git add failed for {t}: {out}"
+                    break
+                rc, out = _git_w("diff", "--cached", "--quiet", "--", *files)
+                if rc == 1:
+                    rc, out = _git_w("commit", "-q", "-m", L.commit_message(s, goal_item_verdict(t)[1]), "--", *files)
+                    if rc != 0:
+                        failed = f"git commit failed for {t}: {out}"
+                        break
+                    sha = (_git("rev-parse", "HEAD") or "").strip() or None
+                    if sha:
+                        commits.append(sha)
+                elif rc != 0:       # could not look is not "already committed"
+                    failed = f"git could not say whether anything of {t} is staged: {out}"
+                    break
+            if is_goal:
+                with task_lock(t):
+                    s2 = load_state(t)
+                    s2["ship"] = {"at": now_iso(), "branch": want, "commit": sha, "with": args.id}
+                    save_state(t, s2)
+        rc, out = _git_w("checkout", start) if start else _git_w("checkout", "--detach", head)
+        back = (f"you are back on {start or head[:8]}; the change is on {want}" if rc == 0 else
+                f"could not go back to {start or head[:8]} ({out}): you are on {want}")
+        if failed:
+            _ship_stop("STOPPED", f"{failed}. {back}. What was committed before that stays on {want}.")
+        with task_lock(args.id):
+            s2 = load_state(args.id)
+            s2["ship"] = {"at": now_iso(), "branch": want, "from": start or head, "base": base,
+                          "commits": commits, "pushed": False, "pr": None}
+            save_state(args.id, s2)
+            warroom_log(args.id, f"[{now_iso()}] SHIP branch={want} commits={len(commits)}")
+    n = len(commits)
+    what = (f"{args.id} on branch {want}: {n} commit{'' if n == 1 else 's'}, {len(every)} file(s)"
+            + ("" if n else " (nothing new to commit: the files were already committed where the branch was cut)"))
+
+    # May it be pushed? Every answer is asked now; any doubt means the commands are printed instead.
+    allowed, why, code = set(), remote_problem, None
+    where = f"origin's {default}"
+    if not remote_problem:
+        if _git("cat-file", "-e", remote_sha + "^{commit}") is None:
+            why = f"{where} is at a commit this clone does not have (git fetch origin, then run this again)"
+        else:
+            prefix = (_git("rev-parse", "--show-prefix") or "").strip()
+            allowed, code = L.ship_allowed(_git("show", f"{remote_sha}:{prefix}{L.GRANT_FILE}"))
+            touched = [f for f in every if os.path.basename(f) in (L.GRANT_FILE, "eaos.rules.json")]
+            if code:
+                why = SHIP_NOT_PUSHED[code].format(file=L.GRANT_FILE, where=where)
+            elif "push" not in allowed:
+                why = f"{L.GRANT_FILE} on {where} allows nothing"
+            elif touched:
+                allowed, why = set(), f"this change touches {', '.join(touched)}: a person pushes that"
+            elif _git("merge-base", "--is-ancestor", base, remote_sha) is None:
+                allowed, why = set(), (f"the branch was cut from a commit that is not on {where}: pushing it "
+                                       f"would publish other local commits too")
+            elif (_git("rev-list", "--count", f"{base}..refs/heads/{want}") or "").strip() != str(n) or not n:
+                allowed, why = set(), f"{want} does not hold exactly the commits ship made"
+    title = " ".join(str(state.get("title") or args.id).split())
+    push = ["git", "push", "-u", "origin", want]
+    pr = ["gh", "pr", "create", "--base", default or "<default branch>", "--head", want, "--title", title,
+          "--body-file", body_rel] + (["--draft"] if verdict != "verified" else [])
+
+    def show(argv):
+        return "  " + " ".join(shlex.quote(a) for a in argv)
+
+    rec = {"pushed": bool(done.get("pushed")), "pr": None}
+    if "push" not in allowed:
+        print(f"SHIPPED LOCALLY: {what}")
+        print(f"PR text: {body_rel}")
+        print(_one_line(f"not pushed: {why}. Yours to run:", 400))
+        print(show(push))
+        print(show(pr))
+        if code in ("absent", "no-list"):
+            print(f"to let EAOS run these itself: commit {L.GRANT_FILE} holding {{\"allow\": [\"push\", \"pr\"]}} on "
+                  f"{default}")
+    else:
+        rc, out = _git_w(*push[1:], timeout=300)
+        if rc != 0:
+            _ship_stop("STOPPED", f"push failed: {out}. The commits are on {want} here; nothing else was done.")
+        rec["pushed"] = True
+        print(f"SHIPPED: {what}")
+        print(f"pushed: origin/{want}")
+        # From here the work is out: a PR that could not be opened is said, and is not a failure.
+        if "pr" not in allowed:
+            print("PR not opened (\"pr\" is not in the allow list). Yours to run:\n" + show(pr))
+        elif not shutil.which("gh"):
+            print("PR not opened: gh is not installed. Yours to run:\n" + show(pr))
+        else:
+            try:
+                r = subprocess.run(pr, cwd=os.getcwd(), capture_output=True, text=True, timeout=120,
+                                   stdin=subprocess.DEVNULL)
+                url = (r.stdout.strip().splitlines() or [""])[-1] if r.returncode == 0 else None
+                said = _one_line(r.stdout + r.stderr, 300)
+            except (OSError, subprocess.SubprocessError) as e:
+                url, said = None, _one_line(e, 300)
+            if url:
+                rec["pr"] = url
+                print(f"PR: {url}" + (" (draft: it needs a person, see the PR text)" if verdict != "verified" else ""))
+            else:
+                print(f"PR not opened: gh pr create failed: {said}. Yours to run:\n" + show(pr))
+    if back:
+        print(back)
+    outside = sorted({p for s in states.values() for p in ((s.get("gate") or {}).get("changed_outside") or [])})
+    if outside:
+        print(_one_line("not committed, outside this directory: " + ", ".join(outside), 400))
+    with task_lock(args.id):
+        s2 = load_state(args.id)
+        s2["ship"] = dict(s2.get("ship") or {"at": now_iso(), "branch": want, "from": start or head, "base": base,
+                                               "commits": commits}, **rec)
+        save_state(args.id, s2)
+    print(f"never merged, never pushed to {default or 'the default branch'}")
+    sys.exit(0)
+
 # ---------- argparse wiring ----------
 
 def build_parser():
@@ -7387,6 +7635,11 @@ def build_parser():
     p_see.add_argument("--timeout", type=int, default=15)
     p_see.add_argument("--unit", default=None)
     p_see.set_defaults(func=cmd_see)
+
+    p_ship = sub.add_parser("ship", help="a closed task or goal onto its own branch, with the PR text; pushes only where the remote's default branch allows")
+    p_ship.add_argument("id")
+    p_ship.add_argument("--branch", default=None)
+    p_ship.set_defaults(func=cmd_ship)
 
     p_unit = sub.add_parser("unit")
     unit_sub = p_unit.add_subparsers(dest="unit_cmd", required=True)

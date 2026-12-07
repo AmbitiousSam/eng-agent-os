@@ -103,5 +103,163 @@ class TestChangedIsKept(LineCase):
         self.assertEqual(sorted(self.state(tid2)["gate"]["changed"]), ["src/other.ts"])
 
 
+GOAL_INTENT = "- R-1 Plans can change.\n- R-2 Others are told.\n- A-1 A changed plan is seen by others.\n"
+
+
+class TestShip(LineCase):
+    def ship(self, *args):
+        return self.eaos("ship", *args)
+
+    def test_a_closed_task_goes_onto_its_own_branch_and_nothing_else_does(self):
+        self.write("notes.txt", "mine, not the task's\n")
+        rc, out, err = self.eaos("task", "new", "a task", "--brief", "--paths", "src/lonely.ts", "--criterion", "AC-1: it works")
+        rc, out, err = self.ship("T-001")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("SHIP REFUSED: T-001 is", out)
+        self.assertIn("Only work that closed", out)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.assertEqual(self.eaos("finish", "T-001", "--verdict", self.OK)[0], 0)
+        start = self.gitout("branch", "--show-current")
+        kept = self.state("T-001")
+
+        for change, said in ((lambda g: g.pop("changed"), "an older build"),
+                             (lambda g: g.update(changed=None), "could not say"),
+                             (lambda g: g.update(on=False), "without the gate")):
+            st = json.loads(json.dumps(kept))
+            change(st["gate"])
+            self.put_state("T-001", st)
+            rc, out, err = self.ship("T-001")
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn(said, out)
+            self.assertIn("Nothing was committed", out)
+        self.put_state("T-001", kept)
+        self.assertTrue(os.path.isfile(os.path.join(self.cwd, ".eaos", "T-001", "artifacts", "pr-body.md")))
+
+        self.write("src/lonely.ts", "export const alone = 3\n")           # edited after it was verified
+        rc, out, err = self.ship("T-001")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("changed since it was verified: src/lonely.ts", out)
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.git("branch", "taken")
+        other_default = "main" if start != "main" else "master"
+        for name, said in ((start, "the branch you are on"), (other_default, "default branch"),
+                           ("-x", "not a branch name"), ("a..b", "not a branch name"), ("taken", "already exists")):
+            rc, out, err = self.ship("T-001", "--branch=" + name)
+            self.assertEqual(rc, 1, f"{name}: {out}{err}")
+            self.assertIn(said, out)
+        self.assertEqual(self.gitout("branch", "--list", "eaos/*"), "")   # every refusal left no branch
+
+        rc, out, err = self.ship("T-001")
+        self.assertEqual(rc, 0, out + err)
+        branch = "eaos/T-001-a-task"
+        self.assertIn(f"SHIPPED LOCALLY: T-001 on branch {branch}: 1 commit", out)
+        self.assertIn("not pushed: ", out)
+        self.assertIn(f"git push -u origin {branch}", out)
+        self.assertIn("gh pr create", out)
+        self.assertIn(f"you are back on {start}", out)
+        self.assertIn("never merged", out.splitlines()[-1])
+        self.assertEqual(self.gitout("branch", "--show-current"), start)
+        self.assertEqual(self.gitout("show", "--format=%s", "--name-only", branch).split(), ["a", "task", "src/lonely.ts"])
+        self.assertIn("EAOS-Task: T-001 (verified)", self.gitout("log", "-1", "--format=%B", branch))
+        self.assertTrue(os.path.isfile(os.path.join(self.cwd, "notes.txt")))
+        self.assertEqual(self.gitout("ls-files", "notes.txt"), "")        # still not anybody's commit
+        s = self.state("T-001")["ship"]
+        self.assertEqual((s["branch"], len(s["commits"]), s["pushed"], s["pr"]), (branch, 1, False, None))
+
+        rc, out, err = self.ship("T-001")                                 # again: nothing is committed twice
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "1")
+
+    def test_a_goal_ships_as_one_branch_with_a_commit_an_item(self):
+        gid = self.eaos("task", "new", "Plans", "--kind", "goal", "--stakes", "internal")[1].strip().splitlines()[-1]
+        intent = os.path.join(os.path.realpath(self.tmp.name), "intent.md")
+        with open(intent, "w") as f:
+            f.write(GOAL_INTENT)
+        self.assertEqual(self.eaos("goal", "intent", gid, "--file", intent)[0], 0)
+        self.assertEqual(self.eaos("goal", "lock", gid)[0], 0)
+        items = []
+        for title, serves, path in (("change a plan", "R-1", "src/plan.ts"), ("tell others", "R-2", "src/other.ts")):
+            tid = self.eaos("goal", "item", gid, "--title", title, "--serves", serves)[1].strip().splitlines()[-1]
+            self.assertEqual(self.eaos("rules", tid, "--paths", path)[0], 0)
+            self.write(path, f"export const v = '{title}'\n")
+            self.eaos("verify", tid, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran it: saw the value")
+            rc, out, err = self.eaos("finish", tid)
+            self.assertIn(rc, (0, 3), out + err)
+            self.assertNotIn("for the person", out)                       # an item is not shipped alone
+            items.append(tid)
+        rc, out, err = self.ship(items[0])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"ships with its goal", out)
+        self.assertEqual(self.ship(gid)[0], 1)                            # the goal is not closed yet
+        self.eaos("verify", gid, "--criterion", "A-1", "--verdict", "verified", "--evidence", "ran both: the change was seen")
+        rc, out, err = self.eaos("finish", gid)
+        self.assertIn(rc, (0, 3), out + err)
+        self.assertIn(f"ship {gid}", out)
+
+        start = self.gitout("branch", "--show-current")
+        rc, out, err = self.ship(gid)
+        self.assertEqual(rc, 0, out + err)
+        branch = f"eaos/{gid}-plans"
+        self.assertIn(f"on branch {branch}: 2 commits", out)
+        self.assertEqual(self.gitout("log", "--format=%s", f"{start}..{branch}").splitlines(),
+                         ["tell others", "change a plan"])
+        self.assertEqual(self.gitout("show", "--format=", "--name-only", branch), "src/other.ts")
+        with open(os.path.join(self.cwd, ".eaos", gid, "artifacts", "pr-body.md")) as f:
+            body = f.read()
+        self.assertIn("## Items", body)
+        self.assertIn("## Changed (2 files)", body)
+        self.assertEqual(self.state(items[1])["ship"]["with"], gid)
+
+    def test_it_pushes_only_what_the_remote_itself_allows(self):
+        tmp = os.path.realpath(self.tmp.name)
+        origin = os.path.join(tmp, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", origin], env=self.env, check=True)
+        start = self.gitout("branch", "--show-current")
+        subprocess.run(["git", "--git-dir", origin, "symbolic-ref", "HEAD", f"refs/heads/{start}"], env=self.env, check=True)
+        self.write("eaos.ship.json", '{"allow": ["push", "pr"]}\n')
+        self.commit("the person allows push and pr")
+        self.git("remote", "add", "origin", origin)
+        self.git("push", "-q", "origin", start)
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        gh = os.path.join(bindir, "gh")
+        with open(gh, "w") as f:
+            f.write('#!/bin/sh\necho "$@" > "$(dirname "$0")/gh.args"\necho "https://example.test/pr/1"\n')
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
+        self.env["PATH"] = bindir + os.pathsep + self.env["PATH"]
+        remote_default = self.gitout("--git-dir", origin, "rev-parse", f"refs/heads/{start}")
+
+        t1, _ = self.done("a task", "src/lonely.ts", {"src/lonely.ts": "export const alone = 2\n"})
+        rc, out, err = self.ship(t1)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"SHIPPED: {t1} on branch eaos/{t1}-a-task", out)
+        self.assertIn(f"pushed: origin/eaos/{t1}-a-task", out)
+        self.assertIn("PR: https://example.test/pr/1", out)
+        self.assertNotEqual(self.gitout("--git-dir", origin, "rev-parse", f"refs/heads/eaos/{t1}-a-task"), "")
+        self.assertEqual(self.gitout("--git-dir", origin, "rev-parse", f"refs/heads/{start}"), remote_default)
+        with open(os.path.join(bindir, "gh.args")) as f:
+            args = f.read()
+        self.assertIn(f"--base {start}", args)
+        self.assertNotIn("--draft", args)
+        rc, out, err = self.ship(t1)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("ALREADY SHIPPED", out)
+
+        t2, _ = self.done("the grant", "eaos.ship.json", {"eaos.ship.json": '{"allow": ["push", "pr"], "note": 1}\n'})
+        rc, out, err = self.ship(t2)                                      # a change to the grant is a person's push
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("SHIPPED LOCALLY", out)
+        self.assertIn("a person pushes that", out)
+
+        self.write("src/user.ts", "import { plan } from './plan' // local work, never pushed\n")
+        self.commit("local work the remote does not have")
+        t3, _ = self.done("third", "src/other.ts", {"src/other.ts": "export const other = 3\n"})
+        rc, out, err = self.ship(t3)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("SHIPPED LOCALLY", out)
+        self.assertIn("other local commits", out)
+        self.assertEqual(self.gitout("--git-dir", origin, "branch", "--list", f"eaos/{t3}*"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

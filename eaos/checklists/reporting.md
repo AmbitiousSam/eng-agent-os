@@ -34,3 +34,4 @@ sources: [agents/tech-writer.md, templates/final-report.md, templates/adr.md, co
 ## Retrospective
 - Record what was not done and why, the loop-backs and what each attempt changed, and any rule the run exposed as missing.
 - If the change altered structure, commands or key modules, refresh the codebase map and re-stamp its SHA so the next task starts from an accurate map.
+- When `finish` prints a line that starts `for the person`, put it in the report as it is. Do not run `eaos ship` yourself unless the person asked: branches, pushes and PRs are theirs.
