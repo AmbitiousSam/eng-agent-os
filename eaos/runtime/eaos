@@ -1997,9 +1997,8 @@ def cmd_verify(args):
             out += ("\nnote: that look used a server it did not start, so it cannot say the page came from "
                     "this code")
         if no_look:
-            out += (f"\nnext: a browser is on this machine and nothing has looked: eaos see {args.id} --url "
-                    f"http://localhost:<port>/<page> --serve \"<start command>\" --step \"wait <text>\" can turn "
-                    f"this into a verdict")
+            out += (f"\nnext: a browser is on this machine and nothing has looked: {see_command(args.id, state.get('paths'))} "
+                    f"can turn this into a verdict")
         idempotency_record(state, args.idempotency_key, fp, out)
         save_state(args.id, state)
         warroom_log(args.id, f"[{ts}] VERIFY criterion={args.criterion} "
@@ -3018,7 +3017,7 @@ def cmd_see(args):
         try:
             steps.append(S.parse_step(text))
         except ValueError:
-            die(f"see: a step is 'click <css>', 'type <css> := <text>' or 'wait <text>' (got: {text})", 2)
+            die(f"see: {SEE_GRAMMAR} (got: {text}). Example: {SEE_STEPS_EXAMPLE}", 2)
     # what was typed is never kept: a password typed into a sign-in form is not a record
     shown = [f"type {a} := <{len(v)} characters>" if verb == "type" else f"{verb} {a}" for verb, a, v in steps]
     served_by = "file" if args.file else ("serve" if args.serve else "running")
@@ -3236,6 +3235,38 @@ def _see_ui(paths):
     ext = tuple(str(x).lower() for x in ext) if isinstance(ext, list) and ext else SEE_UI_FILES
     return any(str(p).lower().endswith(ext) for p in paths or [])
 
+SEE_STEPS_EXAMPLE = '--step "type #email := a@b.c" --step "click button" --step "wait Created"'
+SEE_GRAMMAR = "a step is 'click <css>', 'type <css> := <text>' or 'wait <text>'"
+
+def _serve_hint():
+    """(port, start command) a package.json here names for its dev server, each None when unknown."""
+    try:
+        with open("package.json", encoding="utf-8") as f:
+            scripts = (json.load(f) or {}).get("scripts")
+    except (OSError, ValueError, AttributeError):
+        return None, None
+    if not isinstance(scripts, dict):
+        return None, None
+    for name, cmd in (("dev", "npm run dev"), ("start", "npm start")):
+        text = scripts.get(name)
+        if isinstance(text, str):
+            m = re.search(r"(?:--port[= ]|-p[= ]|PORT=)(\d{2,5})\b", text)
+            port = m.group(1) if m else ("5173" if "vite" in text else "3000" if "next" in text else None)
+            return port, cmd
+    return None, None
+
+def see_command(task_id, files=None):
+    """One complete `eaos see` line to paste: a page of this project that needs no server by --file,
+    otherwise --url and --serve; widths, and steps in the grammar parse_step takes."""
+    page = next((p for p in files or [] if isinstance(p, str) and p.lower().endswith((".html", ".htm"))
+                 and not os.path.isabs(p) and os.path.isfile(p)), None)
+    port, cmd = _serve_hint()
+    if page and not cmd:
+        where = f"--file {page}"
+    else:
+        where = f"--url http://localhost:{port or '<port>'}/ --serve \"{cmd or '<start command>'}\""
+    return f"eaos see {task_id} {where} --widths 375,1280 {SEE_STEPS_EXAMPLE}"
+
 def see_lines(task_id, files, lead=False):
     """One short line, said only when the change is one a browser shows (files=None: always). It
     says which case holds on this machine. lead: the reader records its own verdicts at finish."""
@@ -3248,8 +3279,7 @@ def see_lines(task_id, files, lead=False):
     if not found:
         return ["  no Chrome, Chromium, Edge or Brave here: what only a browser shows is manual_confirmation_required"]
     how = (f"then --verdict \"AC-n=verified@<id>: <what it showed>\"" if lead else "cite it with --check <id>")
-    return [f"  a browser is here: eaos see {task_id} --url http://localhost:<port>/<page> --serve \"<start "
-            f"command>\" --step \"wait <text>\"; {how}"]
+    return [f"  a browser is here: {see_command(task_id, files)}; {how}"]
 
 def valid_evidence(state, category, current_snapshot):
     status, rec = evidence_status(state, category, current_snapshot)
@@ -6832,8 +6862,8 @@ def gate_run(args):
         required, level = True, level if level != "toy" else "internal"
     if look_first and not required:     # the tests passed; what a browser shows has not been looked at
         print(_one_line(f"NOT READY: {args.id}. {over.split(' (limits')[0]}, {cover_note}, but it changes a file a "
-                        f"browser shows: look at it first: `eaos see {args.id} --url http://localhost:<port>/<page> "
-                        f"--serve \"<start command>\" --step \"wait <text>\"`. Nothing was reported or closed.", 600))
+                        f"browser shows: look at it first: `{see_command(args.id, files)}`. "
+                        f"Nothing was reported or closed.", 700))
         sys.exit(1)
     if cover_note and size_covered:
         notes.append(_one_line(f"{over.split(' (limits')[0]}, {cover_note} (no checker for size)", 300))

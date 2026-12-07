@@ -315,6 +315,38 @@ class TestSeeVerb(SeeCase):
         self.assertEqual(rc, 0, out + err)
 
 
+class TestWhatIsPrinted(SeeCase):
+    def test_a_bad_step_prints_the_whole_grammar_and_one_example(self):
+        self.start(paths="site/index.html")
+        rc, out, err = self.see("--file", "site/index.html", "--step", "press Enter")
+        self.assertEqual(rc, 2, out + err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        for part in ("click <css>", "type <css> := <text>", "wait <text>", "(got: press Enter)",
+                     '--step "type #', '--step "click ', '--step "wait '):
+            self.assertIn(part, err)
+        for ln in self.example_steps(err):          # what it prints parses as steps
+            S.parse_step(ln)
+
+    @staticmethod
+    def example_steps(text):
+        return re.findall(r'--step "([^"]+)"', text.split("Example:")[-1])
+
+    def test_a_page_that_needs_a_server_names_the_url_and_the_start_command(self):
+        self.write("package.json", json.dumps({"scripts": {"dev": "vite --port 5199"}}))
+        self.write("src/App.jsx", "export default () => null\n")
+        self.commit("an app")
+        self.start(paths="src/App.jsx")
+        self.write("src/App.jsx", "export default () => 1\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        say = [ln for ln in out.splitlines() if "eaos see T-001" in ln]
+        self.assertEqual(len(say), 1, out)
+        self.assertLessEqual(len(say[0]), 240, say[0])
+        self.assertIn('eaos see T-001 --url http://localhost:5199/ --serve "npm run dev" --widths 375,1280 --step', say[0])
+        for ln in self.example_steps("Example: " + say[0]):
+            S.parse_step(ln)
+
+
 class TestCitingALook(SeeCase):
     def verify(self, verdict, evidence, *extra):
         return self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", verdict, "--evidence", evidence, *extra)
@@ -329,6 +361,14 @@ class TestCitingALook(SeeCase):
         self.assertIn("VERDICTS NEEDED", out)
         self.assertIn("a browser is here", out)
         self.assertIn("verified@", out)
+        say = [ln for ln in out.splitlines() if "eaos see T-001" in ln]
+        self.assertEqual(len(say), 1, out)
+        self.assertLessEqual(len(say[0]), 240, say[0])
+        self.assertIn('eaos see T-001 --file site/index.html --widths 375,1280 --step "type #', say[0])
+        self.assertIn(' := ', say[0])
+        self.assertIn('--step "click ', say[0])
+        self.assertIn('--step "wait ', say[0])
+        self.assertNotIn("<page>", say[0])
         self.env["EAOS_BROWSER"] = ""
         self.assertIn("no Chrome, Chromium, Edge or Brave", self.finish()[1])
         rc, out, err = self.verify("manual_confirmation_required", "open site/index.html on a phone and submit the form")
@@ -367,7 +407,7 @@ class TestCitingALook(SeeCase):
         rc, out, err = self.finish()
         self.assertEqual(rc, 1, out + err)
         self.assertIn("NOT READY: T-001.", out)
-        self.assertIn("look at it first: `eaos see T-001 --url http://localhost:<port>/<page>", out)
+        self.assertIn("look at it first: `eaos see T-001 --file site/index.html --widths 375,1280 --step", out)
         self.assertNotIn("eaos-checker", out)
         look = self.ref(self.see("--file", "site/index.html", "--step", "wait Sign in")[1])
         rc, out, err = self.finish("--verdict", f"AC-1=verified@{look}: the page shows the sign-in form")

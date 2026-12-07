@@ -590,7 +590,7 @@ class TestSizeIsCoveredByEvidence(GateCase):
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 1, out + err)
         self.assertIn("NOT READY: T-001.", out)
-        self.assertIn("look at it first: `eaos see T-001 --url http://localhost:<port>/<page> --serve", out)
+        self.assertIn("look at it first: `eaos see T-001 --file src/page.html --widths 375,1280 --step", out)
         self.assertNotIn("CHECKER REQUIRED", out)
         self.assertEqual(len(out.strip().splitlines()), 1, out)
         self.assertNotEqual(self.state()["status"], "closed")
