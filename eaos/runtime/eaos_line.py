@@ -3,10 +3,14 @@
 text, the push grant) and what comes in (the queue; added by a later task). Pure: no .eaos, no
 git, no printing. The runtime owns state, locks, git and words. stdlib only."""
 import json
+import os
 import re
 
 GRANT_FILE = "eaos.ship.json"     # {"allow": ["push", "pr"]}, read from the remote's default branch
 SHIP_ACTIONS = ("push", "pr")
+# The lean start of the Claude Code CLI: five tools, no MCP servers (lab/floor/run.sh, FLOOR_LEAN=1).
+LEAN = ["--tools", "Task,Bash,Read,Edit,Write", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+STATUSES = ("queued", "running", "waiting", "done", "failed", "dropped")
 _NOT_OWN = re.compile(r"^(CHK-1|P-\d+|R-B-\d+)$")
 
 
@@ -91,3 +95,68 @@ def pr_body(state, verdict, asked, closing, checks, files, items=()):
     if len(files) > 60:
         out.append("- and %d more" % (len(files) - 60))
     return "\n".join(out + ["", "---"] + list(closing) + ["EAOS %s, closed %s." % (state["id"], verdict)]) + "\n"
+
+
+# ---------- the queue
+
+def queue_dir(eaos_dir):
+    return os.path.join(eaos_dir, "queue")
+
+
+def entries(qdir):
+    """Every ask, oldest first, read from disk. A file that cannot be read is an ask that failed:
+    it is listed, never skipped."""
+    out = []
+    for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
+        if not re.match(r"^Q-\d+\.json$", name):
+            continue
+        try:
+            with open(os.path.join(qdir, name), encoding="utf-8") as f:
+                e = json.load(f)
+            if not isinstance(e, dict):
+                raise ValueError(name)
+        except (OSError, ValueError):
+            e = {"status": "failed", "note": "its file could not be read", "ask": ""}
+        e["id"] = name[:-5]
+        out.append(e)
+    return sorted(out, key=lambda e: int(e["id"][2:]))
+
+
+def next_id(qdir):
+    return "Q-%03d" % (max([int(e["id"][2:]) for e in entries(qdir)] or [0]) + 1)
+
+
+def host_argv(host, prompt, sid, resume, model=None, permission_mode=None, lean=True):
+    """The command line of one headless session. A permission mode is passed only when the
+    person typed one: EAOS never chooses how much a session may do without asking."""
+    argv = [host, "-p", prompt, "--resume" if resume else "--session-id", sid, "--output-format", "json"]
+    if model:
+        argv += ["--model", model]
+    if permission_mode:
+        argv += ["--permission-mode", permission_mode]
+    return argv + (LEAN if lean else [])
+
+
+def read_turn(path):
+    """The host's result object, or None when the file holds none ("could not look")."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and "is_error" in d else None
+
+
+def turn_problem(turn, rc, minutes):
+    """-> (kind, note) for a turn that did not end as a turn, else None. kind: failed | permission."""
+    if turn is None and rc is None:
+        return "failed", "no result after %g minutes; the session was stopped" % minutes
+    if turn is None:
+        return "failed", "the host printed no result (exit %s)" % rc
+    if turn.get("is_error") is True:
+        return "failed", "the host reported %s (api status %s)" % (turn.get("subtype"), turn.get("api_error_status"))
+    denied = turn.get("permission_denials") or []
+    if denied:
+        names = ", ".join(str(d.get("tool_name") or "?") if isinstance(d, dict) else "?" for d in denied[:8])
+        return "permission", "the host refused %d tool call(s) for permission: %s" % (len(denied), names)
+    return None

@@ -1208,6 +1208,8 @@ def cmd_task_new(args):
             state["overlap_warnings"].append({"task": tid, "jaccard": round(score, 2)})
         if args.allow_duplicate and args.reason:
             state["duplicate_override_reason"] = args.reason
+        if re.match(r"^Q-\d+$", os.environ.get("EAOS_QUEUE_ID") or ""):
+            state["queue"] = os.environ["EAOS_QUEUE_ID"]       # started by `eaos run` for this ask
         save_state(task_id, state)
         write_current(task_id)  # M-007: legacy global pointer (single-session fallback)
         if session:
@@ -5510,6 +5512,10 @@ def cmd_goal(args):
         sys.exit(0)
     if args.goal_cmd == "lock":
         me = os.path.abspath(__file__)
+        if os.environ.get("EAOS_QUEUE_ID"):
+            print(f"REFUSED: this session was started by `eaos run`. A queued run does not approve its own "
+                  f"contract: show the contract and stop. The person runs `eaos goal lock {gid}`, then `eaos run`.")
+            sys.exit(1)
         with task_lock(gid):
             state = load_state(gid)
             g = goal_of(state)
@@ -7445,6 +7451,86 @@ def cmd_ship(args):
     print(f"never merged, never pushed to {default or 'the default branch'}")
     sys.exit(0)
 
+# ---------- the queue (asks that wait for `eaos run`) ----------
+
+def _q():
+    L = _mod("eaos_line")
+    return L, L.queue_dir(eaos_dir())
+
+def _q_save(qdir, e):
+    os.makedirs(qdir, exist_ok=True)
+    if not _write_json(os.path.join(qdir, e["id"] + ".json"), e):
+        die(f"ERROR: {e['id']} could not be written", 2)
+
+def _runner_alive(qdir):
+    """Is an `eaos run` working this queue now? The runner holds a file lock for as long as it
+    lives, so a run that was killed is never taken for one that is alive."""
+    try:
+        os.makedirs(qdir, exist_ok=True)
+        held = _mod("eaos_see").claim(os.path.join(qdir, ".running"))
+    except Exception:
+        return False
+    if held is None:
+        return True
+    held.close()
+    return False
+
+def cmd_queue(args):
+    L, qdir = _q()
+    words = args.words or []
+    if args.queue_cmd == "list":
+        got = [e for e in L.entries(qdir) if e.get("status") not in ("dropped", "done")]
+        closed = len([e for e in L.entries(qdir) if e.get("status") == "done"])
+        for e in got:
+            cost = sum((s.get("cost") or 0) for s in e.get("sessions") or [] if isinstance(s, dict))
+            print(f"{e['id']} {str(e.get('status') or '?'):8} {_one_line(e.get('note') or '', 70)}"
+                  + (f"  ${cost:.2f}" if cost else "") + f"  {_one_line(e.get('ask') or '', 60)}")
+        if not got:
+            print("queue is empty" + (f" ({closed} done)" if closed else ""))
+        sys.exit(0)
+    if args.queue_cmd == "add":
+        text = " ".join(words).strip()
+        if args.file:
+            try:
+                with open(args.file, encoding="utf-8", errors="replace") as f:
+                    text = f.read().strip()
+            except OSError as e:
+                die(f"queue add: {args.file} could not be read ({type(e).__name__})", 2)
+        if not text:
+            die('usage: eaos queue add "<the ask>" | --file <path>', 2)
+        with project_lock():
+            ahead = len([e for e in L.entries(qdir) if e.get("status") in ("queued", "waiting", "running", "failed")])
+            e = {"id": L.next_id(qdir), "at": now_iso(), "ask": text, "status": "queued", "wait": None,
+                 "note": "", "answer": None, "tried": [], "sessions": []}
+            _q_save(qdir, e)
+        print(f"{e['id']} queued ({ahead} ahead of it). Start: eaos run")
+        sys.exit(0)
+    if not words:
+        die(f"usage: eaos queue {args.queue_cmd} Q-nnn", 2)
+    alive = _runner_alive(qdir)
+    with project_lock():
+        e = next((x for x in L.entries(qdir) if x["id"] == words[0]), None)
+        if e is None:
+            die(f"no such ask: {words[0]}", 2)
+        if e.get("status") == "running" and alive:
+            print(f"REFUSED: {e['id']} is running (an `eaos run` is working this queue). Stop it first.")
+            sys.exit(1)
+        if args.queue_cmd in ("drop", "done"):
+            e.update(status="dropped" if args.queue_cmd == "drop" else "done", wait=None,
+                     note=(e.get("note") or "") if args.queue_cmd == "drop" else "marked done by a person")
+            _q_save(qdir, e)
+            print(f"{e['id']} {e['status']}")
+            sys.exit(0)
+        if e.get("status") not in ("waiting", "failed", "running"):
+            print(f"REFUSED: {e['id']} is {e.get('status')}; only a waiting or failed ask takes an answer")
+            sys.exit(1)
+        e.update(status="queued", answer=" ".join(words[1:]).strip(), tried=[], wait=None)
+        _q_save(qdir, e)
+    print(f"{e['id']} queued again: "
+          + ("its last session is resumed with your answer" if e.get("sessions") else "it starts again")
+          + ". Start: eaos run")
+    sys.exit(0)
+
 # ---------- argparse wiring ----------
 
 def build_parser():
@@ -7640,6 +7726,11 @@ def build_parser():
     p_ship.add_argument("id")
     p_ship.add_argument("--branch", default=None)
     p_ship.set_defaults(func=cmd_ship)
+    p_q = sub.add_parser("queue", help="asks waiting for `eaos run`: list | add | answer | done | drop")
+    p_q.add_argument("queue_cmd", nargs="?", default="list", choices=["list", "add", "answer", "done", "drop"])
+    p_q.add_argument("words", nargs="*")
+    p_q.add_argument("--file", default=None)
+    p_q.set_defaults(func=cmd_queue)
 
     p_unit = sub.add_parser("unit")
     unit_sub = p_unit.add_subparsers(dest="unit_cmd", required=True)

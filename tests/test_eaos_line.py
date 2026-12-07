@@ -84,6 +84,36 @@ class TestLinePure(unittest.TestCase):
                      "## Changed (70 files)", "- and 10 more", "Prompts after the ask: 0", "EAOS T-012, closed"):
             self.assertIn(said, body)
 
+    def test_the_queue_is_read_from_disk_and_a_turn_that_is_not_a_turn_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual((L.entries(d), L.next_id(d), L.entries(os.path.join(d, "none"))), ([], "Q-001", []))
+            for n, text in ((2, '{"id": "Q-002", "status": "queued", "ask": "b"}'), (10, '{"id": "Q-010", "status": "done"}'),
+                            (3, "{not json")):
+                with open(os.path.join(d, f"Q-{n:03d}.json"), "w") as f:
+                    f.write(text)
+            got = L.entries(d)
+            self.assertEqual([e["id"] for e in got], ["Q-002", "Q-003", "Q-010"])
+            self.assertEqual(got[1]["status"], "failed")                  # unreadable is said, never skipped
+            self.assertEqual(L.next_id(d), "Q-011")
+            turn = os.path.join(d, "turn.json")
+            self.assertIsNone(L.read_turn(turn))
+            with open(turn, "w") as f:
+                f.write('{"is_error": false, "result": "ok"}')
+            self.assertEqual(L.read_turn(turn)["result"], "ok")
+        argv = L.host_argv("claude", "/agentic-os x", "sid-1", False)
+        self.assertEqual(argv[:6], ["claude", "-p", "/agentic-os x", "--session-id", "sid-1", "--output-format"])
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertNotIn("--permission-mode", argv)                       # never chosen by EAOS
+        argv = L.host_argv("claude", "x", "sid-1", True, "sonnet", "acceptEdits", lean=False)
+        self.assertEqual(argv[3:], ["--resume", "sid-1", "--output-format", "json", "--model", "sonnet",
+                                    "--permission-mode", "acceptEdits"])
+        self.assertEqual(L.turn_problem(None, None, 2)[0], "failed")
+        self.assertIn("exit 1", L.turn_problem(None, 1, 2)[1])
+        self.assertEqual(L.turn_problem({"is_error": True, "subtype": "error_during_execution"}, 0, 2)[0], "failed")
+        self.assertEqual(L.turn_problem({"is_error": False, "permission_denials": [{"tool_name": "Bash"}, "x"]}, 0, 2),
+                         ("permission", "the host refused 2 tool call(s) for permission: Bash, ?"))
+        self.assertIsNone(L.turn_problem({"is_error": False}, 0, 2))
+
 
 class TestChangedIsKept(LineCase):
     def test_the_gate_keeps_what_the_task_changed_and_finish_says_how_to_ship(self):
@@ -259,6 +289,68 @@ class TestShip(LineCase):
         self.assertIn("SHIPPED LOCALLY", out)
         self.assertIn("other local commits", out)
         self.assertEqual(self.gitout("--git-dir", origin, "branch", "--list", f"eaos/{t3}*"), "")
+
+
+class TestQueue(LineCase):
+    def q(self, *args):
+        return self.eaos("queue", *args)
+
+    def entry(self, qid):
+        with open(os.path.join(self.cwd, ".eaos", "queue", qid + ".json")) as f:
+            return json.load(f)
+
+    def test_asks_wait_in_order_and_every_wait_has_a_way_out(self):
+        self.assertIn("queue is empty", self.q()[1])
+        self.assertEqual(self.q("add")[0], 2)
+        rc, out, err = self.q("add", "fix the login loop")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Q-001 queued (0 ahead of it)", out)
+        ask = os.path.join(os.path.realpath(self.tmp.name), "ask.md")
+        with open(ask, "w") as f:
+            f.write("a longer ask\nover two lines\n")
+        self.assertIn("Q-002 queued (1 ahead of it)", self.q("add", "--file", ask)[1])
+        self.assertEqual(self.entry("Q-002")["ask"], "a longer ask\nover two lines")
+        out = self.q("list")[1]
+        self.assertRegex(out, r"Q-001 queued +.*fix the login loop")
+        self.assertEqual(self.q("answer", "Q-009")[0], 2)
+        rc, out, err = self.q("answer", "Q-001", "blue")
+        self.assertEqual(rc, 1, out + err)                                # only a waiting or failed ask takes one
+        self.assertIn("REFUSED", out)
+
+        e = self.entry("Q-001")
+        e.update(status="waiting", wait="open", note="T-001 is still open", sessions=[{"sid": "s-1", "kind": "ask"}])
+        with open(os.path.join(self.cwd, ".eaos", "queue", "Q-001.json"), "w") as f:
+            json.dump(e, f)
+        rc, out, err = self.q("answer", "Q-001", "use", "blue")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("resumed with your answer", out)
+        e = self.entry("Q-001")
+        self.assertEqual((e["status"], e["answer"], e["tried"]), ("queued", "use blue", []))
+        e["status"] = "running"                                           # a run that was killed left this behind
+        with open(os.path.join(self.cwd, ".eaos", "queue", "Q-001.json"), "w") as f:
+            json.dump(e, f)
+        self.assertEqual(self.q("done", "Q-001")[0], 0)                   # no runner holds the lock: it is not running
+        self.assertEqual(self.entry("Q-001")["status"], "done")
+        self.assertEqual(self.q("drop", "Q-002")[0], 0)
+        self.assertIn("queue is empty", self.q()[1])                      # done and dropped asks are not listed as work
+        self.assertIn("Q-003 queued (0 ahead of it)", self.q("add", "next thing")[1])
+
+        self.env["EAOS_QUEUE_ID"] = "Q-003"                               # what a runner's session does is stamped
+        rc, out, err = self.eaos("task", "new", "queued work", "--kind", "goal")
+        gid = out.strip().splitlines()[-1]
+        self.assertEqual(self.state(gid)["queue"], "Q-003")
+        intent = os.path.join(os.path.realpath(self.tmp.name), "intent.md")
+        with open(intent, "w") as f:
+            f.write("- R-1 r\n- A-1 a\n")
+        self.eaos("goal", "intent", gid, "--file", intent)
+        rc, out, err = self.eaos("goal", "lock", gid)
+        self.assertEqual(rc, 1, out + err)                                # a queued run never approves its own contract
+        self.assertIn("REFUSED", out)
+        self.assertIsNone(self.state(gid)["goal"].get("intent_sha"))
+        self.env.pop("EAOS_QUEUE_ID")
+        self.env["EAOS_QUEUE_ID"] = "not-an-id"
+        rc, out, err = self.eaos("task", "new", "other work", "--kind", "chore")
+        self.assertNotIn("queue", self.state(out.strip().splitlines()[-1]))
 
 
 if __name__ == "__main__":
