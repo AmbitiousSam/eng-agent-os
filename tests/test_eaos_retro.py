@@ -145,7 +145,8 @@ class TestRetroPure(unittest.TestCase):
         text = "\n".join(M.lines(M.summarize(old, [], None, 3)))
         self.assertIn("prompts: not counted for any of the 3 task(s)", text)     # never "0 prompts"
         self.assertIn("cost: not measured for any", text)
-        self.assertIn("not recorded for 3 task(s)", text)
+        self.assertIn("refused before the person saw it: not recorded for any of the 3 task(s)", text)
+        self.assertNotIn("0 time(s)", text)                                      # never "0 refusals" over no record
         s = M.summarize(old, [], {"count": 3, "at": "2026-12-05T00:00:00"}, 3)
         self.assertEqual(M.lines(s)[0], "RETRO: no task has closed since the last retro (2026-12-05T00:00:00); 3 closed in all")
         self.assertEqual(M.lines(M.summarize([], [], None, 0)), ["RETRO: no task has closed here yet"])

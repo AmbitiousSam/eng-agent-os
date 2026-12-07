@@ -212,7 +212,10 @@ def lines(s, me="eaos"):
                        f"the chat could not be read)")
         c = s["caught"]
         total = sum(c["by"].values())
-        if total or c["unrecorded"]:
+        if not total and len(c["unrecorded"]) == s["tasks"]:     # no number over tasks that never recorded one
+            out.append(f"refused before the person saw it: not recorded for any of the {s['tasks']} task(s) "
+                       f"(closed by an older build)")
+        elif total or c["unrecorded"]:
             out.append(f"refused before the person saw it: {total} time(s) in {c['tasks']} task(s)"
                        + (f"; not recorded for {len(c['unrecorded'])} task(s)" if c["unrecorded"] else ""))
             for who, n in sorted(c["by"].items(), key=lambda kv: -kv[1]):
