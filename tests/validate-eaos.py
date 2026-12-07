@@ -74,7 +74,7 @@ def exists(rel):
 # ---------- 1. core files / dirs present ----------
 REQUIRED = ["commands/agentic-os.md", "runtime/routing.yaml", "setup.sh", "README.md",
             "runtime/eaos", "runtime/eaos-hook.sh", "runtime/eaos_ledger.py", "runtime/eaos_rules.py", "runtime/eaos_reach.py",
-            "runtime/eaos_roles.py", "runtime/eaos_see.py", "runtime/eaos_ask.py",
+            "runtime/eaos_roles.py", "runtime/eaos_see.py", "runtime/eaos_line.py", "runtime/eaos_ask.py",
             "lab/mechanisms.yaml",
             "lab/EVAL-PROTOCOL.md", "adapters/skill-head.md"]
 for r in REQUIRED:

@@ -16,6 +16,7 @@ python3 tests/test_eaos_gate.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || 
 python3 tests/test_eaos_units.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 python3 tests/test_eaos_factory.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 python3 tests/test_eaos_see.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
+python3 tests/test_eaos_line.py 2>&1 | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 bash tests/test_eaos_hooks.sh | tail -1;  [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 bash tests/test_setup_cleanup.sh | tail -1; [ "${PIPESTATUS[0]}" -eq 0 ] || fail=1
 [ "$fail" -eq 0 ] && echo "ALL GATES PASSED" || { echo "GATES FAILED"; exit 1; }

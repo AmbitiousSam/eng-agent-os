@@ -6916,6 +6916,10 @@ def gate_run(args):
         was = state.get("stakes") if state.get("stakes") in STAKES_ORDER else "toy"
         state["stakes"] = STAKES_ORDER[max(STAKES_ORDER.index(was), STAKES_ORDER.index(level))]
         gate["learned"] = (gate.get("learned") or []) + [n for n in notes if n.startswith("LEARNED")]
+        # What this task changed and what each file held when the gate last passed over it.
+        # `eaos ship` commits exactly this and refuses when a file is no longer what it was.
+        gate["changed"] = {f: X.file_hash(f) for f in files}
+        gate["changed_outside"] = list(outside)
         prev = gate.get("checker") or {}
         ids = [p["id"] for p in prev.get("places", [])] + ["CHK-1"]
         hooked = args.id in all_session_maps().values()
@@ -7181,6 +7185,16 @@ def cmd_finish(args):
         if r2.returncode not in (0, 3):
             print(f"FINISH STOPPED at `{' '.join(step[:-1])}` (exit {r2.returncode}).")
             sys.exit(r2.returncode)
+    try:        # one line for the person; it never changes how finish ends
+        st = load_state(args.id)
+        if (st.get("status") == "closed" and not isinstance(st.get("goal"), str)
+                and not os.environ.get("EAOS_QUEUE_ID")
+                and (st.get("kind") == "goal" or (st.get("gate") or {}).get("changed"))):
+            print(f"for the person, when they want this on a branch: {os.path.abspath(__file__)} ship {args.id} "
+                  f"(a new branch, one commit a task, the PR text; it pushes only where eaos.ship.json on the "
+                  f"remote's default branch allows)")
+    except (SystemExit, Exception):
+        pass
     sys.exit(3 if conditional else 0)
 
 # ---------- argparse wiring ----------
