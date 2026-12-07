@@ -3,7 +3,7 @@
 $FAKE_HOST_PLAN names a JSON file holding a list of turns; each start takes the first turn off
 the list and does it. A turn: {"ops": [["eaos", ...args] | ["write", path, text]], "result": text,
 "is_error": bool, "denials": [...], "sleep": seconds, "silent": bool, "exit": n}. Every start is
-appended to $FAKE_HOST_LOG as one JSON line: the argv, EAOS_QUEUE_ID, and each op's exit code."""
+appended to $FAKE_HOST_LOG as one JSON line: the argv, EAOS_QUEUE_ID, each op's exit code and output."""
 import json
 import os
 import subprocess
@@ -22,17 +22,20 @@ def main():
     with open(os.environ["FAKE_HOST_PLAN"], "w") as f:
         json.dump(plan, f)
     sid = next((argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("--session-id", "--resume")), "none")
-    codes = []
+    codes, outs = [], []
     for op in turn.get("ops") or []:
         if op[0] == "write":
             os.makedirs(os.path.dirname(os.path.abspath(op[1])), exist_ok=True)
             with open(op[1], "w") as f:
                 f.write(op[2])
             codes.append(0)
+            outs.append("")
         else:
-            codes.append(subprocess.run([sys.executable, EAOS, *op[1:]], capture_output=True, text=True).returncode)
+            r = subprocess.run([sys.executable, EAOS, *op[1:]], capture_output=True, text=True)
+            codes.append(r.returncode)
+            outs.append(r.stdout)
     with open(os.environ["FAKE_HOST_LOG"], "a") as f:
-        f.write(json.dumps({"argv": argv, "queue": os.environ.get("EAOS_QUEUE_ID"), "codes": codes}) + "\n")
+        f.write(json.dumps({"argv": argv, "queue": os.environ.get("EAOS_QUEUE_ID"), "codes": codes, "outs": outs}) + "\n")
     time.sleep(turn.get("sleep") or 0)
     if not turn.get("silent"):
         print(json.dumps({"type": "result", "is_error": bool(turn.get("is_error")), "subtype": "success",

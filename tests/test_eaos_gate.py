@@ -1885,7 +1885,7 @@ exit 1
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 0, out + err)
-        lines = out.splitlines()
+        lines = [x for x in out.splitlines() if not x.startswith("for the person, when they want this on a branch")]
         self.assertEqual(lines[0], self.SAME)
         self.assertEqual(len(lines), 7, out)        # the six of a task whose checks pass, and that one
         self.assertEqual(lines[-1], self.CLOSED + "; already failing before the task and still failing, "
@@ -1967,7 +1967,7 @@ exit 1
         self.write("src/legacy.ts", "export const b = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 0, out + err)
-        lines = out.splitlines()
+        lines = [x for x in out.splitlines() if not x.startswith("for the person, when they want this on a branch")]
         self.assertEqual((len(lines), lines[-1]), (6, self.CLOSED), out)
         self.assertNotIn("failing", out)
 
@@ -2149,7 +2149,7 @@ exit 1
         self.write("src/lonely.ts", "export const alone = 2\n")
         rc, out, err = self.finish("--verdict", self.OK)
         self.assertEqual(rc, 0, out + err)
-        lines = out.splitlines()
+        lines = [x for x in out.splitlines() if not x.startswith("for the person, when they want this on a branch")]
         self.assertEqual(lines[:4], ["| Criterion | Verdict | Evidence |", "|---|---|---|",
                                      "| AC-1 | verified | lint and test ran through the gate |",
                                      "OK: all recorded criteria pass"])

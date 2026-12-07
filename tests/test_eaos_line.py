@@ -184,7 +184,7 @@ class TestShip(LineCase):
         branch = "eaos/T-001-a-task"
         self.assertIn(f"SHIPPED LOCALLY: T-001 on branch {branch}: 1 commit", out)
         self.assertIn("not pushed: ", out)
-        self.assertIn(f"git push -u origin {branch}", out)
+        self.assertIn(f"git push -u origin refs/heads/{branch}:refs/heads/{branch}", out)
         self.assertIn("gh pr create", out)
         self.assertIn(f"you are back on {start}", out)
         self.assertIn("never merged", out.splitlines()[-1])
@@ -289,6 +289,35 @@ class TestShip(LineCase):
         self.assertIn("SHIPPED LOCALLY", out)
         self.assertIn("other local commits", out)
         self.assertEqual(self.gitout("--git-dir", origin, "branch", "--list", f"eaos/{t3}*"), "")
+        self.git("push", "-q", "origin", start)
+
+        self.write("src/plan.ts", "// the person's own work, not committed\n")   # dirty before the task
+        t4, _ = self.done("fourth", "src/plan.ts", {"src/plan.ts": "// the person's own work, not committed\nexport const p = 4\n"})
+        rc, out, err = self.ship(t4)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("already held uncommitted changes", out)
+        self.assertEqual(self.gitout("branch", "--list", f"eaos/{t4}*"), "")
+        self.write("src/plan.ts", "export const plan = 1\n")
+        self.commit("the person commits their own work")
+        self.git("push", "-q", "origin", start)
+
+        # a local push mapping onto the default branch cannot redirect the push
+        remote_default = self.gitout("--git-dir", origin, "rev-parse", f"refs/heads/{start}")
+        t5, _ = self.done("fifth", "src/other.ts", {"src/other.ts": "export const other = 5\n"})
+        self.git("config", "remote.origin.push", f"refs/heads/eaos/{t5}-fifth:refs/heads/{start}")
+        rc, out, err = self.ship(t5)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("SHIPPED:", out)
+        self.assertEqual(self.gitout("--git-dir", origin, "rev-parse", f"refs/heads/{start}"), remote_default)
+        self.assertNotEqual(self.gitout("--git-dir", origin, "rev-parse", f"refs/heads/eaos/{t5}-fifth"), "")
+        self.git("config", "--unset", "remote.origin.push")
+
+        self.git("config", "remote.origin.pushurl", os.path.join(tmp, "elsewhere.git"))   # pushes go elsewhere
+        t6, _ = self.done("sixth", "src/other.ts", {"src/other.ts": "export const other = 6\n"})
+        rc, out, err = self.ship(t6)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("SHIPPED LOCALLY", out)
+        self.assertIn("another address", out)
 
 
 class TestQueue(LineCase):
@@ -489,7 +518,7 @@ class TestRun(RunCase):
         self.assertEqual(rc, 0, out + err)
 
         def item(tid, path):
-            return [["eaos", "rules", tid, "--paths", path], ["write", os.path.join(self.cwd, path), f"export const v = '{tid}'\n"],
+            return [["eaos", "goal", "next", "T-001"], ["eaos", "rules", tid, "--paths", path], ["write", os.path.join(self.cwd, path), f"export const v = '{tid}'\n"],
                     ["eaos", "verify", tid, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran it: saw the value"],
                     ["eaos", "finish", tid]]
 
@@ -502,6 +531,9 @@ class TestRun(RunCase):
         log = self.log()
         self.assertEqual([x["argv"][1] for x in log[1:]], ["/agentic-os next", "/agentic-os next", "/agentic-os accept"])
         self.assertEqual(len({x["argv"][3] for x in log}), 4)             # a fresh session each
+        for x, tid in ((log[1], "T-002"), (log[2], "T-003")):             # the session is told to start its own item
+            self.assertIn(f"NEXT: {tid}", x["outs"][0])
+            self.assertIn("next: start it now", x["outs"][0])
         self.assertIn("Q-001 DONE: T-001 closed", out)
         self.assertIn("2 commits", out)
         self.assertIn("The goal is done.", out)

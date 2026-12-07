@@ -5500,7 +5500,8 @@ def goal_next_lines(gid, state, closed=None, brief=False):
         out += [f"  - {d} {_one_line(P['text'].get(d, '(not in the contract)'), 300)}" for d in i["honours"]]
     ctx = int((state.get("context") or {}).get("last") or 0)
     limit = int(cfg_n.get("goal_continue_below_tokens") or GOAL_CONTINUE_BELOW)
-    if os.environ.get("EAOS_QUEUE_ID"):
+    if os.environ.get("EAOS_QUEUE_ID") and os.environ.get("EAOS_QUEUE_ITEM") != i["task"]:
+        # the runner names the one item a session is for; any other item gets a session of its own
         out.append(f"next: stop here: the runner starts {i['task']} in a fresh session.")
     elif ctx > limit:
         out.append(f"next: stop here and tell the person: {i['task']} starts in a fresh chat (/agentic-os next). "
@@ -7506,6 +7507,17 @@ def cmd_ship(args):
         elif not isinstance(gate["changed"], dict):
             problems.append(f"git could not say what {t} changed when it closed")
         else:
+            # A file already changed when the task started holds work that is not the task's (the person's own
+            # edits), unless an earlier item of this same ship made that change.
+            base = gate.get("baseline") if isinstance(gate.get("baseline"), dict) else {}
+            before = set()
+            for k in ("dirty", "outside"):
+                if isinstance(base.get(k), dict):
+                    before.update(base[k])
+            mixed = sorted(f for f in gate["changed"] if f in before and f not in latest)
+            if mixed:
+                problems.append(f"{', '.join(mixed)} already held uncommitted changes when {t} started; a commit "
+                                f"would carry them with {t}'s change")
             work.append((t, s, gate["changed"]))
             latest.update(gate["changed"])      # a later item's record of a file is the one that holds
     every = sorted(latest)
@@ -7625,8 +7637,13 @@ def cmd_ship(args):
                                        f"would publish other local commits too")
             elif (_git("rev-list", "--count", f"{base}..refs/heads/{want}") or "").strip() != str(n) or not n:
                 allowed, why = set(), f"{want} does not hold exactly the commits ship made"
+            elif (_git("ls-remote", "--get-url", "origin") or "").strip() != \
+                    (_git("remote", "get-url", "--push", "origin") or "").strip():
+                allowed, why = set(), ("origin pushes to another address than the one whose grant was read "
+                                       "(pushurl or pushInsteadOf)")
     title = " ".join(str(state.get("title") or args.id).split())
-    push = ["git", "push", "-u", "origin", want]
+    # An explicit destination: a remote.origin.push mapping cannot send the branch somewhere else.
+    push = ["git", "push", "-u", "origin", f"refs/heads/{want}:refs/heads/{want}"]
     pr = ["gh", "pr", "create", "--base", default or "<default branch>", "--head", want, "--title", title,
           "--body-file", body_rel] + (["--draft"] if verdict != "verified" else [])
 
@@ -7857,6 +7874,13 @@ def _run_session(L, S, qdir, e, kind, prompt, resume, args, host, watch, cur):
     argv = L.host_argv(host, prompt, sid, bool(resume), args.model, args.permission_mode, not args.no_lean)
     env = dict(os.environ, EAOS_QUEUE_ID=e["id"])
     env.pop("EAOS_SESSION_ID", None)    # the host's hooks bind the session; an id here would rebind it on every `task new`
+    env.pop("EAOS_QUEUE_ITEM", None)
+    item = kind
+    if kind == "answer":        # a resumed session carries on the item it was started for
+        item = next((str(s.get("kind")) for s in reversed(e.get("sessions") or [])
+                     if isinstance(s, dict) and s.get("kind") != "answer"), "")
+    if item.startswith("item:"):
+        env["EAOS_QUEUE_ITEM"] = item.split(":", 1)[1]     # `goal next` in this session says: start this one
     rec = {"sid": sid, "kind": kind, "at": now_iso(), "turn": os.path.relpath(out_path, qdir),
            "responses": None, "cost": None, "ms": None}
     # Written before the host starts: a session that is killed or times out can still be resumed.
@@ -7873,6 +7897,9 @@ def _run_session(L, S, qdir, e, kind, prompt, resume, args, host, watch, cur):
             p = subprocess.Popen(argv, cwd=os.getcwd(), env=env, stdin=subprocess.DEVNULL, stdout=out,
                                  stderr=err, start_new_session=True)
         except OSError as x:
+            if not resume:
+                rec["sid"] = None   # never started, so there is nothing to resume
+                _q_save(qdir, e)
             return None, f"not started ({type(x).__name__})", out_path
         cur["p"] = p
         watch.pgid(p.pid)
