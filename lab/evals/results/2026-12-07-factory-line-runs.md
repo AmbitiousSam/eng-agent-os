@@ -68,3 +68,19 @@ Found:
   committed the change to a branch. The report is written before ship runs; under `eaos run` it
   contradicts the ship lines above it.
 - F2's lead also made its own branch (the prompt asks for one), so ship's branch is a second one.
+
+## F2 rerun on `310d1ba` (report knows the runner ships; second checker round reuses scratch)
+
+| Run | Score | Lead responses | Units | Tokens | Wall |
+|---|---|---|---|---|---|
+| F2 eaosrun2-lean | 8/8 (blind, adds 4 unit tests) | 30 | none | 2.67M | 21 min |
+| F2 eaosrun-lean | 8/8 | 12 | 2 checker runs | 2.46M | 10 min |
+
+- Report fix held: the report says the runner commits after it, and the runner's note follows.
+- Scratch reuse not exercised: no checker was required. The test check passed and the lead
+  looked at the page itself, so the checker-by-evidence rule let it close. The lead spent 13 of
+  its 35 tool calls on that look (8 `eaos see`, 5 seeding a throwaway database).
+- Same cost either way: the browser look moved from the checker to the lead and cost about the
+  same. Lead responses replay the whole context (2.39M of 2.54M was context read again), so a
+  long lead is as dear as two checkers. One run a cell; the 12-vs-30 response swing is within
+  the spread seen before (11 to 25+).
