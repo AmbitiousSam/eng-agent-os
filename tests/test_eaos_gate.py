@@ -2351,6 +2351,8 @@ class TestTiedByConventionAndSecondRound(GateCase):
         rc, first, err = self.finish()
         self.assertEqual(rc, 1, first + err)
         self.assertNotIn("second round", first)
+        self.assertIn("kept in .eaos/T-001/scratch/ (never committed)", first)
+        self.assertNotIn("reuse the last round's work", first)
         self.answer_checker()
         if failed:
             self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "failed",
@@ -2367,6 +2369,8 @@ class TestTiedByConventionAndSecondRound(GateCase):
         self.assertIn("failed: AC-1 (the list is empty when it should show three rows)", out)
         self.assertIn("changed since then: src/more.ts, src/new0.ts (see it: git diff ", out)
         self.assertIn("do not check the rest again from nothing", out)
+        self.assertIn("reuse the last round's work, do not build it again: its scratch scripts and pages in "
+                      ".eaos/T-001/scratch/", out)
         checker = self.state()["gate"]["checker"]
         self.assertEqual(checker["round"], 2)
         a, b = checker["since"]["tree"], checker["tree"]

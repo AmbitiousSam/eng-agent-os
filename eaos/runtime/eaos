@@ -6630,6 +6630,9 @@ def gate_begin(task_id, planned, learn=None, created=False):
     if already:
         lines.append(already)
     lines.append(f"when done: eaos finish {task_id}")
+    if re.match(r"^Q-\d+$", os.environ.get("EAOS_QUEUE_ID") or ""):
+        lines.append("started by `eaos run`: once this closes, the runner commits its files on a branch of their "
+                     "own (eaos ship) after your report. Do not commit, branch or offer to: say it will be on a branch.")
     less = []
     lines += apply_learn(R, X, repo, user, learn, task_id, problem, lessened=less)
     _rules_took_away(task_id, less)
@@ -7266,6 +7269,9 @@ def gate_run(args):
                 out.append(f"  this round: judge again what failed and whatever those changes touch. A verdict of "
                            f"the last round on something they do not touch stands and is on record "
                            f"(eaos verify {args.id} --require): do not check the rest again from nothing")
+            out.append(f"  reuse the last round's work, do not build it again: its scratch scripts and pages in "
+                       f".eaos/{args.id}/scratch/, its looks in .eaos/{args.id}/see/ (the failed evidence names the "
+                       f"look; run that same `eaos see` again against the fixed code)")
         if state.get("scenarios"):
             out.append(f"  scenarios: eaos scenario list {args.id} --for checker")
         out += [f"  board: eaos board view {args.id} --for checker",
@@ -7277,7 +7283,7 @@ def gate_run(args):
                                    for c in to_run) + ". Spend your effort on behaviour.")
         else:
             out.append("  checks the gate ran: none")
-        out += checker_bounds(len(files), ch.get("lines"), len(places))
+        out += checker_bounds(len(files), ch.get("lines"), len(places), args.id)
         if own:         # the CHK-1 and P-nnn forms below are the same call: this is for the ids they do not name
             out.append(f"  grade each criterion above, and each risk on the board (R-B-nnn), the same way: "
                        f"eaos verify {args.id} --criterion <id> --verdict verified|failed|blocked|not_reproducible|"
@@ -7333,7 +7339,7 @@ def gate_run(args):
         print(f"FLAG: rule {r['id']} has been waived {len(r['waived'])} times ({r.get('why')}). "
               f"Ask the human: keep it or remove it?")
 
-def checker_bounds(n_files, n_lines, n_places):
+def checker_bounds(n_files, n_lines, n_places, task_id=None):
     """Two lines of every checker's brief: how big the change is and how much checking that is
     worth, and that it uses what the repository has. One checker, given no bound, installed a DOM
     library and worked a test harness for 58 responses (3.9M tokens) on a change another checker
@@ -7343,8 +7349,10 @@ def checker_bounds(n_files, n_lines, n_places):
     return [f"  size of the change: {size}. Stay in proportion: aim for about {aim} commands in all, and read or "
             f"run several things in one command, never one a response.",
             "  use what the repository and this machine already have: install nothing (no npm i, pip install, "
-            "download or new tool). A short scratch script outside the repository that uses what is installed is "
-            "fine; a test harness you would have to build is not. What cannot be shown that way is "
+            "download or new tool). A short scratch script that uses what is installed is fine"
+            + (f", kept in .eaos/{task_id}/scratch/ (never committed) so a later round can reuse it"
+               if task_id else ", outside the repository")
+            + "; a test harness you would have to build is not. What cannot be shown that way is "
             "manual_confirmation_required: say what a person must try, and post what would make it runnable as a finding."]
 
 def _record_inline_verdicts(task_id, verdicts):
@@ -8034,6 +8042,9 @@ def cmd_run(args):
                     print("  " + ln)
                 if turn and turn.get("result"):
                     print(f"--- {e['id']} report ---\n{turn['result']}")
+                    if any(ln.startswith("SHIPPED") for ln in shipped):
+                        print(f"--- written before the runner shipped it: the change is committed on the branch "
+                              f"above, whatever the report says about committing ---")
                 continue
             if args.dry_run:
                 print(" ".join(L.host_argv(host or "claude", step[2], step[3] or "<new uuid>", bool(step[3]),

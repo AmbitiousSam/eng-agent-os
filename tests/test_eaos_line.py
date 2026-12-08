@@ -476,8 +476,11 @@ class TestRun(RunCase):
         self.assertIn("Q-001 DONE: T-001 closed verified", out)
         self.assertIn("SHIPPED LOCALLY", out)
         self.assertIn("It is fixed.", out)
+        self.assertIn("written before the runner shipped it", out)       # the report cannot contradict the ship
+        self.assertLess(out.index("It is fixed."), out.index("written before the runner shipped it"))
         self.assertIn("RUN FINISHED: 1 done", out)
         first = self.log()[0]
+        self.assertTrue(any("started by `eaos run`" in o for o in first["outs"]), first["outs"])   # the lead is told at the start
         self.assertEqual((first["queue"], first["codes"]), ("Q-001", [0, 0, 0]))
         self.assertEqual(first["argv"][:3], ["-p", "/agentic-os fix lonely", "--session-id"])
         self.assertIn("--strict-mcp-config", first["argv"])
