@@ -202,8 +202,7 @@ class TestSeeVerb(SeeCase):
         for bad in ([], ["--file", "site/index.html", "--url", "http://localhost:1/"],
                     ["--url", "http://example.com/"], ["--url", "ftp://localhost/x"], ["--file", outside],
                     ["--file", "site/index.html", "--serve", "true"], ["--file", "site/index.html", "--widths", "100"],
-                    ["--file", "site/index.html", "--step", "press Enter"], ["--file", "site/index.html", *many],
-                    ["--file", "site/index.html", "--timeout", "99"]):
+                    ["--file", "site/index.html", "--step", "press Enter"], ["--file", "site/index.html", *many]):
             rc, out, err = self.see(*bad)
             self.assertEqual(rc, 2, f"{bad}: {out}{err}")
             self.assertIn("see:", err)
@@ -232,6 +231,18 @@ class TestSeeVerb(SeeCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("cannot be cited", out)                              # it asserted nothing
         self.assertEqual(self.last()["see"]["asserted"], 0)
+
+        # out of range is clamped, said in one line, and the look goes on (a refusal cost a whole response)
+        rc, out, err = self.see("--file", "site/index.html", "--timeout", "99", "--wait", "500")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("--timeout 99 is outside 1 to 30, used 30", out)
+        self.assertIn("--wait 500 is outside 1 to 80, used 80", out)
+        rc, out, err = self.see("--file", "site/index.html", "--timeout", "0")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("--timeout 0 is outside 1 to 30, used 1", out)
+        self.assertEqual(len([ln for ln in out.splitlines() if "is outside" in ln]), 1, out)
+        rc, out, err = self.see("--file", "site/index.html")
+        self.assertNotIn("is outside", out)                                # in range: nothing said
 
         rc, out, err = self.see("--file", "site/index.html", "--step", "wait Welcome back", "--timeout", "1",
                                 mode="missing-text")
@@ -276,6 +287,17 @@ class TestSeeVerb(SeeCase):
         self.assertEqual(rc, 3, out + err)
         self.assertIn("ended (exit 3)", out)
         self.assertIn("boot failed", out)
+        self.assertNotIn("still starting", out)                            # a crash is a crash: no advice to wait
+
+        rc, out, err = self.see("--url", f"http://127.0.0.1:{port}/app", "--serve", "echo booting; sleep 30",
+                                "--wait", "1", "--widths", "375,1280", "--step", "wait Sign in")
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("did not answer in 1s", out)
+        self.assertIn("booting", out)
+        self.assertIn("The server was still starting", out)
+        self.assertIn("run_in_background", out)
+        self.assertIn(f"eaos see T-001 --url http://127.0.0.1:{port}/app --widths 375,1280 --step 'wait Sign in'", out)
+        self.assertNotIn("--serve", out.split("then look without --serve:")[1])   # the command to run has no --serve
 
         browser = self.env["EAOS_BROWSER"]
         self.env["EAOS_BROWSER"] = ""

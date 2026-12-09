@@ -4,10 +4,12 @@ the rest runs the real `eaos` in a throwaway git repository."""
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -235,7 +237,7 @@ class TestShip(LineCase):
         self.eaos("verify", gid, "--criterion", "A-1", "--verdict", "verified", "--evidence", "ran both: the change was seen")
         rc, out, err = self.eaos("finish", gid)
         self.assertIn(rc, (0, 3), out + err)
-        self.assertIn(f"ship {gid}", out)
+        self.assertIn(f"{EAOS} ship {gid}", out)
 
         start = self.gitout("branch", "--show-current")
         rc, out, err = self.ship(gid)
@@ -384,7 +386,7 @@ class TestQueue(LineCase):
             self.assertIn("the original ask", f.read())                   # never overwritten
         os.remove(bad)
         self.assertIn("queue is empty", self.q()[1])                      # done and dropped asks are not listed as work
-        self.assertIn("Q-003 queued (0 ahead of it)", self.q("add", "next thing")[1])
+        self.assertIn(f"Q-003 queued (0 ahead of it). Start: {EAOS} run", self.q("add", "next thing")[1])
 
         self.env["EAOS_QUEUE_ID"] = "Q-003"                               # what a runner's session does is stamped
         rc, out, err = self.eaos("task", "new", "queued work", "--kind", "goal")
@@ -499,10 +501,10 @@ class TestRun(RunCase):
         self.assertEqual(rc, 3, out + err)
         self.assertIn("RUN STOPPED: Q-002 waits on you: the session started no task", out)
         self.assertIn("Which colour?", out)
-        self.assertIn('eaos queue answer Q-002 "<your answer>"', out)
+        self.assertIn(f'{EAOS} queue answer Q-002 "<your answer>"', out)          # the path a person can type: no PATH entry is made
         self.assertEqual(self.run_queue()[0], 3)                          # asked again without an answer: the same stop
         self.assertEqual(len(self.log()), 2)                              # and no new session
-        self.eaos("queue", "answer", "Q-002", "blue")
+        self.assertIn(f"Start: {EAOS} run", self.eaos("queue", "answer", "Q-002", "blue")[1])
         rc, out, err = self.run_queue()
         self.assertEqual(rc, 0, out + err)
         resumed = self.log()[2]["argv"]
@@ -519,11 +521,20 @@ class TestRun(RunCase):
         rc, out, err = self.run_queue()                                   # a failed ask blocks the ones behind it
         self.assertEqual(rc, 1, out + err)
         self.assertIn("Q-003 failed", out)
-        self.assertIn("eaos queue drop Q-003", out)
+        self.assertIn(f"{EAOS} queue drop Q-003", out)
         self.assertEqual(len(self.log()), 4)
         self.eaos("queue", "drop", "Q-003")
 
-        self.write("stray.txt", "nobody's task\n")
+        self.write("handoff.md", "an editor's or a note's file\n")           # untracked: not an uncommitted product change
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("handoff.md", out)
+        self.assertIn("/agentic-os", out)
+        os.remove(os.path.join(self.cwd, "handoff.md"))
+        self.write("stray.txt", "tracked\n")
+        self.git("add", "stray.txt")
+        self.git("commit", "-q", "-m", "a tracked file")
+        self.write("stray.txt", "nobody's task\n")                       # a tracked file with changes does block
         before = self.queue_files()
         rc, out, err = self.run_queue("--dry-run")                        # a dry run says the wait and saves nothing
         self.assertEqual(rc, 3, out + err)
@@ -535,8 +546,9 @@ class TestRun(RunCase):
         self.assertEqual(rc, 3, out + err)
         self.assertIn("stray.txt", out)                                   # never start an ask on somebody's loose work
         self.assertNotIn("queue answer", out)                             # an answer cannot tidy the person's tree
-        self.assertIn("eaos queue drop Q-004", out)
-        os.remove(os.path.join(self.cwd, "stray.txt"))
+        self.assertIn(f"{EAOS} queue drop Q-004", out)
+        self.assertIn(f"then `{EAOS} run`", out)
+        self.git("checkout", "--", "stray.txt")
         self.eaos("queue", "answer", "Q-004")
 
         self.turns([{"sleep": 30, "silent": True}])
@@ -564,6 +576,47 @@ class TestRun(RunCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("Q-005 DONE", out)
 
+        # a signal ends the session; the next run resumes it with "Continue." instead of "started no task"
+        self.eaos("queue", "add", "signalled")
+        nxt = f"T-{int(tid[2:]) + 1:03d}"
+        self.turns([{"sleep": 30, "silent": True}, {"ops": self.work(nxt, "signalled", "src/sig.ts"), "result": "Resumed."}])
+        n_before = len(self.log())
+        p = subprocess.Popen([sys.executable, EAOS, "run", "--unattended"], cwd=self.cwd, env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(100):
+            if len(self.log()) > n_before:
+                break
+            time.sleep(0.2)
+        self.assertGreater(len(self.log()), n_before)
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 130, out + err)
+        self.assertIn(f'`{EAOS} run` resumes it with "Continue."', out)
+        killed = self.log()[-1]["argv"][3]
+        qfile = os.path.join(self.cwd, ".eaos", "queue", "Q-006.json")
+        with open(qfile) as f:
+            saved = f.read()
+        e = json.loads(saved)
+        self.assertEqual((e["status"], e["wait"], e["resume"]), ("waiting", "stopped", True))
+        e["sessions"][-1]["sid"] = None                                   # a session that never started is not resumed
+        with open(qfile, "w") as f:
+            json.dump(e, f)
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertNotIn("Continue.", out)
+        with open(qfile, "w") as f:
+            f.write(saved)
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"-p Continue. --resume {killed}", out)
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.log()[-1]["argv"][:4], ["-p", "Continue.", "--resume", killed])
+        self.assertIn("Q-006 DONE", out)
+        with open(qfile) as f:
+            e = json.load(f)
+        self.assertNotIn("resume", e)                                     # taken once: a later wait does not resume again
+        self.assertIsNone(e["wait"])
+
     def test_a_goal_stops_for_the_lock_then_runs_an_item_a_session(self):
         plan = os.path.join(os.path.realpath(self.tmp.name), "goal-plan.md")
         self.eaos("queue", "add", "let plans change and tell others")
@@ -572,6 +625,7 @@ class TestRun(RunCase):
         rc, out, err = self.run_queue()
         self.assertEqual(rc, 3, out + err)
         self.assertIn("the contract of T-001 waits for your yes", out)
+        self.assertIn(f"`{EAOS} goal lock T-001` and `{EAOS} run`", out)
         self.assertNotIn("queue answer", out)                             # a session cannot give the person's yes
         self.assertEqual(self.log()[0]["codes"], [0, 0, 1])               # the session could not lock it
         self.assertIsNone(self.state("T-001")["goal"].get("intent_sha"))
