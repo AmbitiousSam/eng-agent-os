@@ -3180,7 +3180,9 @@ def cmd_see(args):
             # timed out while the server process was still alive (a crash says "ended (exit n)" above)
             again = f"eaos see {args.id} --url {shlex.quote(url)}"
             if args.widths != "1280":
-                again += f" --widths {args.widths}"
+                again += f" --widths {shlex.quote(args.widths)}"
+            if getattr(args, "unit", None):
+                again += f" --unit {shlex.quote(args.unit)}"
             again += "".join(f" --step {shlex.quote(t)}" for t in (args.step or []))
             print(f"  The server was still starting. Start it yourself in the background "
                   f"({shlex.quote(args.serve)} with run_in_background), wait until it answers "
