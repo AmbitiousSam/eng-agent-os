@@ -71,6 +71,43 @@ def commit_message(state, verdict):
     return "\n".join([subject, ""] + body + ["", "EAOS-Task: %s (%s)" % (state["id"], verdict)])
 
 
+def joint_message(pairs):
+    """One commit for tasks that changed the same files: [(state, verdict)] -> the message, naming
+    every task. With one task it is commit_message."""
+    if len(pairs) == 1:
+        return commit_message(*pairs[0])
+    subject = "; ".join(" ".join(str(s.get("title") or s["id"]).split()) for s, _v in pairs)[:72]
+    body = []
+    for s, _v in pairs:
+        body += ["%s:" % s["id"]] + ["- %s [%s]" % _line(s, c)[:2] for c in _own(s)]
+    return "\n".join([subject, ""] + body + [""] + ["EAOS-Task: %s (%s)" % (s["id"], v) for s, v in pairs])
+
+
+def units(changed):
+    """Tasks that changed a file in common ship as one: {task: [paths]} -> lists of tasks, each in
+    the order given, the lists in the order of their first task. A task alone is a list of one."""
+    order = list(changed)
+    head = {t: t for t in order}
+
+    def top(t):
+        while head[t] != t:
+            t = head[t]
+        return t
+    first = {}
+    for t in order:
+        for p in changed[t] or ():
+            if p in first:
+                a, b = top(first[p]), top(t)
+                if a != b:
+                    head[max(a, b, key=order.index)] = min(a, b, key=order.index)
+            else:
+                first[p] = t
+    out = {}
+    for t in order:
+        out.setdefault(top(t), []).append(t)
+    return sorted(out.values(), key=lambda u: order.index(u[0]))
+
+
 def pr_body(state, verdict, asked, closing, checks, files, items=()):
     """asked: the asker's words (lines); closing: the report's closing lines; checks: check
     records; items: rows of a goal as (task, title, verdict, serves)."""
@@ -84,7 +121,7 @@ def pr_body(state, verdict, asked, closing, checks, files, items=()):
         out += ["", "## Needs a person before merge"]
         out += ["- %s: %s" % (c, crit[c].get("evidence")) for c in manual]
     if items:
-        out += ["", "## Items"] + ["- %s %s [%s] serves %s" % (t, ti, v, ", ".join(sv) or "-")
+        out += ["", "## Items"] + ["- %s %s [%s]%s" % (t, ti, v, "" if sv is None else " serves %s" % (", ".join(sv) or "-"))
                                    for t, ti, v, sv in items]
     out += ["", "## Checked"]
     chk = crit.get("CHK-1")

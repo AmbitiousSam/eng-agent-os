@@ -6888,7 +6888,9 @@ def gate_begin(task_id, planned, learn=None, created=False):
         rules = R.active_rules(repo, user)
         commits = X.recent_commits() if is_git else None
         history = [h for h in X.coupled(planned, commits) if h[1] not in planned][:5]
-        users, users_blind = X.users_of(planned) if is_git else ({}, True)
+        # blind here is for the writing line only: what code uses a .sh or .go file stays unknown
+        # (finish puts that file on the checker's list), and writing still names it by its path
+        users, users_blind = X.users_of(planned, writing=True) if is_git else ({}, True)
         reach = sorted({u for us in users.values() for u in us})
         shown, hidden = R.brief(rules, repo.get("critical"), planned, history,
                                 R.checks_for(repo, planned), _lead_budget(),
@@ -7959,6 +7961,21 @@ def _ship_stop(word, msg):
     print(_one_line(f"SHIP {word}: {msg}", 700))
     sys.exit(1)
 
+def _close_order(ids):
+    """Tasks in the order of their last close in runs.jsonl (by line, so two closes in one second keep
+    their order); a task with no close line goes last, in the order given."""
+    pos = {}
+    if os.path.isfile(runs_path()):
+        with open(runs_path(), encoding="utf-8") as f:
+            for n, raw in enumerate(f):
+                try:
+                    t = json.loads(raw).get("task")
+                except (ValueError, AttributeError):
+                    continue
+                if t in ids:
+                    pos[t] = n
+    return sorted(ids, key=lambda t: (pos.get(t, float("inf")), ids.index(t)))
+
 def cmd_ship(args):
     import shlex
     import shutil
@@ -7974,12 +7991,46 @@ def cmd_ship(args):
         _ship_stop("REFUSED", f"{args.id} is {st}" + (f", verdict {verdict}" if verdict else "")
                    + f". Only work that closed verified or conditional ships: {_me()} finish {args.id}")
     done = state.get("ship") if isinstance(state.get("ship"), dict) else {}
+    # A unit is kept on its first task's record: a rerun without --with still ships the whole unit.
+    kept = [t for t in done.get("together") or [] if isinstance(t, str)]
+    together = [t for t in dict.fromkeys((args.together or "").split(",") + kept) if t and t != args.id]
+    if done.get("with") and done["with"] != args.id:
+        _ship_stop("REFUSED", f"{args.id} shipped with {done['with']} on branch {done.get('branch')}, as one unit: "
+                              f"{_me()} ship {done['with']}")
+    is_goal = isinstance(state.get("goal"), dict)
+    if together and is_goal:
+        _ship_stop("REFUSED", f"{args.id} is a goal: its items ship with it, not --with. Nothing was committed.")
+    for t in together:      # tasks of one ask that changed a file in common ship as one unit, on one branch
+        if not re.fullmatch(r"T-\d+", t) or not os.path.isfile(state_path(t)):
+            _ship_stop("REFUSED", f"{t} is not a task here. Nothing was committed.")
+        s = load_state(t)
+        if s.get("goal") is not None:
+            _ship_stop("REFUSED", f"{t} is a goal or an item of one; it ships with its goal. Nothing was committed.")
+        st_t, v_t = goal_item_verdict(t)
+        if st_t != "closed" or v_t not in GOAL_OK_VERDICTS:
+            _ship_stop("REFUSED", f"{t} is {st_t}" + (f", verdict {v_t}" if v_t else "")
+                       + f". Only work that closed verified or conditional ships. Nothing was committed.")
+        was = s.get("ship") if isinstance(s.get("ship"), dict) else {}
+        if was and was.get("with") != args.id:
+            _ship_stop("REFUSED", f"{t} already shipped on branch {was.get('branch')}, not with {args.id}. "
+                                  f"Nothing was committed.")
+        if v_t != "verified":
+            verdict = v_t       # the PR is a draft when any task of the unit needs a person
     if done.get("pr"):
+        late = [t for t in together if (load_state(t).get("ship") or {}).get("with") != args.id]
+        if late:
+            _ship_stop("REFUSED", f"{args.id} already shipped on branch {done.get('branch')}: {done['pr']}. "
+                                  f"{', '.join(late)} was not part of it and cannot join a shipped unit: ship "
+                                  f"{'them' if len(late) > 1 else 'it'} on {'their' if len(late) > 1 else 'its'} own. "
+                                  f"Nothing was committed.")
         print(f"ALREADY SHIPPED: {args.id} on branch {done.get('branch')}: {done['pr']}")
         sys.exit(0)
-    is_goal = isinstance(state.get("goal"), dict)
-    ids = [i["task"] for i in state["goal"].get("items", [])] if is_goal else [args.id]
+    if is_goal:
+        ids = [i["task"] for i in state["goal"].get("items", [])]
+    else:   # in the order they closed: the last close that touched a file holds what the file must be
+        ids = _close_order([args.id] + together)
     states, work, latest, problems = {}, [], {}, []
+    befores = {}
     for t in ids:
         try:
             s = states[t] = load_state(t)
@@ -8001,12 +8052,22 @@ def cmd_ship(args):
             for k in ("dirty", "outside"):
                 if isinstance(base.get(k), dict):
                     before.update(base[k])
-            mixed = sorted(f for f in gate["changed"] if f in before and f not in latest)
+            befores[t] = before
+            mixed = [] if together else sorted(f for f in gate["changed"] if f in before and f not in latest)
             if mixed:
                 problems.append(f"{', '.join(mixed)} already held uncommitted changes when {t} started; a commit "
                                 f"would carry them with {t}'s change")
             work.append((t, s, gate["changed"]))
             latest.update(gate["changed"])      # a later item's record of a file is the one that holds
+    if together:
+        # One unit: a file one task found already changed is the other task's work when some task of the unit
+        # found it unchanged at its start. Changed before every one of them, it holds the person's work.
+        fresh = {f for t, _s, changed in work for f in changed if f not in befores[t]}
+        for t, _s, changed in work:
+            mixed = sorted(f for f in changed if f in befores[t] and f not in fresh)
+            if mixed:
+                problems.append(f"{', '.join(mixed)} already held uncommitted changes when {t} started; a commit "
+                                f"would carry them with {t}'s change")
     every = sorted(latest)
     body_rel = os.path.join(".eaos", args.id, "artifacts", "pr-body.md")
     seen = {}
@@ -8015,7 +8076,8 @@ def cmd_ship(args):
             if isinstance(c, dict) and c.get("cmd") and not c.get("unavailable"):
                 seen[c["cmd"]] = c
     rows = [(i["task"], i["title"], goal_item_verdict(i["task"])[1], i.get("serves") or [])
-            for i in state["goal"].get("items", [])] if is_goal else ()
+            for i in state["goal"].get("items", [])] if is_goal else \
+        [(t, states[t].get("title"), goal_item_verdict(t)[1], None) for t in ids if t in states] if together else ()
     os.makedirs(os.path.dirname(body_rel), exist_ok=True)
     with open(body_rel, "w", encoding="utf-8") as f:
         f.write(L.pr_body(state, verdict, ask_lines(state), closing_lines(args.id, state),
@@ -8073,7 +8135,14 @@ def cmd_ship(args):
         if rc != 0:
             _ship_stop("STOPPED", f"could not switch to {want}: {out}. Nothing was committed.")
         failed = None
-        for t, s, changed in todo:      # one commit a task, of its own paths only
+        # One commit a task, of its own paths only. Tasks shipped together that changed a file in common
+        # share one commit naming each of them: the file holds both changes and cannot be split.
+        by = {w[0]: w for w in todo}
+        groups = ([[by[t] for t in u] for u in L.units({w[0]: list(w[2]) for w in todo})] if together
+                  else [[w] for w in todo])
+        for group in groups:
+            t = ", ".join(w[0] for w in group)
+            changed = {f: h for w in group for f, h in w[2].items()}
             tracked = set((_git("--literal-pathspecs", "ls-files", "-z", "--", *changed) or "").split("\0"))
             files = sorted(f for f in changed if os.path.lexists(f) or f in tracked)
             sha = None
@@ -8084,7 +8153,8 @@ def cmd_ship(args):
                     break
                 rc, out = _git_w("diff", "--cached", "--quiet", "--", *files)
                 if rc == 1:
-                    rc, out = _git_w("commit", "-q", "-m", L.commit_message(s, goal_item_verdict(t)[1]), "--", *files)
+                    msg = L.joint_message([(w[1], goal_item_verdict(w[0])[1]) for w in group])
+                    rc, out = _git_w("commit", "-q", "-m", msg, "--", *files)
                     if rc != 0:
                         failed = f"git commit failed for {t}: {out}"
                         break
@@ -8094,12 +8164,13 @@ def cmd_ship(args):
                 elif rc != 0:       # could not look is not "already committed"
                     failed = f"git could not say whether anything of {t} is staged: {out}"
                     break
-            shipped.append(t)
-            if is_goal:
-                with task_lock(t):
-                    s2 = load_state(t)
-                    s2["ship"] = {"at": now_iso(), "branch": want, "commit": sha, "with": args.id}
-                    save_state(t, s2)
+            for w in group:
+                shipped.append(w[0])
+                if is_goal or w[0] != args.id:
+                    with task_lock(w[0]):
+                        s2 = load_state(w[0])
+                        s2["ship"] = {"at": now_iso(), "branch": want, "commit": sha, "with": args.id}
+                        save_state(w[0], s2)
         if args.stay and not failed:    # --stay: the tree keeps the verified change, on its branch
             back = f"you are on {want}, which holds the change; {start or head[:8]} is where you started"
         else:
@@ -8112,6 +8183,8 @@ def cmd_ship(args):
                 s2["ship"] = {"at": now_iso(), "branch": want, "from": done.get("from") or start or head,
                               "base": base, "commits": commits, "tasks": shipped, "stopped": failed,
                               "pushed": False, "pr": None}
+                if together:
+                    s2["ship"]["together"] = together
                 save_state(args.id, s2)
             _ship_stop("STOPPED", f"{failed}. {back}. What was committed before that stays on {want}. Fix that, "
                                   f"then run {_me()} ship {args.id} again: it commits the rest on {want}.")
@@ -8119,6 +8192,8 @@ def cmd_ship(args):
             s2 = load_state(args.id)
             s2["ship"] = {"at": now_iso(), "branch": want, "from": done.get("from") or start or head, "base": base,
                           "commits": commits, "pushed": False, "pr": None}
+            if together:
+                s2["ship"]["together"] = together
             save_state(args.id, s2)
             warroom_log(args.id, f"[{now_iso()}] SHIP branch={want} commits={len(commits)}")
     n = len(commits)
@@ -8355,6 +8430,19 @@ def _run_named_untracked(text):
             if said(p) or ("." in os.path.basename(p) and len(names[os.path.basename(p)]) == 1
                            and said(os.path.basename(p)))]
 
+def _run_units(L, tids):
+    """The closed tasks of one ask, grouped: tasks whose recorded changes share a file -> one list.
+    A task whose changes were not recorded stands alone, and ship says why it cannot go."""
+    changed = {}
+    for t in tids:
+        try:
+            gate = load_state(t).get("gate")
+        except SystemExit:
+            gate = None
+        got = gate.get("changed") if isinstance(gate, dict) else None
+        changed[t] = list(got) if isinstance(got, dict) else []
+    return L.units(changed)
+
 def _run_next(e, read_only=False):
     """What this ask needs now, read from disk -> ("session", kind, prompt, sid to resume or None)
     | ("wait", code, note) | ("closed", [tasks to ship], verdict words)."""
@@ -8561,8 +8649,10 @@ def cmd_run(args):
                 return 0
             if step[0] == "closed":
                 shipped = []
-                for tid in step[1]:
-                    r = subprocess.run(me + ["ship", tid], capture_output=True, text=True)
+                for unit in _run_units(L, step[1]):     # tasks that changed a file in common ship as one
+                    tid = unit[0]
+                    r = subprocess.run(me + ["ship", tid] + (["--with", ",".join(unit[1:])] if unit[1:] else []),
+                                       capture_output=True, text=True)
                     if r.returncode != 0:
                         return wait_on(e, "ship", f"{step[2]}, but {tid} was not committed: "
                                        + _one_line((r.stdout.strip().splitlines() or [r.stderr.strip()])[0], 300), turn)
@@ -8818,6 +8908,9 @@ def build_parser():
     p_ship.add_argument("--branch", default=None)
     p_ship.add_argument("--stay", action="store_true",
                         help="stay on the new branch after committing (by default ship goes back to the branch you were on)")
+    p_ship.add_argument("--with", dest="together", default=None,
+                        help="comma-separated closed tasks that changed a file in common with this one: all ship as "
+                             "one unit on this task's branch (`eaos run` uses it for the tasks of one ask)")
     p_ship.set_defaults(func=cmd_ship)
     p_q = sub.add_parser("queue", help="asks waiting for `eaos run`: list | add | answer | done | drop")
     p_q.add_argument("queue_cmd", nargs="?", default="list", choices=["list", "add", "answer", "done", "drop"])

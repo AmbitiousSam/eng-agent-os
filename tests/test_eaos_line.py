@@ -67,6 +67,20 @@ class TestLinePure(unittest.TestCase):
         self.assertEqual(L.parse_symref("ref: refs/heads/main\tHEAD\n"), (None, None))
         self.assertEqual(L.parse_symref(""), (None, None))
 
+    def test_tasks_that_share_a_file_are_one_unit_with_one_message(self):
+        self.assertEqual(L.units({"T-1": ["a", "b"], "T-2": ["c"], "T-3": ["b"], "T-4": ["c", "d"], "T-5": []}),
+                         [["T-1", "T-3"], ["T-2", "T-4"], ["T-5"]])
+        self.assertEqual(L.units({"T-1": ["a"], "T-2": ["b"], "T-3": ["b", "a"]}), [["T-1", "T-2", "T-3"]])
+        self.assertEqual(L.units({"T-1": ["a"], "T-2": ["b"]}), [["T-1"], ["T-2"]])
+        one = {"id": "T-1", "title": "one", "criteria_ids": ["AC-1"], "criteria_text": {"AC-1": "it works"},
+               "criteria": {"AC-1": {"verdict": "verified"}}}
+        two = dict(one, id="T-2", title="two")
+        self.assertEqual(L.joint_message([(one, "verified")]), L.commit_message(one, "verified"))
+        msg = L.joint_message([(one, "verified"), (two, "conditional")])
+        self.assertEqual(msg.splitlines()[0], "one; two")
+        self.assertIn("EAOS-Task: T-1 (verified)\nEAOS-Task: T-2 (conditional)", msg)
+        self.assertIn("T-2:\n- it works [verified]", msg)
+
     def test_the_commit_and_the_pr_text_say_what_was_proven(self):
         st = {"id": "T-012", "title": "Fix  login\nloop", "criteria_ids": ["AC-1", "AC-2", "CHK-1", "P-001"],
               "criteria_text": {"AC-1": "Login no longer loops", "AC-2": "Works on a phone"},
@@ -233,6 +247,56 @@ class TestShip(LineCase):
         self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "1")
         self.assertEqual(self.gitout("branch", "--show-current"), branch)
         self.assertIn("--stay", self.eaos("ship", "--help")[1])
+
+    def test_a_unit_never_carries_work_that_was_there_before_every_task_of_it(self):
+        self.write("src/shared.ts", "the person's draft\n")
+        t1, _ = self.done("first part", "src/shared.ts", {"src/shared.ts": "one\n"})
+        t2, _ = self.done("second part", "src/shared.ts", {"src/shared.ts": "one\ntwo\n"})
+        rc, out, err = self.ship(t1, "--with", t2)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"src/shared.ts already held uncommitted changes when {t1} started", out)
+        self.assertEqual(self.gitout("branch", "--list", "eaos/*"), "")
+
+    def test_a_unit_that_stopped_part_way_carries_on_as_the_whole_unit(self):
+        t1, _ = self.done("first part", "src/a.ts", {"src/a.ts": "a\n"})
+        t2, _ = self.done("second part", "src/c.ts", {"src/c.ts": "c\n"})
+        hook = os.path.join(self.cwd, ".git", "hooks", "pre-commit")     # the person's hook refuses one file
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\nif git diff --cached --name-only | grep -q c.ts; then echo 'no c.ts'; exit 1; fi\n")
+        os.chmod(hook, 0o755)
+        start = self.gitout("branch", "--show-current")
+        branch = f"eaos/{t1}-first-part"
+        rc, out, err = self.ship(t1, "--with", t2)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("git commit failed", out)
+        self.assertEqual(self.state(t1)["ship"]["together"], [t2])
+        os.remove(hook)
+        rc, out, err = self.ship(t1)                                      # as the stop said: no --with needed
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"on branch {branch}: 2 commits", out)
+        self.assertEqual(self.gitout("log", "--format=%s", f"{start}..{branch}").splitlines(),
+                         ["second part", "first part"])
+        self.assertEqual(self.state(t2)["ship"]["with"], t1)
+
+    def test_with_never_joins_a_shipped_unit_or_reships_a_task_of_one(self):
+        t1, _ = self.done("first part", "src/a.ts", {"src/a.ts": "a\n"})
+        t2, _ = self.done("second part", "src/b.ts", {"src/b.ts": "b\n"})
+        t3, _ = self.done("third part", "src/c.ts", {"src/c.ts": "c\n"})
+        self.assertEqual(self.ship(t1, "--with", t2)[0], 0)
+        rc, out, err = self.ship(t2, "--with", t3)                        # t2 shipped with t1: not again
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"shipped with {t1}", out)
+        st = self.state(t1)
+        st["ship"]["pr"] = "https://example.test/pr/1"                    # t1's unit is out, as a PR
+        self.put_state(t1, st)
+        rc, out, err = self.ship(t1, "--with", t2)                        # the same unit: already shipped
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("ALREADY SHIPPED", out)
+        rc, out, err = self.ship(t1, "--with", t3)                        # a task that was not part of it
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"{t3} was not part of it", out)
+        self.assertNotIn("ship", self.state(t3))
 
     def test_a_goal_ships_as_one_branch_with_a_commit_an_item(self):
         gid = self.eaos("task", "new", "Plans", "--kind", "goal", "--stakes", "internal")[1].strip().splitlines()[-1]
@@ -726,6 +790,59 @@ class TestRun(RunCase):
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("new_feature", out)
         self.assertIn("/agentic-os", out)
+
+    def two_on_one_file(self, order):
+        """One ask whose session makes T-001 and T-002, plain tasks that both edit src/shared.ts,
+        and T-001 alone edits src/a.ts. order "both-then-close": both edit, then both close;
+        "close-then-edit": T-001 closes before T-002 edits the file."""
+        shared = os.path.join(self.cwd, "src", "shared.ts")
+        new = [["eaos", "task", "new", "first part", "--brief", "--paths", "src/shared.ts,src/a.ts",
+                "--criterion", "AC-1: it works"],
+               ["eaos", "task", "new", "second part", "--brief", "--paths", "src/shared.ts",
+                "--criterion", "AC-1: it works"]]
+        one = [["write", shared, "export const a = 1\n"], ["write", os.path.join(self.cwd, "src", "a.ts"), "a\n"]]
+        two = [["write", shared, "export const a = 1\nexport const b = 2\n"]]
+        close = [["eaos", "finish", "T-001", "--verdict", self.OK], ["eaos", "finish", "T-002", "--verdict", self.OK]]
+        if order == "both-then-close":
+            return new[:1] + one + new[1:] + two + close
+        return new[:1] + one + close[:1] + new[1:] + two + close[1:]
+
+    def test_two_tasks_of_one_ask_that_edit_one_file_ship_together(self):
+        for order in ("both-then-close", "close-then-edit"):
+            with self.subTest(order=order):
+                self.tearDown()
+                self.setUp()
+                self.eaos("queue", "add", "two parts")
+                self.turns([{"ops": self.two_on_one_file(order), "result": "Both parts done."}])
+                start = self.gitout("branch", "--show-current")
+                rc, out, err = self.run_queue()
+                self.assertEqual(rc, 0, out + err + json.dumps(self.log()))
+                self.assertIn("Q-001 DONE: T-001 closed verified, T-002 closed verified", out)
+                branch = "eaos/T-001-first-part"
+                self.assertEqual(self.gitout("branch", "--list", "eaos/*").split(), [branch])   # one branch, one unit
+                with self.subTest("the branch holds both edits"):
+                    self.assertEqual(self.gitout("show", f"{branch}:src/shared.ts"),
+                                     "export const a = 1\nexport const b = 2")
+                    self.assertEqual(self.gitout("show", f"{branch}:src/a.ts"), "a")
+                self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "1")
+                self.assertEqual(self.gitout("log", "-1", "--format=%s", branch), "first part; second part")
+                msgs = self.gitout("log", "--format=%B", f"{start}..{branch}")
+                self.assertIn("EAOS-Task: T-001 (verified)", msgs)            # the shared file's commit names both
+                self.assertIn("EAOS-Task: T-002 (verified)", msgs)
+                self.assertEqual(self.state("T-002")["ship"]["with"], "T-001")
+                rc, out, err = self.eaos("ship", "T-002")                    # it shipped with T-001: not again alone
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("shipped with T-001", out)
+
+    def test_a_shared_file_changed_after_both_closes_is_still_refused(self):
+        self.eaos("queue", "add", "two parts")
+        ops = self.two_on_one_file("both-then-close")
+        ops.append(["write", os.path.join(self.cwd, "src", "shared.ts"), "the person's own edit\n"])
+        self.turns([{"ops": ops}])
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("changed since it was verified: src/shared.ts", out)
+        self.assertEqual(self.gitout("branch", "--list", "eaos/*"), "")      # nothing was committed
 
     def test_a_goal_stops_for_the_lock_then_runs_an_item_a_session(self):
         plan = os.path.join(os.path.realpath(self.tmp.name), "goal-plan.md")

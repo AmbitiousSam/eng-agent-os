@@ -704,6 +704,24 @@ class TestUsers(RepoCase):
         self.assertEqual(X.users_of(["Makefile"], self.d), ({}, False))
         self.assertEqual(X.users_of([], self.d), ({}, False))
 
+    def test_asked_for_writing_a_language_the_search_cannot_express_is_not_unknown(self):
+        self.commit("code", ("scripts/deploy.sh", "x\n"), ("tools/build.go", "package main\n"),
+                    ("README.md", "Ship with `scripts/deploy.sh`, build with `go run tools/build.go`.\n"))
+        both = ["scripts/deploy.sh", "tools/build.go"]
+        found = {"scripts/deploy.sh": ["README.md"], "tools/build.go": ["README.md"]}
+        self.assertEqual(X.users_of(both, self.d), (found, True))                # code users stay unknown
+        self.assertEqual(X.users_of(both, self.d, writing=True), (found, False))
+        self.assertEqual(X.users_of(["it's.sh"], self.d, writing=True), ({}, True))     # no name to search for
+        self.assertEqual(X.users_of(both, self.d, timeout=0.000001, writing=True), ({}, True))
+
+    def test_asked_for_writing_such_a_file_is_found_by_its_whole_name_not_its_stem(self):
+        # Writing that names another file of the same stem does not name this one.
+        self.commit("code", ("cmd/main.go", "package main\n"), ("scripts/deploy.sh", "x\n"),
+                    ("README.md", "Start at `src/main.ts`. Run `deploy`, or `scripts/deploy.py`.\nimport main\n"),
+                    ("docs/run.md", "Run `go run cmd/main.go`, then `./scripts/deploy.sh`.\n"))
+        self.assertEqual(X.users_of(["cmd/main.go", "scripts/deploy.sh"], self.d, writing=True),
+                         ({"cmd/main.go": ["docs/run.md"], "scripts/deploy.sh": ["docs/run.md"]}, False))
+
     def test_a_name_used_everywhere_makes_the_reach_unknown(self):
         self.commit("code", ("src/util.ts", "export {}\n"), ("src/rare.ts", "export {}\n"),
                     ("src/r.ts", "import x from './rare'\n"),

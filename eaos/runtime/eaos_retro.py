@@ -7,11 +7,13 @@ are counted beside it; "could not look" is never "nothing"; nothing here judges 
 stdlib only."""
 import json
 import re
+import shlex
 
 DUE = 10            # closed tasks since the last retro before one is said to be due
 NOISE = 1.5         # at one run a task, a cost change under this factor is not a finding
 QUIET_AFTER = 10    # gated tasks a rule must have had the chance to apply to before "in scope of none" is said
 NAMES = 5           # how many ids or paths a line names before it counts the rest
+LEFT_AFTER = 3      # tasks that left a piece of writing before the retro names it and prints a note lesson
 _ISO = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 PASS = ("verified", "conditional-manual")
 
@@ -126,7 +128,7 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
                     "run": sum(n for n, _ in run.values()), "answers": sum(a for _, a in run.values())}
 
     # refused before the person saw it
-    by, kinds, unrecorded, refused_rule = {}, {}, [], {}
+    by, kinds, unrecorded = {}, {}, []
     for t in inwin:
         if not isinstance(t.get("caught"), list):
             unrecorded.append(t["id"])
@@ -139,9 +141,6 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
             for k in c.get("kinds") or ["kind not kept"]:
                 kinds.setdefault(who, {})
                 kinds[who][k] = kinds[who].get(k, 0) + 1
-                m = re.match(r"^rule (\S+)", str(k))
-                if m:
-                    refused_rule[m.group(1)] = refused_rule.get(m.group(1), 0) + 1
     s["caught"] = {"by": by, "kinds": kinds, "unrecorded": unrecorded,
                    "tasks": sum(1 for t in inwin if t.get("caught"))}
     s["lead_edits"] = {t["id"]: t["lead_edits_refused"] for t in inwin if t.get("lead_edits_refused")}
@@ -150,8 +149,20 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
     s["gated"] = len(gated)
     s["checker"] = sum(1 for t in gated if (t["gate"].get("checker") or {}).get("required"))
 
-    # rules: per rule, where it was in scope, what it refused, how often it was waived
+    # rules: per rule, where it was in scope, what it refused, how often it was waived. All three are
+    # counted over one window: the closed tasks that recorded the rules in scope (`rules_seen`), closed
+    # since the rule was learned, not since the last retro: a rule is judged on all it has seen. Tasks
+    # that did not record the rules are said apart, never as zero: closed by an older build (gated,
+    # nothing kept) or closed without the gate (no start call, so no rule was ever in scope).
     with_scope = [t for t in closed if isinstance(t.get("gate"), dict) and isinstance(t["gate"].get("rules_seen"), list)]
+    s["rules_counted"] = len(with_scope)
+    s["rules_ungated"] = sum(1 for t in closed if t not in with_scope
+                             and not (isinstance(t.get("gate"), dict) and t["gate"].get("on")))
+    s["rules_outside"] = len(closed) - len(with_scope) - s["rules_ungated"]
+
+    def refusals(t, rid):
+        return sum(1 for c in t.get("caught") or [] if isinstance(c, dict)
+                   for k in c.get("kinds") or [] if (re.match(r"^rule (\S+)", str(k)) or [None, None])[1] == rid)
     rows, undated = [], 0
     for r in rules:
         if not isinstance(r, dict) or not isinstance(r.get("id"), str):
@@ -160,11 +171,14 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
         if not isinstance(at, str):
             undated += 1
         since = [t for t in with_scope if isinstance(at, str) and str(t["ep"].get("closed")) >= at]
-        waived = [w for w in r.get("waived") or [] if isinstance(w, dict)]
+        ids = {t["id"] for t in since}
+        every = [w for w in r.get("waived") or [] if isinstance(w, dict)]
+        waived = [w for w in every if w.get("task") in ids]
         rows.append({"id": r["id"], "form": r.get("form"),
                      "in_scope": sum(1 for t in since if r["id"] in t["gate"]["rules_seen"]),
-                     "chances": len(since), "refused": refused_rule.get(r["id"], 0), "waived": len(waived),
-                     "reasons": [str(w.get("reason") or "")[:60] for w in waived[-2:]], "kept": bool(r.get("kept"))})
+                     "chances": len(since), "refused": sum(refusals(t, r["id"]) for t in since),
+                     "waived": len(waived), "waived_all": len(every),
+                     "reasons": [str(w.get("reason") or "")[:60] for w in every[-2:]], "kept": bool(r.get("kept"))})
     s["rules"] = rows
     s["rules_undated"] = undated
 
@@ -253,23 +267,39 @@ def lines(s, me="eaos"):
             out.append(f"lead edits past the allowance: {sum(s['lead_edits'].values())} ({_some(sorted(s['lead_edits']))})")
         if s["gated"]:
             out.append(f"checker: asked for on {s['checker']} of {s['gated']} gated task(s)")
+        said = False
         for r in s["rules"]:
-            if r["waived"] >= 2 and not r["kept"]:
-                out.append(f"  rule {r['id']} ({r['form']}): waived {r['waived']} time(s), refused {r['refused']}, in "
-                           f"scope of {r['in_scope']} of {r['chances']} task(s); last reasons: {'; '.join(r['reasons'])}. "
+            if r.get("waived_all", r["waived"]) >= 2 and not r["kept"]:
+                said = True
+                out.append(f"  rule {r['id']} ({r['form']}), since it was learned: waived {r['waived']} time(s), refused {r['refused']}, in "
+                           f"scope of {r['in_scope']} of {r['chances']} task(s)"
+                           + (f" ({r['waived_all']} waivers in all)" if r.get("waived_all", 0) > r["waived"] else "")
+                           + f"; last reasons: {'; '.join(r['reasons'])}. "
                            f"Keep it: {me} learn '{{\"op\":\"keep\",\"id\":\"{r['id']}\"}}'  remove it: {me} learn "
                            f"'{{\"op\":\"remove\",\"id\":\"{r['id']}\"}}'")
             elif r["chances"] >= QUIET_AFTER and not r["in_scope"]:
+                said = True
                 out.append(f"  rule {r['id']} ({r['form']}): in scope of none of the {r['chances']} gated task(s) "
                            f"closed since it was learned. Its scope may be wrong, or it is no longer needed: "
                            f"{me} rules, then {me} learn '{{\"op\":\"remove\",\"id\":\"{r['id']}\"}}'")
+        apart = [f"{n} {why}" for n, why in ((s.get("rules_outside"), "closed by an older build"),
+                                             (s.get("rules_ungated"), "closed without the gate")) if n]
+        if said and apart:
+            out.append(f"  rules: counted over the {s.get('rules_counted', 0)} closed task(s) that recorded the "
+                       f"rules in scope; not counted: {', '.join(apart)}")
         if s["rules_undated"]:
             out.append(f"  {s['rules_undated']} rule(s) carry no date, so nothing is said of how often they applied")
-        if s["docs"]:
-            out.append("living writing that named a change and was left as it was, where no checker looked: "
-                       + _some(f"{p} {n} task(s)" for p, n in s["docs"]) + ". To have it read each time: "
-                       + me + " learn '{\"form\":\"note\",\"scope\":[\"<the code>\"],\"text\":\"<the file> names "
-                       "this: read it when this changes\",\"why\":\"<one line>\"}'")
+        often = [(p, n) for p, n in s["docs"] if n >= LEFT_AFTER]
+        rest = len(s["docs"]) - len(often)
+        if often:
+            lesson = json.dumps({"form": "note", "scope": ["<the code>"],
+                                 "text": f"{often[0][0]} names this: read it when this changes", "why": "<one line>"},
+                                separators=(",", ":"), ensure_ascii=False)
+            out.append(f"living writing left as it was by {LEFT_AFTER} or more task(s), where no checker looked. "
+                       f"To have it read each time: {me} learn {shlex.quote(lesson)}. Left: " + _some(f"{p} {n} task(s)" for p, n in often)
+                       + (f"; {rest} more left by fewer than {LEFT_AFTER} task(s)" if rest else ""))
+        elif rest:
+            out.append(f"writing left by fewer than {LEFT_AFTER} task(s) each, where no checker looked: {rest}")
         if s["docs_blind"]:
             out.append(f"  whether writing was left could not be looked at for {s['docs_blind']} task(s)")
         now, was = s["cost"], s["cost_before"]

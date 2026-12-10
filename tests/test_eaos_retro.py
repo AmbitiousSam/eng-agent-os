@@ -65,6 +65,32 @@ class TestWritingThatNamesAChange(RetroCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual([ln for ln in out.splitlines() if "was not changed" in ln], [])   # said once
 
+    def test_writing_that_names_a_shell_script_or_a_go_file_is_named_too(self):
+        # Their imports are not searched for, so code that uses them stays unknown; writing names
+        # them by path all the same, and the name search finds it as it does for a .ts file.
+        self.write("scripts/deploy.sh", "#!/bin/sh\necho deploy\n")
+        self.write("tools/build.go", "package main\n")
+        says = "Ship with `scripts/deploy.sh`; build with `go run tools/build.go`.\n"
+        self.write("README.md", "# App\n" + says)
+        self.write("notes/2026-11-02.md", "Session note. " + says)
+        self.commit("docs")
+        self.write("README.md", "# App\n\nMore.\n" + says)
+        self.commit("the readme is kept current")
+        for path in ("scripts/deploy.sh", "tools/build.go"):        # T-001, then T-002
+            with self.subTest(path=path):
+                out = self.start(paths=path)
+                line = [ln for ln in out.splitlines() if "writing that names these paths" in ln]
+                self.assertEqual(len(line), 1, out)
+                self.assertNotIn("could not be searched", line[0])
+                self.assertIn("README.md", line[0])
+                self.assertIn("1 older note", line[0])
+
+        self.write("tools/build.go", "package main\n// changed\n")
+        rc, out, err = self.finish("--verdict", self.OK, tid="T-002")
+        self.assertEqual(rc, 1, out + err)      # what uses a Go file is unknown: the checker looks
+        self.assertIn("README.md (names build.go; not changed, may be out of date)",
+                      " ".join(self.places(out)), out)
+
 
 class TestWhatACatchIs(unittest.TestCase):
     def test_a_catch_keeps_what_kind_of_thing_refused_it(self):
@@ -133,7 +159,7 @@ class TestRetroPure(unittest.TestCase):
              "cost": {"total": 90000000, "lead_responses": 900, "exact": False}},   # part of its run unmeasured
             {"id": "T-005", "ep": None}, {"id": "T-006", "ep": None, "unread": True}]
         rules = [{"id": "R-002", "form": "forbid", "source": {"at": "2026-11-01T00:00:00"},
-                  "waived": [{"reason": "generated file"}, {"reason": "test only"}]},
+                  "waived": [{"task": "T-002", "reason": "generated file"}, {"task": "T-004", "reason": "test only"}]},
                  {"id": "R-003", "form": "note"}]
         s = M.summarize(tasks, rules, None, 4, skipped=1, queue=[{"status": "waiting", "wait": "lock"}],
                         problems=["the ledger could not be read"])
@@ -148,8 +174,8 @@ class TestRetroPure(unittest.TestCase):
                      "not counted for 1 task(s)", "refused before the person saw it: 2 time(s) in 1 task(s); not recorded for 1",
                      "  gate 1: check lint 1, rule R-002 (forbid) 1", "  checker 1: kind not kept 1",
                      "lead edits past the allowance: 2 (T-002)", "checker: asked for on 2 of 3 gated task(s)",
-                     "rule R-002 (forbid): waived 2 time(s), refused 1", "E learn '{\"op\":\"keep\",\"id\":\"R-002\"}'",
-                     "1 rule(s) carry no date", "README.md 1 task(s)", "could not be looked at for 1 task(s)",
+                     "rule R-002 (forbid), since it was learned: waived 2 time(s), refused 1", "E learn '{\"op\":\"keep\",\"id\":\"R-002\"}'",
+                     "1 rule(s) carry no date", "writing left by fewer than 3 task(s) each, where no checker looked: 1","could not be looked at for 1 task(s)",
                      "cost: median 2.00M tokens and 20 lead response(s) a task (2 measured); nothing earlier",
                      "not measured for 2 task(s)", "queue: 1 lock", "open: 1 task(s): T-005", "could not read: T-006",
                      "1 line(s) of runs.jsonl", "could not look: the ledger could not be read"):
@@ -173,6 +199,66 @@ class TestRetroPure(unittest.TestCase):
         text = "\n".join(M.lines(s))
         self.assertIn("rule R-009 (together): in scope of none of the 20 gated task(s)", text)
         self.assertIn("the 10 before: 1.00M and 10: up 2.0 times", text)
+
+    def test_writing_is_listed_once_three_tasks_left_it_and_the_note_lesson_comes_first(self):
+        def task(n, left):
+            return {"id": f"T-00{n}", "ep": ep(f"T-00{n}", n), "caught": [],
+                    "gate": {"on": True, "rules_seen": [], "docs_left": left}}
+        tasks = [task(1, ["README.md", "docs/api.md"]), task(2, ["README.md", "docs/api.md"]),
+                 task(3, ["README.md", "HOOKS.md"]), task(4, ["README.md"])]
+        text = [l for l in M.lines(M.summarize(tasks, [], None, 4), "E") if "writing" in l]
+        self.assertEqual(len(text), 1, text)
+        line = text[0]
+        self.assertIn("README.md 4 task(s)", line)
+        self.assertNotIn("docs/api.md", line)                                    # left by two tasks: counted, not named
+        self.assertNotIn("HOOKS.md", line)
+        self.assertIn("2 more left by fewer than 3 task(s)", line)
+        lesson = line.index("E learn '{\"form\":\"note\"")
+        self.assertLess(lesson, line.index("README.md 4 task(s)"))               # the lesson is printed first
+        self.assertIn("\"text\":\"README.md names this: read it when this changes\"", line)
+
+        few = [task(1, ["README.md"]), task(2, ["README.md"])]
+        text = "\n".join(M.lines(M.summarize(few, [], None, 2), "E"))
+        self.assertNotIn("form\":\"note", text)                                  # under three tasks: no lesson
+        self.assertIn("writing left by fewer than 3 task(s) each, where no checker looked: 1", text)
+
+    def test_a_rules_counts_are_over_one_window_the_tasks_that_recorded_the_rules_in_scope(self):
+        # T-001..T-003 closed by an older build: no rules_seen, but each was refused by R-002 and
+        # waived it. T-004 and T-005 recorded the rules in scope. The last retro came after T-004.
+        old = [{"id": f"T-00{n}", "ep": ep(f"T-00{n}", n - 1, closed=f"2026-12-0{n}T10:00:00"),
+                "caught": [{"by": "gate", "what": "x", "kinds": ["rule R-002 (forbid)"]}], "gate": {"on": True}}
+               for n in (1, 2, 3)]
+        new = [{"id": "T-004", "ep": ep("T-004", 3, closed="2026-12-04T10:00:00"),
+                "caught": [{"by": "gate", "what": "y", "kinds": ["rule R-002 (forbid)"]}],
+                "gate": {"on": True, "rules_seen": ["R-002"]}},
+               {"id": "T-005", "ep": ep("T-005", 4, closed="2026-12-05T10:00:00"), "caught": [],
+                "gate": {"on": True, "rules_seen": ["R-002"]}}]
+        rules = [{"id": "R-002", "form": "forbid", "source": {"at": "2026-11-01T00:00:00"},
+                  "waived": [{"task": t, "reason": "generated file"} for t in ("T-001", "T-002", "T-003", "T-005")]}]
+        # T-006 closed after recording began, without the gate (no start call): not "before that".
+        late = [{"id": "T-006", "ep": ep("T-006", 5, closed="2026-12-06T10:00:00"), "caught": [], "gate": None}]
+        s = M.summarize(old + new + late, rules, {"count": 4, "at": "2026-12-04T12:00:00"}, 6)
+        r = s["rules"][0]
+        self.assertEqual((r["in_scope"], r["chances"], r["refused"], r["waived"]), (2, 2, 1, 1))
+        self.assertEqual((r["waived_all"], s["rules_outside"], s["rules_ungated"]), (4, 3, 1))
+        text = "\n".join(M.lines(s, "E"))
+        # the rule line spans every task since the rule was learned, not the retro's window, and says so
+        self.assertIn("rule R-002 (forbid), since it was learned: waived 1 time(s), refused 1, in scope of 2 of 2 "
+                      "task(s)", text)
+        self.assertIn("(4 waivers in all)", text)
+        self.assertIn("rules: counted over the 2 closed task(s) that recorded the rules in scope; not counted: "
+                      "3 closed by an older build, 1 closed without the gate", text)
+
+    def test_the_note_lesson_is_a_command_that_pastes_whatever_the_path(self):
+        import shlex
+        def task(n):
+            return {"id": f"T-00{n}", "ep": ep(f"T-00{n}", n), "caught": [],
+                    "gate": {"on": True, "rules_seen": [], "docs_left": ["docs/what's \"new\"\\.md"]}}
+        line = [l for l in M.lines(M.summarize([task(1), task(2), task(3)], [], None, 3), "E") if "writing" in l][0]
+        cmd = line[line.index("E learn "):line.index(". Left: ")]
+        argv = shlex.split(cmd)
+        self.assertEqual(argv[:2], ["E", "learn"])
+        self.assertEqual(json.loads(argv[2])["text"], "docs/what's \"new\"\\.md names this: read it when this changes")
 
     def test_the_checker_share_is_said_only_over_tasks_measured_whole(self):
         def cost(total, checker, exact=True):

@@ -853,7 +853,7 @@ def _search_plan(f, cwd):
     return name, kinds, known
 
 
-def users_of(files, cwd=None, timeout=10):
+def users_of(files, cwd=None, timeout=10, writing=False):
     """Files that refer to a changed file by name, found without a parser.
 
     -> ({changed file: [user paths]}, unknown)
@@ -870,11 +870,18 @@ def users_of(files, cwd=None, timeout=10):
     MAX_USERS files, a failed lookup, or the time budget `timeout` (seconds, for the whole
     call) running out. What was found is still returned. This is a name search: it misses
     dynamic and indirect use, and can match an unrelated file of the same name.
+
+    writing=True asks only after the writing among the users: a changed file's language then
+    does not make the answer unknown, since a README names deploy.sh or build.go by its path as
+    it names a .ts file. Such a file is then looked for by its whole name, as a quoted path:
+    writing that names main.ts or `main` does not name main.go. Every other reason still does.
     """
     cwd = cwd or os.getcwd()
     users, unknown, plans = {}, False, []
     for f in files:
         name, kinds, known = _search_plan(f, cwd)
+        if writing and not known and name is not None:     # its stem's characters were already checked
+            name, kinds, known = os.path.basename(os.path.normpath(f)), ["path"], True
         unknown = unknown or not known
         if name is not None:
             plans.append((f, os.path.normpath(f), name,

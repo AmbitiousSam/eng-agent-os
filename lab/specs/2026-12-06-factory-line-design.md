@@ -190,6 +190,14 @@ and adds no lead response. Nothing is added to the front door (7,989 of 8,000 by
   this task's is refused. When the default branch cannot be told, nothing is pushed.
 - A pushed branch whose PR could not be opened is exit 0 with the command printed.
 - Conditional work opens a draft PR. An item of a goal ships with its goal.
+- `--with T-a,T-b`: plain tasks that changed a file in common ship as one unit on the first task's
+  branch. Tasks linked by a shared file share one commit naming each task; the rest get one commit
+  a task. Each file must hash as the last close (in `runs.jsonl` order) that touched it recorded. A
+  file one task found already changed counts as the unit's only when another task of the unit found
+  it unchanged at its start; changed before all of them, it is refused as the person's. The other
+  tasks record `ship.with`, and `ship` of one of them alone or with `--with` is refused. The first
+  task keeps the unit (`ship.together`), so a rerun after a stop ships the whole unit without
+  `--with`. A shipped unit takes no new task: `--with` a task that was not part of it is refused.
 - `finish` prints one line addressed to the person: `for the person: eaos ship T-n ...`.
 
 **Not built:** merge, auto-merge, deploy, tag, force-push, rebase, another remote than `origin`, another
@@ -216,7 +224,8 @@ forge than GitHub through `gh`.
   session with `/agentic-os next`; the last step gets `/agentic-os accept`.
 - A queued session cannot lock a contract (`goal lock` exits 1 under `EAOS_QUEUE_ID`), and the Stop rule
   never holds it: the runner starts the next item fresh at 20k.
-- An ask is done when every task it stamped closed with a pass. Then the runner runs `eaos ship`.
+- An ask is done when every task it stamped closed with a pass. Then the runner runs `eaos ship`: once
+  a task, or once for each group of its tasks whose recorded changes share a file (`ship --with`).
 - The run stops at the first ask that waits or failed, prints the turn's last message, and names three
   ways on: `queue answer`, `queue done --reason`, `queue drop`. A failed ask blocks the queue.
 - An answer resumes the last session. The session id is recorded before the host starts.
@@ -249,11 +258,14 @@ nobody, the checker read "uses" for a document, and nothing counted how often wr
 
 - Start call: one line naming writing that names the planned paths **and has changed in at least two of
   the last 300 commits**. The rest is a count. It is kept in `gate.applies`, so the builder's brief has it.
+  A file whose imports the search cannot express (`.sh`, `.go`) is looked for here by its whole name as
+  a quoted path, so writing that names `main.ts` does not count as naming `main.go`.
 - `finish` with no checker: records `gate.docs_left` and says once, as a fact for the report, which
   living writing names a changed file and was left.
 - With a checker: the document is already a place; its reason now reads "names X; not changed, may be
   out of date". Nothing is recorded as left, because somebody judged it.
-- `eaos retro` lists writing left by three or more tasks and prints a `note` lesson first.
+- `eaos retro` lists writing left by three or more tasks and prints a `note` lesson first, quoted for the
+  shell whatever the path holds.
 - This repository's own drift is fixed (`HOOKS.md` hook count, binder wording, fail-closed table).
 
 **Not built:** an instruction to edit documents at finish (it cost lead edits and could force a
@@ -269,7 +281,9 @@ checker), a README convention, writing in the "beside" list, a prose-path search
   (`gate.rules_seen`), prompts and the ask id at close, an `abandoned` mark on the episode.
 - `eaos retro [--all] [--json]`: a zero-token summary over `.eaos`. Closed verdicts, prompts a person
   typed (by ask, not by task), refusals by who and kind, checker share of tokens against how often it
-  refused, per rule: in scope, refused, waived; writing left; looks not taken; queue waits by kind;
+  refused, per rule: in scope, refused, waived (all three over the tasks closed since the rule was
+  learned that recorded the rules in scope, not the retro's window, and the line says so; closed tasks
+  outside that are counted apart: by an older build, or without the gate); writing left; looks not taken; queue waits by kind;
   cost against the tasks before.
 - The window is marked by position in `runs.jsonl`, not by time. A bad `closed` value goes on
   `could not read`. An amended close is not a new close.
