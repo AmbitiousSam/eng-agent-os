@@ -2008,6 +2008,43 @@ class TestSingleVerdictAuthority(EaosTestCase):
                              "command frontmatter pins a model while routing says inherit")
 
 
+    def test_checker_carries_the_verdict_rules_and_is_not_handed_the_checklist(self):
+        # The checker read checklists/verdict.md (6.2k chars) and replayed it on every response. The
+        # rules a checker uses live in its own definition, word for word; nobody hands it the checklist.
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        def read(*p):
+            with open(os.path.join(root, "eaos", *p)) as f:
+                return f.read()
+        checker = " ".join(read("agents", "eaos-checker.md").split())
+        verdict = " ".join(read("checklists", "verdict.md").split())
+        for rule in ("Evidence is mandatory for every pass, not only for fails",
+                     "a log line is a log line",
+                     "a snapshot change invalidates all prior check evidence",
+                     "that is a spec bug (untestable criterion) and it blocks approval",
+                     "`verified`: the criterion executed and the cited evidence shows it holds.",
+                     "`manual_confirmation_required`: only a human can run it and it has not been run.",
+                     "A superseded criterion is dropped and graded under its successor. It is not a pass.",
+                     "the rehearsal record, a real dispatch, a real deploy of the smallest unit into a scoped target",
+                     "the runtime refuses evidence shared between scenarios",
+                     "(mutation check); say which mutation",
+                     "it is no longer a holdout. Say so in the report.",
+                     "a risk is tested or honestly deferred, never filed",
+                     "say in the evidence how it does",
+                     "WHAT / EVIDENCE / WHY / FIX DIRECTION / VERIFY, never a raw dump",
+                     "Never grade your own fix.",
+                     "`verified` requires `--check`",
+                     "what the asker would have expected",
+                     "0 is APPROVE, 3 is CONDITIONAL",
+                     "`synth`, `diff`, `lint`, `grep` and a green type-check prove shape, not behaviour.",
+                     "A quiet linter is not evidence of the work the rule exists for."):
+            self.assertIn(rule, checker)
+        self.assertIn("WHAT / EVIDENCE / WHY / FIX DIRECTION / VERIFY", verdict)   # kept for the lead
+        self.assertNotIn("verdict.md", checker)
+        self.assertNotIn("verdict.md", read("agentic-os.md"))
+        self.assertNotIn("whole brief, with checklists/verdict.md", read("runtime", "eaos"))
+        self.assertLessEqual(len(read("agentic-os.md").encode("utf-8")), 8000)
+
+
 class TestRiskRegistry(EaosTestCase):
     """v4 review 2, finding 1: one verdict function guarantees agreement, not correctness.
     The registry it trusts must not miss a protocol-shaped risk."""

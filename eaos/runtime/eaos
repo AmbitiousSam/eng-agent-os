@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -2813,6 +2814,7 @@ UNIT_KINDS = ("build", "edit", "read", "map", "check")
 WRITING_KINDS = ("build", "edit")      # the kinds that edit product files and hold the pen
 MAX_UNIT_ASKS = 2
 CHECKER_AIM_BASE, CHECKER_AIM_MAX = 10, 40      # the checker's aim, in commands: base + files + half the places
+CHECKER_AIM_SINCE_BASE = 4      # a later round's: base + files changed since + items failed + places asked again
 MAX_BRIEF_TOKENS = 1000     # a unit's brief, in characters / 4 (the front door's measure): over it, a note
 REFUSE_BRIEF_TOKENS = 1500  # over this it is refused. A refusal costs the lead a whole response; a note does not
 # After a builder's READY the lead proves nothing before `finish`: where a checker runs, the lead's
@@ -2969,7 +2971,8 @@ def cmd_check(args):
             rec.update({"cmd": args.cmd, "exit": code, "snapshot_before": before,
                         "snapshot_after": after, "stable": before == after,
                         "output_ref": os.path.relpath(ref), "unavailable": False,
-                        "reason": None})
+                        "reason": None, "argv": _check_argv(args.id, args.category, args.cmd, args.unit,
+                                                            args.timeout)})
             passed = code == 0
         state.setdefault("checks", []).append(rec)
         save_state(args.id, state)
@@ -2989,6 +2992,118 @@ def cmd_check(args):
     print(f"{'OK' if passed else 'CHECK FAILED'}: {args.category} exit={rec['exit']} "
           f"snapshot={snapshot_short(rec['snapshot_before'])} log={rec['output_ref']}")
     sys.exit(0 if passed else 1)
+
+SEE_TYPED_KEPT = "<the text typed then>"     # what was typed is never kept, in the record or a command to run again
+SEE_SECRET_KEPT = "<the value set then>"     # nor a secret set in --serve or a password in a URL
+# NAME=value where the name is a database or auth setting, and the password of a URL
+SEE_SECRET_SET = re.compile(
+    r"(?<![\w-])((?i:(?:[A-Z_][A-Z0-9_]*?)?(?:DATABASE_URL|DB_URL|SECRET|KEY|TOKEN|PASSWORD|PASSWD|PWD|CREDENTIALS?|AUTH)"
+    r"[A-Z0-9_]*))=('[^']*'|\"[^\"]*\"|[^\s'\"]+)")
+SEE_URL_PASSWORD = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@'\"]+:)[^\s@/'\"]+@", re.I)
+SCRATCH_LIST_MAX = 20
+
+def _scrub_secrets(text):
+    """text with the values of secret settings and URL passwords put as SEE_SECRET_KEPT: a look's
+    command is kept in state.json and printed in checker briefs, and a secret is neither."""
+    if not isinstance(text, str):
+        return text
+    text = SEE_SECRET_SET.sub(lambda m: f"{m.group(1)}={SEE_SECRET_KEPT}", text)
+    return SEE_URL_PASSWORD.sub(lambda m: f"{m.group(1)}{SEE_SECRET_KEPT}@", text)
+
+def _check_argv(task_id, category, cmd, unit=None, timeout=1800):
+    """The arguments that run this check again, after `eaos`. A second checker round rebuilt a
+    harness the first round had on disk (221.5k context a response): it is told the command instead."""
+    argv = ["check", task_id, "--category", category, "--cmd", cmd]
+    if unit:
+        argv += ["--unit", unit]
+    if timeout and timeout != 1800:
+        argv += ["--timeout", str(timeout)]
+    return argv
+
+def _see_argv(args):
+    """The arguments that make this same look again, after `eaos`. A typed value is not kept, nor a
+    secret set in --serve or a password in the URL (SEE_SECRET_KEPT stands for it)."""
+    argv = ["see", args.id] + (["--file", args.file] if args.file else ["--url", _scrub_secrets(args.url)])
+    if args.serve:
+        argv += ["--serve", _scrub_secrets(args.serve)]
+    if args.wait != 45:
+        argv += ["--wait", str(args.wait)]
+    if args.widths != "1280":
+        argv += ["--widths", args.widths]
+    if args.timeout != 15:
+        argv += ["--timeout", str(args.timeout)]
+    if args.unit:
+        argv += ["--unit", args.unit]
+    for text in args.step or []:
+        verb, _, rest = text.strip().partition(" ")
+        if verb == "type" and " := " in rest:
+            text = f"type {rest.partition(' := ')[0].strip()} := {SEE_TYPED_KEPT}"
+        argv += ["--step", text]
+    return argv
+
+def _run_again(rec, task_id, E="eaos"):
+    """The exact command that runs a recorded check or look again, or None when it was not kept."""
+    argv = rec.get("argv")
+    if not argv and rec.get("category") != SEE_CATEGORY and rec.get("cmd"):
+        # recorded before the arguments were kept: a check's command is still on record
+        argv = _check_argv(task_id, rec["category"], rec["cmd"], rec.get("unit"))
+    if not argv:
+        return None
+    return f"{E} " + " ".join(shlex.quote(str(x)) for x in argv)
+
+def _scratch_listing(task_id):
+    """Relative paths under .eaos/<task>/scratch/, sorted, at most SCRATCH_LIST_MAX, and how many more."""
+    root = os.path.join(eaos_dir(), task_id, "scratch")
+    found = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in ("node_modules", ".git", "__pycache__"))
+        found += [os.path.relpath(os.path.join(d, n), root) for n in names]
+    found.sort()
+    return found[:SCRATCH_LIST_MAX], max(0, len(found) - SCRATCH_LIST_MAX)
+
+def _cited_checks(state, failed):
+    """The checks and looks the failed verdicts name in their evidence (an id like 0019-see; `--check`
+    goes with `verified` only), in the order first named, each with the criteria naming it."""
+    by_seq = {c.get("seq"): c for c in state.get("checks", []) if isinstance(c.get("seq"), int)}
+    out = {}
+    for k, evidence in failed:
+        for n, cat in re.findall(r"\b(\d{4})-([a-z]+)\b", evidence or ""):
+            rec = by_seq.get(int(n))
+            if not rec or rec.get("category") != cat:
+                continue
+            ref = f"{rec['seq']:04d}-{rec.get('category')}"
+            out.setdefault(ref, (rec, []))
+            if k not in out[ref][1]:
+                out[ref][1].append(k)
+    return [(ref, ks, rec) for ref, (rec, ks) in out.items()]
+
+def _ran_here_lines(state, to_run, current):
+    """One line for each gate check, as recorded against this exact tree (`current`): its name and
+    id, its result, its log, and the criteria that cite it. A checker ran lint and the tests again
+    though the brief said they had run: it is given what they said and where to read it instead.
+    Only what the runtime recorded on this snapshot is said; a check without such a record is named alone."""
+    cites = {}
+    for cid, c in sorted((state.get("criteria") or {}).items()):
+        if isinstance(c, dict) and c.get("check") and c.get("verdict") == "verified":
+            cites.setdefault(c["check"], []).append(cid)
+    lines, seen = [], set()
+    for c in to_run:
+        if c["cmd"] in seen:
+            continue
+        seen.add(c["cmd"])
+        rec = next((r for r in reversed(state.get("checks", [])) if r.get("cmd") == c["cmd"] and r.get("stable")
+                    and r.get("snapshot_after") == current and isinstance(r.get("seq"), int)
+                    and (r.get("exit") == 0 or r.get("as_before"))), None)
+        if rec is None:
+            lines.append(f"{c['name']}: no result recorded on this snapshot")
+            continue
+        ref = f"{rec['seq']:04d}-{rec.get('category')}"
+        said = "passed (exit 0)" if rec.get("exit") == 0 else f"exit {rec.get('exit')}, {ALREADY_FAILING}"
+        line = f"{c['name']} {rec['seq']:04d}: {said}, log {rec.get('output_ref') or '(not kept)'}"
+        if cites.get(ref):
+            line += f"; {', '.join(cites[ref])} rest{'s' if len(cites[ref]) == 1 else ''} on it"
+        lines.append(line)
+    return lines
 
 class _SeeStopped(Exception):
     """A signal asked this look to end."""
@@ -3059,8 +3174,8 @@ def cmd_see(args):
         total = SEE_TOTAL_SECONDS
     began = time.time()
     deadline = began + total
-    what = (f"see {url} widths={','.join(str(w) for w in widths)}" + (f" steps={len(steps)}" if steps else "")
-            + (f" serve={args.serve}" if args.serve else ""))
+    what = (f"see {_scrub_secrets(url)} widths={','.join(str(w) for w in widths)}"
+            + (f" steps={len(steps)}" if steps else "") + (f" serve={_scrub_secrets(args.serve)}" if args.serve else ""))
     run_dir = os.path.join(task_dir(args.id), "see", f"run-{os.getpid()}")
     result, could_not, server, lock = None, None, None, None
     found = S.find_browser()
@@ -3140,10 +3255,11 @@ def cmd_see(args):
         os.rename(run_dir, final)
         ref, rel = f"{seq:04d}-{SEE_CATEGORY}", os.path.relpath(final)
         rec = {"seq": seq, "category": SEE_CATEGORY, "unit": args.unit, "at": ts,
-               "cwd": CALLER["dir"] or os.getcwd(), "cmd": what, "snapshot_before": before}
+               "cwd": CALLER["dir"] or os.getcwd(), "cmd": what, "snapshot_before": before,
+               "argv": _see_argv(args)}
         if could_not:
             rec.update({"unavailable": True, "reason": could_not, "exit": None, "snapshot_after": None,
-                        "stable": None, "output_ref": None, "see": {"url": url, "dir": rel}})
+                        "stable": None, "output_ref": None, "see": {"url": _scrub_secrets(url), "dir": rel}})
         else:
             lines = [f"$ {what}", f"# browser={result['browser']} snapshot_before={before} "
                                   f"snapshot_after={after} seconds={took} served_by={served_by}", ""]
@@ -3158,8 +3274,9 @@ def cmd_see(args):
             rec.update({"unavailable": False, "reason": None, "exit": 1 if wrong else 0,
                         "snapshot_after": after, "stable": before == after,
                         "output_ref": os.path.join(rel, "see.log"),
-                        "see": {"url": url, "browser": result["browser"], "dir": rel, "seconds": took,
-                                "steps": shown, "serve": args.serve, "served_by": served_by, "asserted": asserted,
+                        "see": {"url": _scrub_secrets(url), "browser": result["browser"], "dir": rel, "seconds": took,
+                                "steps": shown, "serve": _scrub_secrets(args.serve), "served_by": served_by,
+                                "asserted": asserted,
                                 "views": [{"width": v["width"], "height": v["height"], "status": v["status"],
                                            "text_chars": v["text_chars"], "scroll_width": v["scroll_width"],
                                            "console_errors": len(v["errors"]), "exceptions": len(v["exceptions"]),
@@ -3167,7 +3284,7 @@ def cmd_see(args):
                                            "png": v["png"], "txt": v["txt"]} for v in views]}})
         state.setdefault("checks", []).append(rec)
         save_state(args.id, state)
-        warroom_log(args.id, f"[{ts}] SEE {url} "
+        warroom_log(args.id, f"[{ts}] SEE {_scrub_secrets(url)} "
                               f"{'UNAVAILABLE' if could_not else 'exit=' + str(rec['exit'])} "
                               f"snapshot={snapshot_short(before)} stable={rec['stable']} unit={args.unit or '-'}")
 
@@ -3297,19 +3414,21 @@ def _serve_hint():
             return port, cmd
     return None, None
 
-def see_command(task_id, files=None):
+def see_command(task_id, files=None, E="eaos"):
     """One complete `eaos see` line to paste: a page of this project that needs no server by --file,
-    otherwise --url and --serve; widths, and steps in the grammar parse_step takes."""
+    otherwise --url and --serve; widths, and steps in the grammar parse_step takes. E: how eaos is
+    called (a checker brief gives the full path). A placeholder is inside quotes, so the shell never
+    reads `<port>` as a redirect."""
     page = next((p for p in files or [] if isinstance(p, str) and p.lower().endswith((".html", ".htm"))
                  and not os.path.isabs(p) and os.path.isfile(p)), None)
     port, cmd = _serve_hint()
     if page and not cmd:
-        where = f"--file {page}"
+        where = f"--file {shlex.quote(page)}"
     else:
-        where = f"--url http://localhost:{port or '<port>'}/ --serve \"{cmd or '<start command>'}\""
-    return f"eaos see {task_id} {where} --widths 375,1280 {SEE_STEPS_EXAMPLE}"
+        where = f"--url \"http://localhost:{port or '<port>'}/\" --serve \"{cmd or '<start command>'}\""
+    return f"{E} see {task_id} {where} --widths 375,1280 {SEE_STEPS_EXAMPLE}"
 
-def see_lines(task_id, files, lead=False):
+def see_lines(task_id, files, lead=False, E="eaos"):
     """One short line, said only when the change is one a browser shows (files=None: always). It
     says which case holds on this machine. lead: the reader records its own verdicts at finish."""
     if files is not None and not _see_ui(files):
@@ -3321,7 +3440,7 @@ def see_lines(task_id, files, lead=False):
     if not found:
         return ["  no Chrome, Chromium, Edge or Brave here: what only a browser shows is manual_confirmation_required"]
     how = (f"then --verdict \"AC-n=verified@<id>: <what it showed>\"" if lead else "cite it with --check <id>")
-    return [f"  a browser is here: {see_command(task_id, files)}; {how}"]
+    return [f"  a browser is here: {see_command(task_id, files, E)}; {how}"]
 
 def valid_evidence(state, category, current_snapshot):
     status, rec = evidence_status(state, category, current_snapshot)
@@ -3336,6 +3455,130 @@ def _passing_look(state, current_snapshot):
                 and int((rec.get("see") or {}).get("asserted") or 0)):
             return rec
     return None
+
+# what eaos_see.serve says when the server a look started did not come up
+# (a server that was only slow, "did not answer in Ns", is not one: `eaos see` says how to wait for it)
+SEE_SERVER_FAILED = re.compile(r"^the server command (?:could not be started|ended \(exit -?\d+\) before )")
+# a server log or a recorded reason that names a database or auth setting as missing
+SEE_SECRET_MISSING = re.compile(
+    r"\b((?:[A-Z][A-Z0-9_]*?)?(?:DATABASE_URL|DB_URL|SECRET|_KEY|TOKEN|PASSWORD))\b[^\n]{0,80}?"
+    r"(?i:\b(?:missing|not set|not defined|undefined|is required|required|empty)\b)"
+    r"|(?i:\b(?:missing|not set|undefined)\b)[^\n]{0,40}?"
+    r"\b((?:[A-Z][A-Z0-9_]*?)?(?:DATABASE_URL|DB_URL|SECRET|_KEY|TOKEN|PASSWORD))\b")
+
+def _server_failure(state, task_id, current=None):
+    """(the look whose --serve did not bring the server up, its reason, the settings its log or a
+    recorded reason names as missing, its server log or None) for the last look of this task that
+    started a server, or None when that look came up (or none started one). current: only a look
+    made on this tree counts; one from before a fix says nothing about the code as it is."""
+    looks = [c for c in state.get("checks", []) if c.get("category") == SEE_CATEGORY
+             and "--serve" in (c.get("argv") or [])]
+    if not looks or not looks[-1].get("unavailable") or not SEE_SERVER_FAILED.search(looks[-1].get("reason") or ""):
+        return None
+    rec, said = looks[-1], []
+    if current is not None and rec.get("snapshot_before") != current:
+        return None
+    log = os.path.join(eaos_dir(), task_id, "see", f"{rec['seq']:04d}", "server.log")
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            said.append(f.read()[-4000:])
+    except OSError:
+        log = None
+    said += [c.get("reason") or "" for c in state.get("checks", []) if c.get("unavailable")
+             and (current is None or c.get("snapshot_before") == current)]
+    names = []
+    for text in said:
+        for m in SEE_SECRET_MISSING.finditer(text):
+            name = m.group(1) or m.group(2)
+            if name not in names:
+                names.append(name)
+    return rec, rec.get("reason"), names[:4], log and os.path.relpath(log)
+
+def _react_here():
+    try:
+        with open("package.json", encoding="utf-8") as f:
+            data = json.load(f) or {}
+    except (OSError, ValueError):
+        return False
+    return any(isinstance(data.get(k), dict) and "react-dom" in data[k]
+               for k in ("dependencies", "devDependencies", "peerDependencies"))
+
+def _look_start_command(look, task_id, E="eaos"):
+    """How a recorded look started: the command with its server, its origin and its timings, and
+    none of its states: the URL's path, a page in .eaos/ (a fixture) and its steps are left out,
+    so a checker is told how to start a look, never what to look at. None when it was not kept."""
+    import urllib.parse
+    argv = look.get("argv") or []
+    opts = {argv[i]: argv[i + 1] for i in range(2, len(argv) - 1) if argv[i] in
+            ("--file", "--url", "--serve", "--wait", "--timeout")}
+    if "--file" in opts:
+        page = os.path.normpath(opts["--file"])
+        if os.path.isabs(page) or ".eaos" in page.split(os.sep):
+            return None
+        out = ["--file", page]
+    elif "--url" in opts:
+        try:
+            u = urllib.parse.urlsplit(opts["--url"])
+        except ValueError:
+            return None
+        if not u.scheme or not u.netloc:
+            return None
+        out = ["--url", f"{u.scheme}://{u.netloc}/"]
+    else:
+        return None
+    for flag in ("--serve", "--wait", "--timeout"):
+        if flag in opts:
+            out += [flag, opts[flag]]
+    return (f"{E} see {task_id} " + " ".join(shlex.quote(str(x)) for x in out)
+            + f" --widths 375,1280 {SEE_STEPS_EXAMPLE}")
+
+def look_setup_lines(state, task_id, files, current, E="eaos"):
+    """The see part of a checker brief, set up from what this task already holds. A look that passed
+    on this tree gives how it started (its server, its origin), never its path, fixture page or steps:
+    on round 1 every look is the maker's or the lead's, and their states are not the checker's. A
+    server a look on this tree could not start is said first; the fallback that needs no server is
+    given as the way on only when a setting this machine lacks is named, since a wrong start command
+    or a crash is not a reason to stop looking."""
+    out = []
+    look = _passing_look(state, current)
+    failed = None if look else _server_failure(state, task_id, current)
+    if failed:
+        rec, reason, names, log = failed
+        why = (f"{_ref(rec)}: {reason}" + (f"; missing: {', '.join(names)}" if names else "")
+               + (f"; its log: {log}" if log else ""))
+        if _react_here():
+            fallback = (f"render it on the server instead: a scratch script in .eaos/{task_id}/scratch/ that calls "
+                        f"renderToStaticMarkup (react-dom/server) on the component with fixture props and stubs for "
+                        f"the data layer, then read the markup; what that cannot show is manual_confirmation_required")
+        else:
+            fallback = "what only a browser shows is manual_confirmation_required"
+        if names:
+            text = (f"a look here could not start the server ({why}). A crash this change causes is a finding; "
+                    f"otherwise do not spend commands starting it again: {fallback}")
+        else:
+            text = (f"a look here could not start the server ({why}). Read why first: a wrong start command, "
+                    f"start it right and look; a crash this change causes is a finding; a setting this machine "
+                    f"lacks: {fallback}")
+        out.append("  " + _one_line(text, 900))
+    start = _look_start_command(look, task_id, E) if look else None
+    if start:
+        s = look.get("see") or {}
+        by = s.get("served_by")
+        origin = start.split(" --url ", 1)[1].split(" ", 1)[0] if " --url " in start else None
+        served = ("a page on disk, no server" if by == "file" else
+                  "the command starts the server itself" if by == "serve" else
+                  f"a server that was already running at {origin}: start it first, the command does not"
+                  if by == "running" else None)
+        secret = (f"a secret is not kept: set it where it says {SEE_SECRET_KEPT}" if SEE_SECRET_KEPT in start else None)
+        notes = "; ".join(x for x in (served, secret) if x)
+        # the states are the checker's: said before the command, which is printed whole and never cut
+        out.append(f"  how to start a look here, from {_ref(look)}, which passed on this tree. Its path, page and "
+                   f"steps are left out: which states to set up and look at, and what to assert, are yours to "
+                   f"choose (the steps below show the grammar); cite a look with --check <its id>: {start}"
+                   + (f" ({notes})" if notes else ""))
+    else:
+        out += see_lines(task_id, files, E=E)
+    return out
 
 def _ref(rec, category=None):
     return f"{rec['seq']:04d}-{category or rec.get('category')}"
@@ -5446,7 +5689,7 @@ def goal_accept_lines(gid, state):
             f"If you are the lead: start a new `eaos-checker` in the foreground (run_in_background: false) with "
             f"this one line and nothing else: \"Run {me} goal accept {gid} and do what it prints.\" When it "
             f"approves it closes the goal itself: then write your report.",
-            "If you are that checker: what follows is your whole brief, with checklists/verdict.md. Never the "
+            "If you are that checker: what follows is your whole brief. Never the "
             "lead's transcript or claims.",
             f"  goal: {state.get('title')} (you are grading a goal, not a task)"]
     ctx = context_lines("  ")
@@ -5480,7 +5723,7 @@ def goal_accept_lines(gid, state):
             paths += [p for p in load_state(i["task"]).get("paths") or [] if isinstance(p, str)]
         except SystemExit:
             continue
-    return head + _capped(body, cap) + see_lines(gid, sorted(set(paths))) + tail
+    return head + _capped(body, cap) + see_lines(gid, sorted(set(paths)), E=me) + tail
 
 def goal_next_lines(gid, state, closed=None, brief=False):
     """What a lead reads to carry a goal on: after the lock, from `goal next`, after an item
@@ -6903,6 +7146,81 @@ def _rules_seen(R, gate, rules, files):
             seen.add(r["id"])
     return sorted(seen)
 
+def _round_touched(X, moved, files, users, blind, commits, always=()):
+    """What the changes between two checker rounds reach -> the paths whose verdict of the last
+    round is asked again: the files that changed, what uses them, what history or a convention ties
+    to them, and `always`. None when that cannot be told (the changes or their users could not be
+    read, a file changed outside this directory, history unreadable): every place is then asked
+    again. moved: paths from the top of the repository, as changed_between gives them."""
+    if moved is None or commits is None:
+        return None
+    where = X._where(os.getcwd())
+    if not where:
+        return None
+    prefix, here = where[1], []
+    for m in moved:
+        if not m.startswith(prefix):
+            return None         # changed outside this directory: nothing here looked at what uses it
+        here.append(m[len(prefix):])
+    searched = {f for f in files if not X.framework_entry(f)}
+    if any(m in blind for m in here):
+        return None
+    known = dict(users)
+    need = [m for m in here if m not in searched and not X.framework_entry(m)]
+    if need:
+        more, more_blind = _users_known(X, need)
+        if more_blind:
+            return None
+        known.update(more)
+    touched = set(here) | set(always)
+    # A file of the task that did not change since then still passes on what changed below it:
+    # what uses it is reached too (a.ts uses d.ts, which changed; c.ts reads a.ts).
+    reached, todo = set(here), list(here)
+    while todo:
+        for u in known.get(todo.pop()) or []:
+            touched.add(u)
+            if u in searched and u not in reached:
+                if u in blind:
+                    return None
+                reached.add(u)
+                todo.append(u)
+    touched.update(p[1] for p in X.coupled(here, commits))
+    touched.update(p[0] for p in X.tied_by_convention(here))
+    return touched
+
+def _standing_places(prev, criteria, places, touched, floor):
+    """Places of a new round whose verdict of the last round stands -> {place id: (round given,
+    the verdict's record)}. Only a place `verified` (failed is always asked again) by an answer to
+    the last question (recorded after `floor`; None: no checker was started for it), and not in
+    `touched`. touched None (reach not known): nothing stands."""
+    if touched is None or floor is None:
+        return {}
+    old = {p.get("path"): p.get("id") for p in prev.get("places") or []}
+    was_carried = prev.get("carried") or {}
+    rnd = int(prev.get("round") or 1)
+    out = {}
+    for p in places:
+        oid = old.get(p["path"])
+        rec = criteria.get(oid) if oid else None
+        if p["path"] in touched or not rec or rec.get("verdict") != "verified":
+            continue
+        if oid in was_carried and rec.get("carried"):
+            out[p["id"]] = (rec["carried"], rec)
+        elif isinstance(rec.get("seq"), int) and rec["seq"] > floor:
+            out[p["id"]] = (rnd, rec)
+    return out
+
+def _tree_diff_lines(X, tree_a, tree_b):
+    """Lines added and removed between two trees made by worktree_tree, or None when not known."""
+    out = X.git("diff", "--numstat", tree_a, tree_b) if tree_a and tree_b else None
+    if out is None:
+        return None
+    n = 0
+    for ln in out.splitlines():
+        parts = ln.split("\t")
+        n += sum(int(x) for x in parts[:2] if x.isdigit())
+    return n
+
 def gate_run(args):
     """The gate, at the start of `finish`. Returns when finish may go on to verify, report and
     close; exits 1 with a short message when the work is not ready, a checker must run, or what
@@ -7234,7 +7552,8 @@ def gate_run(args):
                              None if (not is_git or blind or docs is None) else docs[:GATE_PLACES_MAX])
         gate["rules_seen"] = _rules_seen(R, gate, rules, files)
         prev = gate.get("checker") or {}
-        ids = [p["id"] for p in prev.get("places", [])] + ["CHK-1"]
+        # a place whose last-round verdict stands (it was carried) is not asked again
+        ids = [p["id"] for p in prev.get("places", []) if p["id"] not in (prev.get("carried") or {})] + ["CHK-1"]
         hooked = args.id in all_session_maps().values()
         # Where the host's hooks count the units a session starts, a verdict answers the question
         # only if it was recorded after a unit was started since the question was asked: the
@@ -7274,17 +7593,41 @@ def gate_run(args):
         elif ask:
             for i, p in enumerate(places, 1):
                 p["id"] = f"P-{i:03d}"
-            ids = [p["id"] for p in places] + ["CHK-1"]
+            # A second round: a place the changes since the last round do not reach keeps the
+            # verdict it was given then. Where that reach is not known, every place is asked again.
+            stand, delta = {}, None
+            if since:
+                moved = X.changed_between(since.get("tree"), tree_now)
+                touched = (_round_touched(X, moved, files, users, blind, commits,
+                                          [m for w in applied["waived"] for m in w["missing"]])
+                           if prev.get("rules_edits", 0) == gate.get("rules_edits", 0) else None)
+                stand = _standing_places(prev, state.get("criteria", {}), places, touched,
+                                         floor if spawned else None)
+                if moved is not None:
+                    delta = {"files": len(moved), "lines": _tree_diff_lines(X, since.get("tree"), tree_now)}
+            ids = [p["id"] for p in places if p["id"] not in stand] + ["CHK-1"]
             stale = [k for k in state.get("criteria", {}) if k == "CHK-1" or re.match(r"^P-\d+$", k)]
             for k in stale:
                 state["criteria"].pop(k)
+            for pid, (n, rec) in stand.items():
+                state["criteria"][pid] = dict(rec, carried=n)
             state["criteria_ids"] = [c for c in state.get("criteria_ids", [])
-                                     if c != "CHK-1" and not re.match(r"^P-\d+$", c)] + ids
+                                     if c != "CHK-1" and not re.match(r"^P-\d+$", c)] + [
+                                         p["id"] for p in places] + ["CHK-1"]
             gate["checker"] = {"required": True, "snapshot": current, "asked_seq": next_seq(state),
                                "reasons": reasons, "places": places, "places_cut": len(cut), "cut": cut,
                                "rules_edits": gate.get("rules_edits", 0),
                                "spawns_at_ask": state["spawns"]["count"],
                                "tree": tree_now, "round": int(prev.get("round") or 0) + 1 if since else 1}
+            if stand:
+                gate["checker"]["carried"] = {pid: n for pid, (n, _rec) in stand.items()}
+            if delta:
+                gate["checker"]["delta"] = delta
+            # what the checkers of this task have left in scratch so far: a later round is told to reuse it
+            scratch, more = _scratch_listing(args.id)
+            gate["checker"]["scratch"] = scratch
+            if more:
+                gate["checker"]["scratch_more"] = more
             if since:
                 gate["checker"]["since"] = since
         elif not required:
@@ -7301,9 +7644,11 @@ def gate_run(args):
             gate["as_before"] = same
         save_state(args.id, state)
     if ask:
+        E = shlex.quote(_me())      # every command the checker is given starts with the full path, ready to paste
         cut_file = _write_cut_places(args.id, cut)
         text = state.get("criteria_text") or {}
-        own = [c for c in state.get("criteria_ids", []) if c not in ids]
+        stands = (state["gate"].get("checker") or {}).get("carried") or {}
+        own = [c for c in state.get("criteria_ids", []) if c not in ids and c not in stands]
         out = [f"CHECKER REQUIRED: {args.id} (level {state['stakes']}). " + "; ".join(reasons)]
         if waiting and missing:
             out.append(_one_line("still without a verdict since this was asked: " + ", ".join(missing)
@@ -7340,54 +7685,98 @@ def gate_run(args):
                                      + f" (see it: git diff {since['tree']} {tree_now})", 900))
                 out.append(f"  this round: judge again what failed and whatever those changes touch. A verdict of "
                            f"the last round on something they do not touch stands and is on record "
-                           f"(eaos verify {args.id} --require): do not check the rest again from nothing")
+                           f"({E} verify {args.id} --require): do not check the rest again from nothing")
             out.append(f"  reuse the last round's work, do not build it again: its scratch scripts and pages in "
                        f".eaos/{args.id}/scratch/, its looks in .eaos/{args.id}/see/ (the failed evidence names the "
                        f"look; run that same `eaos see` again against the fixed code)")
+            rec_now = state["gate"].get("checker") or {}
+            scratch, more = rec_now.get("scratch") or [], int(rec_now.get("scratch_more") or 0)
+            out.append("  " + _one_line(f"on disk in .eaos/{args.id}/scratch/: " + (", ".join(scratch) or "nothing")
+                                        + (f" (+{more} more)" if more else ""), 900))
+            for ref, ks, rec in _cited_checks(state, since.get("failed") or []):
+                again = _run_again(rec, args.id, E)
+                if again:
+                    kept = "; ".join(x for x in (
+                        f"a typed value is not kept: put it back where it says {SEE_TYPED_KEPT}"
+                        if SEE_TYPED_KEPT in again else None,
+                        f"a secret is not kept: set it where it says {SEE_SECRET_KEPT}"
+                        if SEE_SECRET_KEPT in again else None) if x)
+                    typed = f" ({kept})" if kept else ""
+                    out.append(f"  {ref}, cited by {', '.join(ks)}{typed}, run again: {again}")
+                else:
+                    out.append(f"  {ref}, cited by {', '.join(ks)}: its command was not kept; "
+                               f"{rec.get('output_ref') or 'its record'} shows what ran")
         if state.get("scenarios"):
-            out.append(f"  scenarios: eaos scenario list {args.id} --for checker")
-        out += [f"  board: eaos board view {args.id} --for checker",
+            out.append(f"  scenarios: {E} scenario list {args.id} --for checker")
+        out += [f"  board: {E} board view {args.id} --for checker",
                 f"  code: snapshot {snapshot_short(current)}; changed: " + ", ".join(files[:12])
                 + (f" (+{len(files) - 12} more)" if len(files) > 12 else "")]
         if to_run:      # what finish ran (or found already run) against this snapshot: not the checker's to repeat
-            out.append("  already run against this exact tree, do not run again: "
-                       + ", ".join(c["name"] + (f" ({ALREADY_FAILING})" if c["name"] in same else "")
-                                   for c in to_run) + ". Spend your effort on behaviour.")
+            out.append("  already run against this exact tree, do not run again: read a check's log instead. "
+                       "Spend your effort on behaviour.")
+            out += ["    " + _one_line(ln, 600) for ln in _ran_here_lines(state, to_run, current)]
         else:
             out.append("  checks the gate ran: none")
-        out += checker_bounds(len(files), ch.get("lines"), len(places), args.id)
+        rec_now = state["gate"].get("checker") or {}
+        carried = rec_now.get("carried") or {}
+        to_ask = [p for p in places if p["id"] not in carried]
+        delta = None
+        if since and rec_now.get("delta"):
+            delta = dict(rec_now["delta"], diff=f"git diff {since['tree']} {tree_now}",
+                         failed=len(since.get("failed") or []), places=len(to_ask))
+        out += checker_bounds(len(files), ch.get("lines"), len(places), args.id, delta)
         if own:         # the CHK-1 and P-nnn forms below are the same call: this is for the ids they do not name
-            out.append(f"  grade each criterion above, and each risk on the board (R-B-nnn), the same way: "
-                       f"eaos verify {args.id} --criterion <id> --verdict verified|failed|blocked|not_reproducible|"
-                       f"manual_confirmation_required --evidence \"<file:line, command, output>\"")
-        out.append(f"  post what you find to the board: eaos board post {args.id} --type finding --summary \"<what is "
-                   f"wrong, in {BOARD_SUMMARY_MAX} characters or less>\" --ref <file:line>   (a risk is --type risk "
-                   f"--severity low|medium|high|blocking; --summary and --type are the only required flags)")
+            # One complete command per criterion, the full path and every flag literal: a checker that
+            # wrapped eaos in a shell function got '--check 0019-see' as one word and ran its whole
+            # verify batch again (~91k tokens). Only the quoted values are the checker's to fill in.
+            out.append(f"  grade each criterion above with its own command, as printed: put one of verified, "
+                       f"failed, blocked, not_reproducible, manual_confirmation_required in --verdict and the "
+                       f"file:line, command and output in --evidence; to cite a check or look, add --check "
+                       f"<its id, as 0019-see> at the end. Call eaos directly, never through a shell function or alias:")
+            out += [f"    {E} verify {args.id} --criterion {c} --verdict \"<verdict>\" "
+                    f"--evidence \"<file:line, command, output>\"" for c in own]
+        out.append(f"  each risk on the board (R-B-nnn) the same way: {E} verify {args.id} --criterion R-B-nnn "
+                   f"--verdict \"<verdict>\" --evidence \"<file:line, command, output>\"")
+        out.append(f"  post what you find to the board, one command each (--type and --summary are the only "
+                   f"required flags):")
+        out.append(f"    {E} board post {args.id} --type finding --summary \"<what is wrong, in {BOARD_SUMMARY_MAX} "
+                   f"characters or less>\" --ref \"<file:line>\"")
+        out.append(f"    {E} board post {args.id} --type risk --severity \"<low|medium|high|blocking>\" "
+                   f"--summary \"<the risk, in {BOARD_SUMMARY_MAX} characters or less>\" --ref \"<file:line>\"")
         for r in applied["check"]:
             out.append(f"  judge also ({r['id']}): {r.get('text')}")
         if places:
-            out.append(f"  account for every place below with `eaos verify {args.id} --criterion P-nnn "
-                       f"--verdict verified|failed --evidence \"changed | unaffected: why | not relevant: why\"`"
-                       f" (failed = it needed a change and did not get one):")
-            out += [f"    {p['id']} {p['path']} ({p['why']})" for p in places]
+            if to_ask:
+                out.append(f"  account for every place below with `{E} verify {args.id} --criterion P-nnn "
+                           f"--verdict \"<verified|failed>\" --evidence \"<changed | unaffected: why | not relevant: "
+                           f"why>\"` (failed = it needed a change and did not get one):")
+                out += [f"    {p['id']} {p['path']} ({p['why']})" for p in to_ask]
+            if carried:     # verified in an earlier round, and nothing changed since reaches them
+                out.append("  these places stand: verified in the round named, and nothing changed since then "
+                           "reaches them. Their verdicts are on record; give one again only if you find it no "
+                           "longer holds:")
+                out += [f"    {p['id']} {p['path']}: stands (round {carried[p['id']]})"
+                        for p in places if p["id"] in carried]
             if cut:
                 out.append(f"    (+{len(cut)} more place(s) cut by the cap of {GATE_PLACES_MAX}, listed in {cut_file}: "
                            f"say in the CHK-1 evidence how you covered them)")
         # The closing lines are never inside the cap: _capped cuts from the end, and these are
         # the lines that say how the check is recorded and the task closed.
-        tail = [f"  then record the check itself: eaos verify {args.id} --criterion CHK-1 "
-                f"--verdict verified|failed --evidence \"<what you ran and what you saw>\"",
-                f"  when every verdict is recorded and none failed: eaos finish {args.id} (it closes the task), "
+        tail = [f"  then record the check itself: {E} verify {args.id} --criterion CHK-1 "
+                f"--verdict \"<verified|failed>\" --evidence \"<what you ran and what you saw>\"",
+                f"  when every verdict is recorded and none failed: {E} finish {args.id} (it closes the task), "
                 f"and end your reply with the lines it prints from \"For your report\" on, as they are; "
                 f"if anything failed, do not run it"]
         if isinstance(state.get("goal"), str):
             tail.append("  this task is an item of a goal: also pass on every line finish prints from \"GOAL \" "
                         "on. They are for the lead; you do not act on them")
         if not any(evidence_status(load_state(args.id), cat, current)[0] == "pass" for cat in CHECK_CATEGORIES):
-            tail.insert(0, f"  no check has passed on this tree: run the project's checks through `eaos check "
+            tail.insert(0, f"  no check has passed on this tree: run the project's checks through `{E} check "
                            f"{args.id} --category test --cmd \"<command>\"` before `eaos finish`, which refuses "
                            f"otherwise (or give it to finish: --check \"<command>\")")
-        tail = see_lines(args.id, files) + tail         # outside the cap, before the closing lines
+        # outside the cap, before the closing lines. Scratch is named only to a second round (above):
+        # on round 1 whatever is there is the maker's or the lead's, and a checker gets no maker work
+        tail = look_setup_lines(load_state(args.id), args.id, files, current, E) + tail
         cap = int((cfg.get("board_view_budget") or {}).get("checker", 2500)) + _tokens(context_lines("  "))
         for line in _capped(notes + out, cap) + tail:
             print(line)
@@ -7411,13 +7800,25 @@ def gate_run(args):
         print(f"FLAG: rule {r['id']} has been waived {len(r['waived'])} times ({r.get('why')}). "
               f"Ask the human: keep it or remove it?")
 
-def checker_bounds(n_files, n_lines, n_places, task_id=None):
+def checker_bounds(n_files, n_lines, n_places, task_id=None, delta=None):
     """Two lines of every checker's brief: how big the change is and how much checking that is
     worth, and that it uses what the repository has. One checker, given no bound, installed a DOM
     library and worked a test harness for 58 responses (3.9M tokens) on a change another checker
-    had graded in 16. The number is an aim the checker is told, not something the runtime counts."""
+    had graded in 16. The number is an aim the checker is told, not something the runtime counts.
+
+    delta: on a later round whose changes since the last one are known, {"diff": the command that
+    shows them, "files", "lines", "failed": items that failed then, "places": places asked again}.
+    The aim is then sized from that reading, never above the whole change's and never below the
+    least a first round is given (CHECKER_AIM_BASE)."""
     aim = min(CHECKER_AIM_MAX, CHECKER_AIM_BASE + n_files + n_places // 2)
     size = f"{n_files} file(s)" + (f", {n_lines} line(s)" if isinstance(n_lines, int) else "")
+    if delta:
+        aim = min(aim, max(CHECKER_AIM_BASE, CHECKER_AIM_SINCE_BASE + int(delta.get("files") or 0)
+                           + int(delta.get("failed") or 0) + int(delta.get("places") or 0)))
+        lines = delta.get("lines")
+        size += (f". This round's reading is what changed since the last round ({delta.get('diff')}): "
+                 f"{int(delta.get('files') or 0)} file(s)" + (f", {lines} line(s)" if isinstance(lines, int) else "")
+                 + ", with what failed then and the places asked again")
     return [f"  size of the change: {size}. Stay in proportion: aim for about {aim} commands in all, and read or "
             f"run several things in one command, never one a response.",
             "  use what the repository and this machine already have: install nothing (no npm i, pip install, "

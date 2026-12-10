@@ -10,7 +10,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_eaos_gate import GateCase  # noqa: E402
+from test_eaos_gate import EAOS, GateCase  # noqa: E402
 
 
 ROUTING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "routing.yaml")
@@ -625,7 +625,7 @@ class Handoff(UnitCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("CHECKER REQUIRED", out)
         self.assertIn("1 scenario(s) need a checker's verdict", out)
-        self.assertIn(f"scenarios: eaos scenario list {t} --for checker", out)
+        self.assertIn(f"scenarios: {EAOS} scenario list {t} --for checker", out)
 
     def test_a_unit_that_never_reached_ready_does_not_make_it_a_builders_change(self):
         t = self.start("--scenario", "t | g | w | th")
@@ -1149,10 +1149,59 @@ class CheckerBrief(UnitCase):
 
     def test_the_checker_is_told_which_checks_already_ran_on_this_tree(self):
         t, out = self.first_round()
-        mine = [ln.strip() for ln in out.splitlines() if "already run against this exact tree" in ln]
-        self.assertEqual(len(mine), 1, out)
-        self.assertRegex(mine[0], r"^already run against this exact tree, do not run again: lint, test\. "
-                                  r"Spend your effort on behaviour\.$")
+        lines = out.splitlines()
+        at = [i for i, ln in enumerate(lines) if "already run against this exact tree" in ln]
+        self.assertEqual(len(at), 1, out)
+        self.assertEqual(lines[at[0]], "  already run against this exact tree, do not run again: read a check's "
+                                       "log instead. Spend your effort on behaviour.")
+        # each check on its own line: its id, its recorded result, and its log
+        for name, ln in zip(("lint", "test"), lines[at[0] + 1:at[0] + 3]):
+            m = re.match(rf"^    {name} (\d{{4}}): passed \(exit 0\), log (\S+)$", ln)
+            self.assertTrue(m, ln)
+            self.assertRegex(m.group(2), rf"{t}/checks/{m.group(1)}-[a-z]+\.log$", ln)
+            self.assertTrue(os.path.isfile(os.path.join(self.cwd, m.group(2))), ln)
+
+    def test_a_criterion_that_cites_a_check_is_named_beside_it(self):
+        t = self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        cmd = next(c["cmd"] for c in self.rules()["checks"] if c["name"] == "lint")
+        rc, out, err = self.eaos("check", t, "--category", "lint", "--cmd", cmd)
+        self.assertEqual(rc, 0, out + err)
+        seq = re.search(r"checks/(\d{4})-lint\.log", out).group(1)
+        rc, o, e = self.eaos("verify", t, "--criterion", "AC-1", "--verdict", "verified",
+                             "--evidence", "lint clean", "--check", f"{seq}-lint")
+        self.assertEqual(rc, 0, o + e)
+        rc, out, err = self.eaos("finish", t)
+        self.assertIn("CHECKER REQUIRED", out)
+        # the lint the gate would run is this same command on this same tree: it is not run again, and
+        # the brief names the record, its log, and the criterion that rests on it
+        lint = [ln for ln in out.splitlines() if ln.startswith("    lint ")]
+        self.assertEqual(len(lint), 1, out)
+        self.assertRegex(lint[0], rf"^    lint {seq}: passed \(exit 0\), log \S+/{seq}-lint\.log; AC-1 rests on it$")
+        test = [ln for ln in out.splitlines() if ln.startswith("    test ")]
+        self.assertEqual(len(test), 1, out)
+        self.assertNotIn("rest", test[0])
+
+    def test_a_check_failing_as_before_says_so_with_its_log(self):
+        from test_eaos_gate import runtime
+        mod = runtime()
+        state = {"checks": [
+            {"seq": 3, "category": "lint", "cmd": "lint", "exit": 1, "stable": True, "snapshot_after": "S",
+             "as_before": True, "output_ref": ".eaos/T-9/checks/0003-lint.log"},
+            {"seq": 4, "category": "test", "cmd": "test", "exit": 0, "stable": True, "snapshot_after": "S",
+             "output_ref": ".eaos/T-9/checks/0004-test.log"},
+            {"seq": 5, "category": "test", "cmd": "old", "exit": 0, "stable": True, "snapshot_after": "OLD",
+             "output_ref": ".eaos/T-9/checks/0005-test.log"}],
+            "criteria": {"AC-1": {"verdict": "verified", "check": "0004-test"},
+                         "AC-2": {"verdict": "verified", "check": "0004-test"},
+                         "AC-3": {"verdict": "failed", "check": "0003-lint"}}}
+        got = mod._ran_here_lines(state, [{"name": "lint", "cmd": "lint"}, {"name": "test", "cmd": "test"},
+                                          {"name": "old", "cmd": "old"}], "S")
+        self.assertEqual(got, [
+            f"lint 0003: exit 1, {mod.ALREADY_FAILING}, log .eaos/T-9/checks/0003-lint.log",
+            "test 0004: passed (exit 0), log .eaos/T-9/checks/0004-test.log; AC-1, AC-2 rest on it",
+            "old: no result recorded on this snapshot"])
 
     def test_the_checker_is_told_the_size_of_the_change_and_an_aim(self):
         # F1 `eaos12`: a checker with no bound worked a test harness for 58 responses (3.9M tokens)
@@ -1196,13 +1245,62 @@ class CheckerBrief(UnitCase):
 
     def test_the_brief_carries_the_exact_commands_with_the_task_id(self):
         t, out = self.first_round()
-        self.assertIn(f"eaos verify {t} --criterion <id> --verdict verified|failed|blocked|not_reproducible|"
-                      f"manual_confirmation_required --evidence", out)
-        self.assertIn(f'eaos board post {t} --type finding --summary "<what is wrong, in 400 characters or less>" '
-                      f"--ref <file:line>", out)
-        self.assertIn("--type risk --severity low|medium|high|blocking", out)
+        self.assertIn(f'{EAOS} verify {t} --criterion AC-1 --verdict "<verdict>" '
+                      f'--evidence "<file:line, command, output>"', out)
+        self.assertIn(f'{EAOS} board post {t} --type finding --summary "<what is wrong, in 400 characters or less>" '
+                      f'--ref "<file:line>"', out)
+        self.assertIn(f'{EAOS} board post {t} --type risk --severity "<low|medium|high|blocking>"', out)
+        self.assertIn(f"{EAOS} verify {t} --criterion R-B-nnn", out)
         # the verdict form for CHK-1 and P-nnn was already there, once
-        self.assertEqual(out.count(f"eaos verify {t} --criterion CHK-1"), 1)
+        self.assertEqual(out.count(f"{EAOS} verify {t} --criterion CHK-1"), 1)
+
+    def test_every_eaos_command_in_the_brief_is_complete_and_ready_to_paste(self):
+        # 2026-12: a checker wrapped eaos in a shell function and '--check 0019-see' arrived as one
+        # word; the whole verify batch ran again (~91k tokens). Every command carries the full path,
+        # every flag literal, and only quoted values to fill in: no bare <...> the shell would read.
+        import shlex
+        t, out = self.first_round()
+        brief = out[out.index("CHECKER REQUIRED"):]
+        cmds = [ln.strip() for ln in brief.splitlines() if re.match(r"^\s+/\S+/eaos (verify|board) ", ln)]
+        self.assertEqual(len(cmds), 3, brief)    # AC-1, a finding, a risk
+        for c in cmds:
+            self.assertTrue(c.startswith(EAOS + " "), c)
+            argv = shlex.split(c)
+            self.assertEqual(argv[0], EAOS, c)
+            self.assertNotRegex(re.sub(r'"[^"]*"', "", c), r"[<>|]", c)    # nothing the shell would redirect or pipe
+        self.assertNotRegex(brief, r"(?<![\w/])eaos (verify|board) ")    # no bare `eaos verify` left
+        self.assertIn(f'{EAOS} verify {t} --criterion CHK-1 --verdict "<verified|failed>" --evidence "', brief)
+        self.assertIn("never through a shell function or alias", brief)
+        # one command per criterion, with its id
+        self.assertEqual(len([c for c in cmds if c.startswith(f"{EAOS} verify {t} --criterion AC-1 ")]), 1, brief)
+
+    def test_the_see_line_of_the_brief_is_ready_to_paste_too(self):
+        # the see line is printed whenever no look has passed: the full path, and its placeholders
+        # inside quotes (a bare <port> is a redirect to the shell)
+        import shlex
+        self.env["EAOS_BROWSER"] = sys.executable          # any executable file: a browser is here
+        t = self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.tsx", "export {}\n")
+        rc, out, err = self.eaos("finish", t, "--verdict", "AC-1=verified: ran it")
+        self.assertIn("CHECKER REQUIRED", out)
+        line = next(ln for ln in out.splitlines() if ln.startswith("  a browser is here: "))
+        cmd = line[len("  a browser is here: "):].rsplit("; ", 1)[0]
+        self.assertTrue(cmd.startswith(f"{EAOS} see {t} "), line)
+        self.assertEqual(shlex.split(cmd)[0], EAOS)
+        self.assertNotRegex(re.sub(r'"[^"]*"', "", cmd), r"[<>|]", cmd)
+        self.assertNotRegex(out[out.index("CHECKER REQUIRED"):], r"(?<![\w/])eaos see ")
+
+    def test_a_printed_verify_command_filled_in_is_taken_as_one_command(self):
+        import shlex
+        t, out = self.first_round()
+        line = next(ln.strip() for ln in out.splitlines()
+                    if ln.strip().startswith(f"{EAOS} verify {t} --criterion AC-1 "))
+        line = line.replace('"<verdict>"', "failed").replace('"<file:line, command, output>"',
+                                                            '"src/new0.ts:1 the list is empty"')
+        argv = shlex.split(line)
+        rc, o, e = self.eaos(*argv[1:])
+        self.assertEqual(rc, 0, o + e)
 
     def test_a_command_the_brief_prints_is_one_the_runtime_takes(self):
         t, out = self.first_round()
@@ -1217,7 +1315,8 @@ class CheckerBrief(UnitCase):
         rc, second, err = self.eaos("finish", t)
         self.assertEqual(rc, 1, second + err)
         self.assertIn("second round", second)
-        self.assertIn("already run against this exact tree, do not run again: lint, test.", second)
+        self.assertIn("already run against this exact tree, do not run again: read a check's log instead.", second)
+        self.assertRegex(second, r"\n    lint \d{4}: passed \(exit 0\), log \S+\n    test \d{4}: passed")
         self.assertIn(f"eaos board post {t} --type finding", second)
 
 

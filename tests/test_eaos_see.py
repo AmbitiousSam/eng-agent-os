@@ -364,7 +364,7 @@ class TestWhatIsPrinted(SeeCase):
         say = [ln for ln in out.splitlines() if "eaos see T-001" in ln]
         self.assertEqual(len(say), 1, out)
         self.assertLessEqual(len(say[0]), 240, say[0])
-        self.assertIn('eaos see T-001 --url http://localhost:5199/ --serve "npm run dev" --widths 375,1280 --step', say[0])
+        self.assertIn('eaos see T-001 --url "http://localhost:5199/" --serve "npm run dev" --widths 375,1280 --step', say[0])
         for ln in self.example_steps("Example: " + say[0]):
             S.parse_step(ln)
 

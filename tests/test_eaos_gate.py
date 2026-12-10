@@ -280,7 +280,7 @@ class TestTheAsk(GateCase):
         self.assertIn(f"  asked, in the asker's own words (the maker wrote every other line here): \"{self.ASK}\"", out)
         self.assertIn("in the foreground (run_in_background: false)", out)
         self.assertIn("When it approves it closes the task itself", out)
-        self.assertIn("when every verdict is recorded and none failed: eaos finish T-001", out)
+        self.assertIn(f"when every verdict is recorded and none failed: {EAOS} finish T-001", out)
         self.answer_checker()
         rc, out, err = self.finish()            # the checker's own call
         self.assertEqual(rc, 0, out + err)
@@ -2136,8 +2136,10 @@ exit 1
         self.assertIn("CHECKER REQUIRED", out)
         self.assertIn("check lint already failed at a start call made after 1 path(s) of this task were modified", out)
         self.assertEqual(len([p for p in self.places(out) if p.split()[1] == "src/lonely.ts"]), 1, out)
-        self.assertIn("  already run against this exact tree, do not run again: lint (still failing as before "
-                      "the task, with no new failure lines), test. Spend your effort on behaviour.", out.splitlines())
+        self.assertIn("  already run against this exact tree, do not run again: read a check's log instead. "
+                      "Spend your effort on behaviour.", out.splitlines())
+        self.assertRegex(out, r"\n    lint \d{4}: exit \d+, still failing as before the task, with no new failure "
+                              r"lines, log \S+-lint\.log\n    test \d{4}: passed \(exit 0\), log \S+-test\.log\n")
         self.answer_checker()
         rc, out, err = self.finish()
         self.assertEqual(rc, 0, out + err)
@@ -2370,6 +2372,9 @@ class TestTiedByConventionAndSecondRound(GateCase):
         self.assertNotIn("second round", first)
         self.assertIn("kept in .eaos/T-001/scratch/ (never committed)", first)
         self.assertNotIn("reuse the last round's work", first)
+        self.assertNotIn("stands (round", first)            # round 1 is as it was
+        self.assertNotIn("This round's reading", first)
+        self.assertNotIn("carried", self.state()["gate"]["checker"])
         self.answer_checker()
         if failed:
             self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "failed",
@@ -2398,8 +2403,185 @@ class TestTiedByConventionAndSecondRound(GateCase):
         rc, out, err = self.finish()
         self.assertEqual(rc, 0, out + err)
 
+    def test_a_place_the_changes_since_do_not_reach_keeps_its_verdict(self):
+        out = self.ask_twice()
+        checker = self.state()["gate"]["checker"]
+        paths = {p["id"]: p["path"] for p in checker["places"]}
+        self.assertEqual(sorted(paths.values()), ["src/lonely.ts", "src/other.ts", "src/plan.ts", "src/user.ts"])
+        self.assertEqual(checker["carried"], {pid: 1 for pid in paths})
+        for pid, path in paths.items():
+            self.assertIn(f"    {pid} {path}: stands (round 1)", out)
+            self.assertNotIn(f"--criterion {pid} ", out)        # not asked again, not graded as a criterion
+            self.assertEqual(self.state()["criteria"][pid]["carried"], 1)
+        self.assertNotIn("account for every place below", out)
+        a, b = checker["since"]["tree"], checker["tree"]
+        self.assertIn(f"This round's reading is what changed since the last round (git diff {a} {b}): 2 file(s), "
+                      f"3 line(s)", out)
+        self.assertIn("aim for about 10 commands", out)
+        self.assertEqual(checker["delta"], {"files": 2, "lines": 3})
+
+    def test_carried_verdicts_alone_do_not_close_while_a_failed_item_is_not_graded_again(self):
+        self.ask_twice()
+        self.eaos("verify", "T-001", "--criterion", "CHK-1", "--verdict", "verified", "--evidence", "ran lint and test")
+        rc, out, err = self.finish()
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertNotEqual(self.state()["status"], "closed")
+        self.assertIn("AC-1", out + err)
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "verified", "--evidence", "three rows now")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.state()["status"], "closed")
+
+    def test_a_place_the_changes_since_reach_is_asked_again(self):
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        self.answer_checker()
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "failed", "--evidence", "wrong plan")
+        self.write("src/plan.ts", "export const plan = 2\n")      # src/user.ts uses it
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        checker = self.state()["gate"]["checker"]
+        paths = {p["path"]: p["id"] for p in checker["places"]}
+        self.assertNotIn("src/plan.ts", paths)                    # changed: no longer a place
+        self.assertNotIn(paths["src/user.ts"], checker["carried"])
+        self.assertIn(f"    {paths['src/user.ts']} src/user.ts (", out)
+        self.assertNotIn(paths["src/user.ts"], self.state()["criteria"])
+        self.assertIn("account for every place below", out)
+        self.assertEqual(sorted(checker["carried"]), sorted(paths[p] for p in ("src/lonely.ts", "src/other.ts")))
+        rc, out, err = self.finish()                  # the question stands as asked: the carried are not missing
+        self.assertIn(f"still without a verdict since this was asked: {paths['src/user.ts']}, CHK-1.", out)
+
+    def test_nothing_stands_where_the_reach_of_the_changes_is_not_known(self):
+        rt = runtime()
+        prev = {"round": 1, "places": [{"id": "P-001", "path": "a.ts"}, {"id": "P-002", "path": "b.ts"}]}
+        criteria = {"P-001": {"verdict": "verified", "seq": 9}, "P-002": {"verdict": "verified", "seq": 3}}
+        now = [{"id": "P-001", "path": "b.ts"}, {"id": "P-002", "path": "a.ts"}]
+        self.assertEqual(rt._standing_places(prev, criteria, now, None, 5), {})        # reach not known
+        self.assertEqual(rt._standing_places(prev, criteria, now, set(), None), {})    # no checker answered it
+        # renumbered by path; a verdict from before the question was asked (seq 3 <= 5) does not stand
+        self.assertEqual(rt._standing_places(prev, criteria, now, set(), 5), {"P-002": (1, criteria["P-001"])})
+        self.assertEqual(rt._standing_places(prev, criteria, now, {"a.ts"}, 5), {})   # touched: asked again
+        criteria["P-001"]["verdict"] = "failed"
+        self.assertEqual(rt._standing_places(prev, criteria, now, set(), 5), {})      # failed: always asked again
+        # carried once already: it keeps the round it was given in
+        prev2 = {"round": 2, "carried": {"P-001": 1}, "places": [{"id": "P-001", "path": "a.ts"}]}
+        old = {"P-001": {"verdict": "verified", "seq": 2, "carried": 1}}
+        self.assertEqual(rt._standing_places(prev2, old, [{"id": "P-001", "path": "a.ts"}], set(), 5),
+                         {"P-001": (1, old["P-001"])})
+
+        class X:
+            def _where(self, cwd):
+                return ("/top", "web/")
+            def framework_entry(self, f):
+                return False
+            def coupled(self, files, commits):
+                return []
+            def tied_by_convention(self, files):
+                return []
+        self.assertIsNone(rt._round_touched(X(), None, [], {}, [], []))                # the changes not read
+        self.assertIsNone(rt._round_touched(X(), ["web/a.ts"], ["a.ts"], {}, [], None))  # history unreadable
+        self.assertIsNone(rt._round_touched(X(), ["api/a.ts"], [], {}, [], []))        # outside this directory
+        self.assertIsNone(rt._round_touched(X(), ["web/a.ts"], ["a.ts"], {}, ["a.ts"], []))  # users unknown
+        self.assertEqual(rt._round_touched(X(), ["web/a.ts"], ["a.ts"], {"a.ts": ["b.ts"]}, [], [], ["r.ts"]),
+                         {"a.ts", "b.ts", "r.ts"})
+        # d.ts changed since round 1; a.ts (a file of the task, unchanged since) uses it; c.ts reads a.ts:
+        # c.ts may count differently now, so its verdict is asked again
+        users = {"d.ts": ["a.ts"], "a.ts": ["c.ts"], "c.ts": []}
+        self.assertEqual(rt._round_touched(X(), ["web/d.ts"], ["a.ts", "d.ts"], users, [], []),
+                         {"d.ts", "a.ts", "c.ts"})
+        self.assertIsNone(rt._round_touched(X(), ["web/d.ts"], ["a.ts", "d.ts"], users, ["a.ts"], []))  # a.ts unread
+
+    def test_the_aim_of_a_later_round_comes_from_what_changed_since(self):
+        rt = runtime()
+        first = rt.checker_bounds(30, 900, 20, "T-001")
+        self.assertIn("aim for about 40 commands", first[0])
+        self.assertNotIn("This round's reading", first[0])
+        later = rt.checker_bounds(30, 900, 20, "T-001", {"diff": "git diff a b", "files": 1, "lines": 4,
+                                                          "failed": 1, "places": 2})
+        self.assertIn("size of the change: 30 file(s), 900 line(s). This round's reading is what changed since "
+                      "the last round (git diff a b): 1 file(s), 4 line(s)", later[0])
+        self.assertIn("aim for about 10 commands", later[0])       # never below a first round's least
+        big = rt.checker_bounds(30, 900, 20, "T-001", {"diff": "d", "files": 12, "lines": None, "failed": 3,
+                                                        "places": 8})
+        self.assertIn("aim for about 27 commands", big[0])
+        self.assertIn("aim for about 12 commands",                 # never above the whole change's
+                      rt.checker_bounds(2, 9, 0, None, {"diff": "d", "files": 9, "failed": 9, "places": 0})[0])
+        self.assertEqual(later[1], first[1])
+
     def test_a_second_round_after_a_check_that_failed_nothing_says_so(self):
-        self.assertIn("failed: nothing on record", self.ask_twice(failed=False))
+        out = self.ask_twice(failed=False)
+        self.assertIn("failed: nothing on record", out)
+        self.assertIn("on disk in .eaos/T-001/scratch/: nothing", out)
+        self.assertNotIn(", cited by ", out)
+
+    def test_a_second_round_is_given_the_last_rounds_scratch_and_the_commands_its_failure_cites(self):
+        # measured: round 2 rebuilt a harness (r5-r9, 221.5k context) while round 1's was on disk
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        rc, first, err = self.finish()
+        self.assertEqual(rc, 1, first + err)
+        self.assertEqual(self.state()["gate"]["checker"]["scratch"], [])
+        scratch = os.path.join(self.cwd, ".eaos", "T-001", "scratch")
+        os.makedirs(os.path.join(scratch, "pages"))
+        for name in ("harness.py", os.path.join("pages", "one-booked.html")):
+            with open(os.path.join(scratch, name), "w") as f:
+                f.write("print('two rows')\n")
+        rc, out, err = self.eaos("check", "T-001", "--category", "test", "--cmd",
+                                 "python3 .eaos/T-001/scratch/harness.py --state 'one booked'")
+        self.assertEqual(rc, 0, out + err)
+        test_ref = next(c for c in self.state()["checks"] if c["category"] == "test")
+        test_ref = f"{test_ref['seq']:04d}-test"
+        rc, out, err = self.eaos("see", "T-001", "--url", "http://localhost:5173/sessions", "--widths", "375,1280",
+                                 "--step", "type #email := secret@x.y", "--step", "wait one session")
+        self.assertEqual(rc, 3, out + err)          # no browser in this harness: recorded, could not look
+        look = self.state()["checks"][-1]
+        see_ref = f"{look['seq']:04d}-see"
+        self.assertNotIn("secret@x.y", json.dumps(look))      # what was typed is never kept
+        self.answer_checker()
+        self.eaos("verify", "T-001", "--criterion", "AC-1", "--verdict", "failed", "--evidence",
+                  f"{test_ref} showed two rows where one was booked; {see_ref} could not look")
+        self.write("src/new0.ts", "export const fixed = 1\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        checker = self.state()["gate"]["checker"]
+        self.assertEqual(checker["scratch"], ["harness.py", "pages/one-booked.html"])
+        self.assertIn("on disk in .eaos/T-001/scratch/: harness.py, pages/one-booked.html", out)
+        self.assertIn("and whatever those changes touch", out)     # round 2 still adds states of its own
+        self.assertIn(f"  {test_ref}, cited by AC-1, run again: {EAOS} check T-001 --category test --cmd "
+                      f"'python3 .eaos/T-001/scratch/harness.py --state '\"'\"'one booked'\"'\"''", out)
+        self.assertIn(f"  {see_ref}, cited by AC-1 (a typed value is not kept: put it back where it says "
+                      f"<the text typed then>), run again: {EAOS} see T-001 --url http://localhost:5173/sessions "
+                      f"--widths 375,1280 --step 'type #email := <the text typed then>' --step 'wait one session'", out)
+        self.assertNotIn("secret@x.y", out)
+
+    def test_run_again_for_records_made_before_the_arguments_were_kept(self):
+        rt = runtime()
+        old_check = {"seq": 3, "category": "test", "cmd": "npm test -- one", "unit": None}
+        self.assertEqual(rt._run_again(old_check, "T-001"), "eaos check T-001 --category test --cmd 'npm test -- one'")
+        old_look = {"seq": 4, "category": "see", "cmd": "see http://localhost:1/ widths=1280",
+                    "output_ref": ".eaos/T-001/see/0004/see.log"}
+        self.assertIsNone(rt._run_again(old_look, "T-001"))
+        state = {"checks": [old_check, old_look]}
+        found = rt._cited_checks(state, [["AC-1", "0004-see showed it; 0003-lint is not a record; 0003-test too"],
+                                         ["AC-2", "as 0004-see"]])
+        self.assertEqual([(ref, ks) for ref, ks, _ in found], [("0004-see", ["AC-1", "AC-2"]), ("0003-test", ["AC-1"])])
+
+    def test_the_scratch_listing_is_capped(self):
+        self.start()
+        scratch = os.path.join(self.cwd, ".eaos", "T-001", "scratch")
+        os.makedirs(scratch)
+        for i in range(25):
+            with open(os.path.join(scratch, f"s{i:02d}.py"), "w") as f:
+                f.write("x\n")
+        for i in range(4):
+            self.write(f"src/new{i}.ts", "export {}\n")
+        self.finish()
+        checker = self.state()["gate"]["checker"]
+        self.assertEqual(len(checker["scratch"]), 20)
+        self.assertEqual(checker["scratch_more"], 5)
 
     def test_asking_again_before_any_check_was_made_is_not_a_second_round(self):
         self.start()
@@ -2643,6 +2825,210 @@ class TestCalledFromBelowTheProject(GateCase):
             r = subprocess.run([sys.executable, EAOS, "init"], cwd=d, env=self.env, capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
             self.assertTrue(os.path.isfile(os.path.join(d, ".eaos", "config.json")))
+
+
+class TestLookSetupInTheCheckerBrief(GateCase):
+    """The see part of a checker brief is set up from what the task holds: how a look that passed on
+    this tree started (its server and origin, never its path, page or steps), and a server a look on
+    this tree could not start, said first. Nothing of the maker's (a harness, a fixture, its states)."""
+    test_check_covers_size = False
+
+    def ask(self, react=False):
+        if react:
+            self.write("package.json", json.dumps({"scripts": {"lint": "true", "test": "true"},
+                                                   "dependencies": {"react": "18", "react-dom": "18"}}))
+            self.commit("react")
+        self.start()
+        for i in range(4):
+            self.write(f"src/new{i}.tsx", "export {}\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        return out
+
+    def add_look(self, rec, log=None):
+        st = self.state()
+        snap = next(c["snapshot_after"] for c in reversed(st["checks"]) if c.get("snapshot_after"))
+        rec = dict({"seq": 900, "category": "see", "snapshot_before": snap}, **rec)
+        if not rec.get("unavailable"):
+            rec.setdefault("snapshot_after", snap)
+        st["checks"].append(rec)
+        with open(os.path.join(self.cwd, ".eaos", "T-001", "state.json"), "w") as f:
+            json.dump(st, f)
+        if log is not None:
+            self.write(os.path.join(".eaos", "T-001", "see", f"{rec['seq']:04d}", "server.log"), log)
+
+    def see_part(self, out):
+        """The brief from its see part on (the lines before `then record the check itself`)."""
+        lines = out.splitlines()
+        end = next(i for i, ln in enumerate(lines) if ln.startswith("  then record the check itself"))
+        return lines[:end]
+
+    def test_a_passing_look_gives_how_to_start_one_never_its_states(self):
+        self.ask()
+        argv = ["see", "T-001", "--url", "http://localhost:3000/sessions?seed=three", "--serve", "npm run dev",
+                "--widths", "375,1280", "--step", "type #email := <the text typed then>", "--step", "wait 3 sessions"]
+        self.add_look({"unavailable": False, "exit": 0, "stable": True, "argv": argv,
+                       "see": {"asserted": 1, "url": "http://localhost:3000/sessions", "served_by": "serve"}})
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        line = next(ln for ln in self.see_part(out) if "how to start a look here" in ln)
+        self.assertIn(f"cite a look with --check <its id>: {EAOS} see T-001 --url http://localhost:3000/ --serve "
+                      f"'npm run dev' --widths 375,1280 --step \"type #email := a@b.c\"", line)
+        self.assertIn("(the command starts the server itself)", line)
+        # the states are the checker's: said before the command, and the maker's path and assertions are not given
+        self.assertLess(line.index("are yours to choose"), line.index(f"{EAOS} see"))
+        for maker in ("sessions", "3 sessions", "seed=three", "<the text typed then>"):
+            self.assertNotIn(maker, line)
+        self.assertNotIn("<port>", out)
+        self.assertNotIn("could not start the server", out)
+
+    def test_a_look_at_a_fixture_page_in_eaos_is_not_given(self):
+        self.ask()
+        self.write(".eaos/T-001/scratch/three.html", "<p>x</p>\n")
+        self.add_look({"unavailable": False, "exit": 0, "stable": True,
+                       "argv": ["see", "T-001", "--file", ".eaos/T-001/scratch/three.html", "--step", "wait x"],
+                       "see": {"asserted": 1, "served_by": "file"}})
+        rc, out, err = self.finish()
+        self.assertNotIn("how to start a look here", out)
+        self.assertNotIn("three.html", out)
+
+    def test_a_secret_set_in_serve_is_not_kept_or_printed(self):
+        rt = runtime()
+        self.assertEqual(rt._scrub_secrets("DATABASE_URL=postgres://app:hunter2@db/app PORT=3001 npm run dev"),
+                         "DATABASE_URL=<the value set then> PORT=3001 npm run dev")
+        self.assertEqual(rt._scrub_secrets("NEXTAUTH_SECRET='a b' api_token=x npm start"),
+                         "NEXTAUTH_SECRET=<the value set then> api_token=<the value set then> npm start")
+        self.assertEqual(rt._scrub_secrets("node s.js --db postgres://app:hunter2@db/app"),
+                         "node s.js --db postgres://app:<the value set then>@db/app")
+        self.assertEqual(rt._scrub_secrets("npm run dev -- --port 3001"), "npm run dev -- --port 3001")
+        args = mock.Mock(id="T-001", file=None, url="http://localhost:3000/", wait=45, widths="1280",
+                         timeout=15, unit=None, step=[],
+                         serve="DATABASE_URL=postgres://app:hunter2@db/app npm run dev")
+        argv = rt._see_argv(args)
+        self.assertNotIn("hunter2", " ".join(argv))
+        self.ask()
+        self.add_look({"unavailable": False, "exit": 0, "stable": True, "argv": argv,
+                       "see": {"asserted": 1, "served_by": "serve"}})
+        rc, out, err = self.finish()
+        line = next(ln for ln in self.see_part(out) if "how to start a look here" in ln)
+        self.assertIn("a secret is not kept: set it where it says <the value set then>", line)
+        self.assertNotIn("hunter2", out)
+
+    def test_a_look_against_a_server_already_running_says_to_start_it_first(self):
+        self.ask()
+        self.add_look({"unavailable": False, "exit": 0, "stable": True,
+                       "argv": ["see", "T-001", "--url", "http://localhost:5173/"],
+                       "see": {"asserted": 1, "url": "http://localhost:5173/", "served_by": "running"}})
+        rc, out, err = self.finish()
+        self.assertIn("(a server that was already running at http://localhost:5173/: start it first, the command "
+                      "does not)", out)
+
+    def test_a_look_that_asserted_nothing_or_ran_on_another_tree_is_not_given(self):
+        self.ask()
+        self.add_look({"unavailable": False, "exit": 0, "stable": True, "argv": ["see", "T-001", "--url", "http://x/"],
+                       "see": {"asserted": 0}})
+        rc, out, err = self.finish()
+        self.assertNotIn("how to start a look here", out)
+
+    def test_a_server_that_could_not_start_is_said_first_with_the_server_render_route(self):
+        self.ask(react=True)
+        self.add_look({"unavailable": True, "exit": None, "argv": ["see", "T-001", "--url", "http://localhost:3000/",
+                                                                     "--serve", "npm run dev"],
+                       "reason": "the server command ended (exit 1) before http://localhost:3000/ answered",
+                       "see": {"url": "http://localhost:3000/"}},
+                      log="Error: Environment variable DATABASE_URL is not set\n    at boot (db.ts:3)\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        part = self.see_part(out)
+        i = next(i for i, ln in enumerate(part) if "could not start the server" in ln)
+        self.assertNotIn("how to start a look here", out)
+        self.assertFalse(any("no Chrome" in ln for ln in part[:i]))      # said first in the see part
+        self.assertIn("a look here could not start the server (0900-see: the server command ended (exit 1) before "
+                      "http://localhost:3000/ answered; missing: DATABASE_URL; its log: "
+                      ".eaos/T-001/see/0900/server.log). A crash this change causes is a finding; otherwise do not "
+                      "spend commands starting it again: render it on the server instead: a scratch script in "
+                      ".eaos/T-001/scratch/ that calls renderToStaticMarkup (react-dom/server) on the component with "
+                      "fixture props and stubs for the data layer, then read the markup; what that cannot show is "
+                      "manual_confirmation_required", part[i])
+
+    def test_without_react_the_fallback_is_manual_confirmation(self):
+        self.ask()
+        self.add_look({"unavailable": True, "exit": None, "argv": ["see", "T-001", "--url", "http://localhost:3000/",
+                                                                     "--serve", "npm start"],
+                       "reason": "the server command ended (exit 1) before http://localhost:3000/ answered",
+                       "see": {"url": "http://localhost:3000/"}},
+                      log="Error: SESSION_SECRET is not set\n")
+        rc, out, err = self.finish()
+        line = next(ln for ln in out.splitlines() if "could not start the server" in ln)
+        self.assertNotIn("renderToStaticMarkup", line)
+        self.assertTrue(line.endswith("otherwise do not spend commands starting it again: what only a browser "
+                                      "shows is manual_confirmation_required"), line)
+
+    def test_a_server_that_failed_for_no_named_setting_does_not_stop_the_look(self):
+        # a typo in --serve, or a crash: the checker is not told to stop starting it
+        self.ask()
+        self.add_look({"unavailable": True, "exit": None, "argv": ["see", "T-001", "--url", "http://localhost:3000/",
+                                                                     "--serve", "npm run devv"],
+                       "reason": "the server command could not be started: [Errno 2] No such file",
+                       "see": {"url": "http://localhost:3000/"}})
+        rc, out, err = self.finish()
+        line = next(ln for ln in out.splitlines() if "could not start the server" in ln)
+        self.assertNotIn("its log", line)
+        self.assertNotIn("do not spend commands", line)
+        self.assertIn("Read why first: a wrong start command, start it right and look", line)
+
+    def test_a_server_failure_on_another_tree_is_not_said(self):
+        self.ask()
+        self.add_look({"unavailable": True, "exit": None, "snapshot_before": "an-earlier-tree",
+                       "argv": ["see", "T-001", "--url", "http://localhost:3000/", "--serve", "npm run dev"],
+                       "reason": "the server command ended (exit 1) before http://localhost:3000/ answered",
+                       "see": {"url": "http://localhost:3000/"}}, log="DATABASE_URL is not set\n")
+        rc, out, err = self.finish()
+        self.assertNotIn("could not start the server", out)
+
+    def test_a_harness_in_scratch_is_not_named_on_the_first_round(self):
+        # on round 1 nothing in scratch is the checker's: it is the maker's or the lead's, and the checker
+        # designs its own fixture (the F2 catch: one booked session, nothing else)
+        scratch = os.path.join(self.cwd, ".eaos", "T-001", "scratch")
+        self.start()
+        os.makedirs(os.path.join(scratch, "pages"))
+        for name in ("render.mjs", "notes.txt", os.path.join("pages", "three.html")):
+            self.write(os.path.join(".eaos", "T-001", "scratch", name), "x\n")
+        for i in range(4):
+            self.write(f"src/new{i}.tsx", "export {}\n")
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        for name in ("render.mjs", "three.html", "notes.txt", "a harness is already"):
+            self.assertNotIn(name, out)
+
+    def test_records_alone(self):
+        rt = runtime()
+        cwd = os.getcwd()
+        os.chdir(self.cwd)
+        try:
+            serve = ["see", "T-001", "--url", "http://localhost:3000/", "--serve", "npm run dev"]
+            slow = {"seq": 3, "category": "see", "unavailable": True, "argv": serve,
+                    "reason": "http://localhost:3000/ did not answer in 45s"}
+            self.assertIsNone(rt._server_failure({"checks": [slow]}, "T-001"))        # only slow: see says how
+            crashed = dict(slow, seq=4, reason="the server command ended (exit 1) before http://localhost:3000/ answered")
+            noted = {"seq": 5, "category": "test", "unavailable": True, "reason": "missing: NEXTAUTH_SECRET in .env"}
+            rec, reason, names, log = rt._server_failure({"checks": [crashed, noted]}, "T-001")
+            self.assertEqual((rec["seq"], names, log), (4, ["NEXTAUTH_SECRET"], None))
+            on = dict(crashed, snapshot_before="now")
+            self.assertEqual(rt._server_failure({"checks": [on]}, "T-001", "now")[0]["seq"], 4)
+            self.assertIsNone(rt._server_failure({"checks": [on]}, "T-001", "later"))      # before a fix: not said
+            came_up = {"seq": 6, "category": "see", "unavailable": False, "argv": serve, "exit": 0}
+            self.assertIsNone(rt._server_failure({"checks": [crashed, came_up]}, "T-001"))   # a later look came up
+            no_serve = {"seq": 7, "category": "see", "unavailable": True, "argv": ["see", "T-001", "--url", "http://x/"],
+                        "reason": "the server command ended (exit 1) before http://x/ answered"}
+            self.assertIsNone(rt._server_failure({"checks": [no_serve]}, "T-001"))
+            # nothing on record: the see part is what it was (here: no browser on this machine)
+            with mock.patch.dict(os.environ, {"EAOS_BROWSER": ""}):
+                lines = rt.look_setup_lines({"checks": []}, "T-001", ["src/a.tsx"], "s", "eaos")
+                self.assertEqual(lines, rt.see_lines("T-001", ["src/a.tsx"]))
+            self.assertIn("manual_confirmation_required", lines[0])
+        finally:
+            os.chdir(cwd)
 
 
 class TestSyncedFolder(unittest.TestCase):

@@ -263,6 +263,7 @@ class TestGoalSaysWhatIsNext(GoalCase):
         rc, out, err = self.eaos("goal", "accept", gid)
         self.assertEqual(rc, 0, out + err)
         self.assertTrue(out.startswith(f"ACCEPTANCE NEEDED: {gid}"), out)
+        self.assertNotIn("verdict.md", out)                      # its rules are in the checker's own definition
         self.assertIn("    A-1: An 8-day-old link does not redirect.", out)
         self.assertIn("    D-1: Expiry is computed at read time", out)
         self.assertIn("more line(s) not shown", out)             # the long contract was cut ...
@@ -316,7 +317,7 @@ class TestGoalSaysWhatIsNext(GoalCase):
             rc, out, err = self.eaos("goal", "accept", gid)
             self.assertEqual(rc, 0, out + err)
             self.assertIn("ACCEPTANCE NEEDED", out)
-            self.assertEqual("a browser is here: eaos see" in out, shown, out)
+            self.assertEqual(f"a browser is here: {EAOS} see {gid} " in out, shown, out)   # the full path, as the brief's other commands
             self.assertNotIn("no Chrome", out)
             self.assertEqual(self.eaos("episode", "close", gid, "--abandon", "--reason", "next case")[0], 0)
 

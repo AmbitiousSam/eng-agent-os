@@ -50,8 +50,8 @@ rule who proves the criteria:
 - `NOT READY` (1): a check has failures it did not have before the task, or a learned rule is
   broken. Fix and call again; a rule that truly does not apply here: `--waive R-nnn="why"`.
 - `CHECKER REQUIRED` (1): the checker proves them, not you. Start `eaos-checker` **in the
-  foreground** with exactly the brief printed plus `checklists/verdict.md`, **never your
-  transcript or claims**. On approval it closes the task: report. `finish` again only after
+  foreground** with exactly the brief printed, **never your transcript or claims**. On approval
+  it closes the task: report. `finish` again only after
   fixing a rejection, or if its reply does not say closed.
 - `VERDICTS NEEDED` (1): no checker runs, so you prove them: run what shows each, then the
   command it prints.
