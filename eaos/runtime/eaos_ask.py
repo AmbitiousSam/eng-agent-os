@@ -123,6 +123,33 @@ def ask_of(found):
     return {"id": last["id"], "text": clip(last["text"]), "before": before}
 
 
+def read_back(prompt):
+    """How a prompt that `eaos run` sent to a headless session reads back from its transcript ->
+    the set of texts it can show as. A slash command can be kept as typed or as its words."""
+    text = str(prompt or "").strip()
+    out = {clip(text)} if text else set()
+    m = re.match(r"^/[\w:.-]+(?:\s+(.*))?$", text, re.S)
+    if m and (m.group(1) or "").strip():
+        out.add(clip(m.group(1).strip()))
+    return out
+
+
+def split_sent(later, sent):
+    """later: prompts after the ask (as followups gives them). sent: [(prompt, carried an answer
+    the person gave)] that `eaos run` sent. Each sent prompt accounts for one prompt it reads back
+    as. -> (the prompts the person typed, how many eaos run sent, how many of those carried an answer)."""
+    pool = [(read_back(p), bool(a)) for p, a in sent]
+    typed, n, answers = [], 0, 0
+    for q in later:
+        i = next((k for k, (forms, _a) in enumerate(pool) if q in forms), None)
+        if i is None:
+            typed.append(q)
+            continue
+        n += 1
+        answers += pool.pop(i)[1]
+    return typed, n, answers
+
+
 def followups(found, ask_id):
     """Prompts typed after the ask: each one is a time the person had to come back. None when the
     ask is no longer in the transcript, so the count cannot be known."""

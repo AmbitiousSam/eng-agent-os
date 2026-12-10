@@ -179,7 +179,8 @@ and adds no lead response. Nothing is added to the front door (7,989 of 8,000 by
   2. writes the PR text to `.eaos/<id>/artifacts/pr-body.md` from the report's own lines;
   3. refuses when a recorded file changed since, or cannot be hashed;
   4. creates its own branch `eaos/<id>-<slug>` from where the tree stands, commits exactly the recorded
-     paths (one commit a task; a goal gets one commit an item), and goes back to the starting branch;
+     paths (one commit a task; a goal gets one commit an item), and goes back to the starting branch (with `--stay` it stays on the new branch; a stopped ship
+     still goes back; `eaos run` never passes it);
   5. prints the exact `git push` and `gh pr create` commands.
 - It runs the push and the PR itself only when `eaos.ship.json` **on the remote's default branch, asked
   at that moment with `git ls-remote --symref origin HEAD`**, holds `{"allow": ["push", "pr"]}`.

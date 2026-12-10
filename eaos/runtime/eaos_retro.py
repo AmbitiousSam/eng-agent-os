@@ -75,13 +75,13 @@ def _some(names, n=NAMES):
 
 
 def _tokens(n):
-    return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}k"
+    return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else f"{n:.0f}"
 
 
 def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queue=(), problems=()):
     """tasks: one row a task that closed or is open: {"id", "ep": its latest episode with
     "first" or None, "caught": list or None, "gate": dict or None, "cost": {"total",
-    "lead_responses", "exact"} or None, "no_look": int, "lead_edits_refused": int or None,
+    "lead_responses", "exact", "checker": tokens of its checker chats} or None, "no_look": int, "lead_edits_refused": int or None,
     "unread": bool}. rules: active rule dicts. mark: the last retro's mark or None.
     total_lines: well-formed lines in runs.jsonl now. -> a dict of plain values."""
     seen = mark.get("count") if isinstance(mark, dict) else None
@@ -103,19 +103,27 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
                       if isinstance(c, dict) and c.get("verdict") == "manual_confirmation_required")
     s["no_look"] = sum(int(t.get("no_look") or 0) for t in inwin)
 
-    # prompts: one count an ask. Tasks that share an ask (items of a goal in one chat) are one.
-    asks, uncounted = {}, []
+    # prompts: one count an ask. Tasks that share an ask (items of a goal in one chat, or the tasks
+    # of one ask `eaos run` worked) are one. What the runner sent is kept apart from what was typed.
+    def count(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+    asks, uncounted, run = {}, [], {}
     for t in inwin:
         n = t["ep"].get("prompts")
         if not isinstance(n, int) or isinstance(n, bool):
             uncounted.append(t["id"])
             continue
-        key = t["ep"].get("ask_id") or t["id"]
+        q = t["ep"].get("queue")
+        key = ("queue", q) if isinstance(q, str) and q else ("ask", t["ep"].get("ask_id") or t["id"])
         if key not in asks or n >= asks[key][0]:
             asks[key] = (n, t["id"])
+        sent, answers = count(t["ep"].get("prompts_run")), count(t["ep"].get("answers_run"))
+        was = run.get(key, (0, 0))
+        run[key] = (max(was[0], sent), max(was[1], min(answers, sent)))
     s["prompts"] = {"asks": len(asks), "typed": sum(n for n, _ in asks.values()),
                     "one": sum(1 for n, _ in asks.values() if n == 1),
-                    "most": max(asks.values()) if asks else None, "uncounted": uncounted}
+                    "most": max(asks.values()) if asks else None, "uncounted": uncounted,
+                    "run": sum(n for n, _ in run.values()), "answers": sum(a for _, a in run.values())}
 
     # refused before the person saw it
     by, kinds, unrecorded, refused_rule = {}, {}, [], {}
@@ -177,6 +185,23 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
                 "responses": _median([c.get("lead_responses") or 0 for c in m])}
 
     s["cost"], s["cost_before"] = cost(inwin), cost(before)
+
+    # the checker's share of the tokens, over the tasks measured whole that kept a checker count,
+    # beside how often it failed work in them (only where the refusals were recorded)
+    def whole(t):
+        c = t.get("cost")
+        if not (isinstance(c, dict) and c.get("total") and c.get("exact") is not False):
+            return False
+        n = c.get("checker")
+        return isinstance(n, (int, float)) and not isinstance(n, bool) and 0 <= n <= c["total"]
+    m = [t for t in inwin if whole(t)]
+    ran = [t for t in m if t["cost"]["checker"] > 0]
+    told = [t for t in ran if isinstance(t.get("caught"), list)]
+    refused = [sum(1 for c in t["caught"] if isinstance(c, dict) and c.get("by") == "checker") for t in told]
+    s["checker_share"] = {"measured": len(m), "unmeasured": len(inwin) - len(m),
+                          "checker": sum(t["cost"]["checker"] for t in m), "total": sum(t["cost"]["total"] for t in m),
+                          "ran": len(ran), "refused": sum(refused), "refused_in": sum(1 for n in refused if n),
+                          "refusals_unrecorded": len(ran) - len(told)}
     waits = {}
     for e in queue:
         if isinstance(e, dict) and e.get("status") in ("waiting", "failed"):
@@ -206,7 +231,10 @@ def lines(s, me="eaos"):
         if p["asks"]:
             out.append(f"prompts: {p['typed']} typed for {p['asks']} ask(s), {p['one']} of them took one prompt; "
                        f"most: {p['most'][1]} ({p['most'][0]})"
-                       + (f"; not counted for {len(p['uncounted'])} task(s)" if p["uncounted"] else ""))
+                       + (f"; not counted for {len(p['uncounted'])} task(s)" if p["uncounted"] else "")
+                       + (f"; {p['run']} more sent by {me} run, not counted as typed"
+                          + (f" ({p['answers']} of them carried the person's answer)" if p.get("answers") else "")
+                          if p.get("run") else ""))
         else:
             out.append(f"prompts: not counted for any of the {s['tasks']} task(s) (closed by an older build, or "
                        f"the chat could not be read)")
@@ -259,6 +287,20 @@ def lines(s, me="eaos"):
         else:
             out.append(f"cost: not measured for any of the {s['tasks']} task(s) (no ledger lines, or only part of the "
                        f"run was measured: the Stop hook writes them)")
+        k = s.get("checker_share") or {}
+        if k.get("measured"):
+            if k["ran"]:
+                line = (f"checker share of tokens: {100 * k['checker'] / k['total']:.0f}% ({_tokens(k['checker'])} of "
+                        f"{_tokens(k['total'])} over {k['measured']} measured task(s)); a checker chat ran on {k['ran']} "
+                        f"of them and "
+                        + ("its refusals were not recorded (closed by an older build)"
+                           if k["refusals_unrecorded"] == k["ran"] else
+                           f"failed work {k['refused']} time(s) in {k['refused_in']} of those"
+                           + (f"; its refusals not recorded for {k['refusals_unrecorded']} task(s)"
+                              if k["refusals_unrecorded"] else "")))
+            else:
+                line = f"checker share of tokens: no checker chat was measured in the {k['measured']} measured task(s)"
+            out.append(line + (f"; not measured for {k['unmeasured']} task(s)" if k["unmeasured"] else ""))
     if s["queue"]:
         out.append("queue: " + ", ".join(f"{n} {k}" for k, n in sorted(s["queue"].items())) + f" ({me} queue)")
     if s["open"]:

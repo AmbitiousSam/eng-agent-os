@@ -88,6 +88,19 @@ def ep(task, pos, closed="2026-12-01T10:00:00", **more):
 
 
 class TestRetroPure(unittest.TestCase):
+    def test_finish_check_refusals_are_grouped_under_their_kind(self):
+        kind = runtime().FINISH_CHECK_KIND
+        tasks = [{"id": "T-001", "ep": ep("T-001", 0), "caught": [
+                     {"by": "gate", "what": "a", "kinds": [kind]},
+                     {"by": "gate", "what": "b", "kinds": ["check lint", kind]}], "gate": None, "cost": None},
+                 {"id": "T-002", "ep": ep("T-002", 1), "caught": [{"by": "gate", "what": "c", "kinds": [kind]}],
+                  "gate": None, "cost": None}]
+        s = M.summarize(tasks, [], None, 2)
+        self.assertEqual(s["caught"]["kinds"]["gate"], {kind: 3, "check lint": 1})
+        text = "\n".join(M.lines(s, "E"))
+        self.assertIn(f"gate 3: {kind} 3, check lint 1", text)
+        self.assertNotIn("kind not kept", text)
+
     def test_the_window_is_a_count_of_good_lines_and_an_amended_close_is_not_new(self):
         raw = [json.dumps({"task": "T-001", "closed": "2026-12-01T10:00:00", "close_revision": 1}), "{not json", "",
                json.dumps({"task": "T-002", "closed": "yesterday"}), json.dumps(["a list"]),
@@ -125,7 +138,8 @@ class TestRetroPure(unittest.TestCase):
         s = M.summarize(tasks, rules, None, 4, skipped=1, queue=[{"status": "waiting", "wait": "lock"}],
                         problems=["the ledger could not be read"])
         self.assertEqual((s["tasks"], s["all"], s["every"]), (4, 4, True))
-        self.assertEqual(s["prompts"], {"asks": 2, "typed": 4, "one": 1, "most": (3, "T-003"), "uncounted": ["T-004"]})
+        self.assertEqual(s["prompts"], {"asks": 2, "typed": 4, "one": 1, "most": (3, "T-003"), "uncounted": ["T-004"],
+                                        "run": 0, "answers": 0})
         self.assertEqual(s["caught"]["unrecorded"], ["T-003"])
         self.assertEqual(s["rules"][0]["refused"], 1)
         text = "\n".join(M.lines(s, "E"))
@@ -159,6 +173,54 @@ class TestRetroPure(unittest.TestCase):
         text = "\n".join(M.lines(s))
         self.assertIn("rule R-009 (together): in scope of none of the 20 gated task(s)", text)
         self.assertIn("the 10 before: 1.00M and 10: up 2.0 times", text)
+
+    def test_the_checker_share_is_said_only_over_tasks_measured_whole(self):
+        def cost(total, checker, exact=True):
+            return {"total": total, "lead_responses": 5, "exact": exact, "checker": checker}
+        caught = [{"by": "checker", "what": "a"}, {"by": "checker", "what": "b"}, {"by": "gate", "what": "c"}]
+        tasks = [
+            {"id": "T-001", "ep": ep("T-001", 0), "caught": caught, "cost": cost(2000000, 500000)},
+            {"id": "T-002", "ep": ep("T-002", 1), "caught": [], "cost": cost(1000000, 250000)},
+            {"id": "T-003", "ep": ep("T-003", 2), "caught": [], "cost": cost(1000000, 0)},           # no checker ran
+            {"id": "T-004", "ep": ep("T-004", 3), "caught": None, "cost": cost(9000000, 9000000, exact=False)},
+            {"id": "T-005", "ep": ep("T-005", 4), "caught": [], "cost": {"total": 1000000, "lead_responses": 5}},
+            {"id": "T-006", "ep": ep("T-006", 5), "caught": None, "cost": None}]
+        s = M.summarize(tasks, [], None, 6)
+        self.assertEqual(s["checker_share"], {"measured": 3, "unmeasured": 3, "checker": 750000, "total": 4000000,
+                                              "ran": 2, "refused": 2, "refused_in": 1, "refusals_unrecorded": 0})
+        text = "\n".join(M.lines(s))
+        self.assertIn("checker share of tokens: 19% (750k of 4.00M over 3 measured task(s)); a checker chat ran on 2 "
+                      "of them and failed work 2 time(s) in 1 of those; not measured for 3 task(s)", text)
+
+        tasks[1]["caught"] = None                                                  # its refusals were not kept
+        text = "\n".join(M.lines(M.summarize(tasks, [], None, 6)))
+        self.assertIn("failed work 2 time(s) in 1 of those; its refusals not recorded for 1 task(s)", text)
+        tasks[0]["caught"] = None
+        text = "\n".join(M.lines(M.summarize(tasks, [], None, 6)))
+        self.assertIn("ran on 2 of them and its refusals were not recorded", text)
+        self.assertNotIn("failed work 0", text)                                    # never "0 refusals" over no record
+
+        text = "\n".join(M.lines(M.summarize(tasks[2:3], [], None, 1)))
+        self.assertIn("checker share of tokens: no checker chat was measured in the 1 measured task(s)", text)
+        text = "\n".join(M.lines(M.summarize(tasks[3:], [], None, 3)))
+        self.assertNotIn("checker share", text)                                    # nothing measured whole: no number
+
+    def test_prompts_eaos_run_sent_are_not_counted_as_typed(self):
+        tasks = [   # one queued goal ask: its goal and items are one ask, whatever chat each was opened in
+            {"id": "T-001", "ep": ep("T-001", 0, prompts=1, ask_id="g1", queue="Q-001", prompts_run=0, answers_run=0)},
+            {"id": "T-002", "ep": ep("T-002", 1, prompts=2, ask_id="i1", queue="Q-001", prompts_run=3, answers_run=1)},
+            {"id": "T-003", "ep": ep("T-003", 2, prompts=1, ask_id="i2", queue="Q-001", prompts_run=1, answers_run=0)},
+            {"id": "T-004", "ep": ep("T-004", 3, prompts=2, ask_id="a1")},                     # typed in a chat
+            {"id": "T-005", "ep": ep("T-005", 4, prompts=1, ask_id="a2", queue="Q-002", prompts_run=True,
+                                     answers_run=-4)}]                                       # nonsense is not a count
+        s = M.summarize(tasks, [], None, 5)
+        p = s["prompts"]
+        self.assertEqual((p["asks"], p["typed"], p["one"], p["run"], p["answers"]), (3, 5, 1, 3, 1))
+        text = "\n".join(M.lines(s, "E"))
+        self.assertIn("prompts: 5 typed for 3 ask(s), 1 of them took one prompt", text)
+        self.assertIn("; 3 more sent by E run, not counted as typed (1 of them carried the person's answer)", text)
+        text = "\n".join(M.lines(M.summarize(tasks[3:4], [], None, 1), "E"))
+        self.assertNotIn("sent by E run", text)                                    # said only when the runner sent any
 
 
 class TestRetroVerb(RetroCase):
@@ -235,6 +297,69 @@ class TestRetroVerb(RetroCase):
         out = self.eaos("init")[1]
         self.assertIn("retro due: 10 task(s) closed since the last one", out)
         self.assertIn(" retro", out)
+
+    def test_the_checker_tokens_come_from_the_ledger_by_role(self):
+        a = self.new("checked", "src/checked.ts")
+        self.write("src/checked.ts", "export const checked = 2\n")
+        self.assertEqual(self.eaos("finish", a, "--verdict", self.OK)[0], 0)
+        st = self.state(a)
+        st["caught"] = [{"by": "checker", "what": "it printed 1"}]
+        self.put_state(a, st)
+        rows = [{"task": a, "session": "s1", "chat": "c1", "agent": "lead", "role": "lead", "measured": True,
+                 "in": 100, "out": 100, "cache_read": 600, "cache_create": 0, "responses": 4},
+                {"task": a, "session": "s1", "chat": "c1", "agent": "k1", "role": "checker", "measured": True,
+                 "in": 50, "out": 50, "cache_read": 100, "cache_create": 0, "responses": 2},
+                {"task": a, "session": "s1", "chat": "c1", "agent": "b1", "role": "builder", "measured": True,
+                 "in": 0, "out": 0, "cache_read": 0, "cache_create": 0, "responses": 1}]
+        with open(os.path.join(self.cwd, ".eaos", "ledger.jsonl"), "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        rc, out, err = self.eaos("retro", "--json")
+        self.assertEqual(rc, 0, out + err)
+        k = json.loads(out)["checker_share"]
+        self.assertEqual((k["checker"], k["total"], k["ran"], k["refused"]), (200, 1000, 1, 1))
+        out = self.eaos("retro", "--all")[1]
+        self.assertIn("checker share of tokens: 20% (200 of 1k over 1 measured task(s)); a checker chat ran on 1 of "
+                      "them and failed work 1 time(s) in 1 of those", out)
+
+    def test_prompts_eaos_run_sent_are_kept_apart_from_the_persons(self):
+        a = self.new("queued", "src/queued.ts")
+        qdir = os.path.join(self.cwd, ".eaos", "queue")
+        os.makedirs(qdir, exist_ok=True)
+        with open(os.path.join(qdir, "Q-001.json"), "w") as f:
+            json.dump({"id": "Q-001", "ask": "fix the queued value", "status": "running", "sessions": [
+                {"sid": "s1", "kind": "ask", "prompt": "/agentic-os fix the queued value"},
+                {"sid": "s1", "kind": "answer", "prompt": "Answer: use 2"},
+                {"sid": "s1", "kind": "answer"}]}, f)                  # kept by an older runner: "Continue."
+        chat = os.path.join(os.path.realpath(self.tmp.name), "queued.jsonl")
+        with open(chat, "w") as f:
+            for pid, text in (("p1", "<command-name>/agentic-os</command-name><command-args>fix the queued value"
+                                     "</command-args>"),
+                              ("p2", "Answer: use 2"), ("p3", "Continue."), ("p4", "and keep the old name")):
+                f.write(json.dumps({"type": "user", "uuid": pid, "message": {"content": text}}) + "\n")
+        st = self.state(a)
+        st["queue"] = "Q-001"
+        st["ask"] = {"id": "p1", "text": "fix the queued value", "before": [], "transcript": chat, "session": "s1"}
+        self.put_state(a, st)
+        self.write("src/queued.ts", "export const queued = 2\n")
+        rc, out, err = self.eaos("finish", a, "--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("2 prompts: the ask and 1 follow-up; eaos run sent 2 more, 1 of them carrying your answer.", out)
+        last = self.episodes()[-1]
+        self.assertEqual((last["prompts"], last["prompts_run"], last["answers_run"], last["queue"]), (2, 2, 1, "Q-001"))
+        rc, out, err = self.eaos("retro")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("prompts: 2 typed for 1 ask(s)", out)
+        self.assertIn("2 more sent by ", out)
+        self.assertIn(" run, not counted as typed (1 of them carried the person's answer)", out)
+
+        b = self.new("typed", "src/typed.ts")             # a task the runner did not start: every prompt is typed
+        st = self.state(b)
+        st["ask"] = {"id": "p1", "text": "fix the queued value", "before": [], "transcript": chat, "session": "s1"}
+        self.put_state(b, st)
+        self.write("src/typed.ts", "export const typed = 2\n")
+        self.assertEqual(self.eaos("finish", b, "--verdict", self.OK)[0], 0)
+        last = self.episodes()[-1]
+        self.assertEqual((last["prompts"], last["prompts_run"], last["queue"]), (4, 0, None))
 
 
 if __name__ == "__main__":

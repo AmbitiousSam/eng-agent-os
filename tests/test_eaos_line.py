@@ -213,6 +213,27 @@ class TestShip(LineCase):
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "1")
 
+    def test_stay_keeps_the_tree_on_the_new_branch_with_the_change(self):
+        tid, _ = self.done("a task", "src/lonely.ts", {"src/lonely.ts": "export const alone = 2\n"})
+        start = self.gitout("branch", "--show-current")
+        branch = f"eaos/{tid}-a-task"
+        rc, out, err = self.ship(tid, "--stay")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"SHIPPED LOCALLY: {tid} on branch {branch}: 1 commit", out)
+        self.assertIn(f"you are on {branch}, which holds the change", out)
+        self.assertNotIn("you are back on", out)
+        self.assertEqual(self.gitout("branch", "--show-current"), branch)
+        with open(os.path.join(self.cwd, "src", "lonely.ts")) as f:
+            self.assertEqual(f.read(), "export const alone = 2\n")           # the verified change is in the tree
+        self.assertEqual(self.gitout("status", "--porcelain", "--", "src"), "")
+        self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "1")
+        self.assertEqual(self.state(tid)["ship"]["from"], start)
+        rc, out, err = self.ship(tid, "--stay")                           # again, from the branch: nothing twice
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "1")
+        self.assertEqual(self.gitout("branch", "--show-current"), branch)
+        self.assertIn("--stay", self.eaos("ship", "--help")[1])
+
     def test_a_goal_ships_as_one_branch_with_a_commit_an_item(self):
         gid = self.eaos("task", "new", "Plans", "--kind", "goal", "--stakes", "internal")[1].strip().splitlines()[-1]
         intent = os.path.join(os.path.realpath(self.tmp.name), "intent.md")
@@ -252,6 +273,59 @@ class TestShip(LineCase):
         self.assertIn("## Items", body)
         self.assertIn("## Changed (2 files)", body)
         self.assertEqual(self.state(items[1])["ship"]["with"], gid)
+
+    def test_a_ship_stopped_by_a_failed_commit_carries_on_when_run_again(self):
+        gid = self.eaos("task", "new", "Plans", "--kind", "goal", "--stakes", "internal")[1].strip().splitlines()[-1]
+        intent = os.path.join(os.path.realpath(self.tmp.name), "intent.md")
+        with open(intent, "w") as f:
+            f.write(GOAL_INTENT)
+        self.assertEqual(self.eaos("goal", "intent", gid, "--file", intent)[0], 0)
+        self.assertEqual(self.eaos("goal", "lock", gid)[0], 0)
+        for title, serves, path in (("change a plan", "R-1", "src/plan.ts"), ("tell others", "R-2", "src/other.ts")):
+            tid = self.eaos("goal", "item", gid, "--title", title, "--serves", serves)[1].strip().splitlines()[-1]
+            self.assertEqual(self.eaos("rules", tid, "--paths", path)[0], 0)
+            self.write(path, f"export const v = '{title}'\n")
+            self.eaos("verify", tid, "--criterion", "AC-1", "--verdict", "verified", "--evidence", "ran it: saw the value")
+            self.assertIn(self.eaos("finish", tid)[0], (0, 3))
+        self.eaos("verify", gid, "--criterion", "A-1", "--verdict", "verified", "--evidence", "ran both: the change was seen")
+        self.assertIn(self.eaos("finish", gid)[0], (0, 3))
+        hook = os.path.join(self.cwd, ".git", "hooks", "pre-commit")     # the person's hook refuses one file
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\nif git diff --cached --name-only | grep -q other.ts; then echo 'no other.ts'; exit 1; fi\n")
+        os.chmod(hook, 0o755)
+        start = self.gitout("branch", "--show-current")
+        branch = f"eaos/{gid}-plans"
+        rc, out, err = self.ship(gid, "--stay")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("git commit failed", out)
+        self.assertIn(f"{EAOS} ship {gid}", out)                          # how to carry on
+        self.assertEqual(self.gitout("branch", "--show-current"), start)  # a stopped ship goes back, --stay or not
+        self.assertEqual(self.gitout("log", "--format=%s", f"{start}..{branch}").splitlines(), ["change a plan"])
+        rc, out, err = self.ship(gid)                                     # the hook still refuses: still stopped
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("git commit failed", out)
+        self.assertNotIn("already exists", out)
+        os.remove(hook)
+        rc, out, err = self.ship(gid, "--branch", "feature/x")           # another branch would leave the first commit out
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("stopped part way", out)
+        self.assertIn(branch, out)
+        self.assertEqual(self.gitout("branch", "--list", "feature/x"), "")
+        self.assertEqual(self.state(gid)["ship"]["branch"], branch)
+        rc, out, err = self.ship(gid, "--stay")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"on branch {branch}: 2 commits", out)
+        self.assertEqual(self.gitout("log", "--format=%s", f"{start}..{branch}").splitlines(),
+                         ["tell others", "change a plan"])                 # nothing committed twice
+        self.assertEqual(self.gitout("branch", "--show-current"), branch)  # a goal stays too
+        self.assertEqual(self.gitout("status", "--porcelain", "--", "src"), "")
+        s = self.state(gid)["ship"]
+        self.assertNotIn("stopped", s)
+        self.assertEqual(len(s["commits"]), 2)
+        rc, out, err = self.ship(gid)                                     # and again: nothing new
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.gitout("rev-list", "--count", f"{start}..{branch}"), "2")
 
     def test_it_pushes_only_what_the_remote_itself_allows(self):
         tmp = os.path.realpath(self.tmp.name)
@@ -473,9 +547,11 @@ class TestRun(RunCase):
         self.assertIn("/agentic-os fix lonely", out)
         self.assertEqual(self.log(), [])                                  # a dry run starts nothing
         self.turns([{"ops": self.work("T-001", "fix lonely", "src/lonely.ts"), "result": "It is fixed."}])
+        start = self.gitout("branch", "--show-current")
         rc, out, err = self.run_queue()
         self.assertEqual(rc, 0, out + err)
         self.assertIn("Q-001 DONE: T-001 closed verified", out)
+        self.assertEqual(self.gitout("branch", "--show-current"), start)  # the runner ships without --stay
         self.assertIn("SHIPPED LOCALLY", out)
         self.assertIn("It is fixed.", out)
         self.assertIn("written before the runner shipped it", out)       # the report cannot contradict the ship
@@ -492,6 +568,7 @@ class TestRun(RunCase):
         with open(os.path.join(self.cwd, ".eaos", "queue", "Q-001.json")) as f:
             e = json.load(f)
         self.assertEqual((e["status"], e["sessions"][0]["sid"]), ("done", first["argv"][3]))
+        self.assertEqual(e["sessions"][0]["prompt"], "/agentic-os fix lonely")    # kept: a retro does not count it as typed
 
         self.eaos("queue", "add", "paint it")                             # the session asks instead of working
         self.turns([{"result": "Which colour?"},
@@ -616,6 +693,39 @@ class TestRun(RunCase):
             e = json.load(f)
         self.assertNotIn("resume", e)                                     # taken once: a later wait does not resume again
         self.assertIsNone(e["wait"])
+
+    def test_an_ask_that_names_an_untracked_file_stops_before_its_session(self):
+        self.write("src/new_feature.py", "def draft():\n    pass\n")         # the person's untracked draft
+        self.write("notes/other.md", "unrelated\n")
+        self.eaos("queue", "add", "finish src/new_feature.py")
+        rc, out, err = self.run_queue()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("src/new_feature.py", out)                          # named: ship could not commit a change to it
+        self.assertIn("commit or stash", out)
+        self.assertIn(f"{EAOS} queue answer Q-001", out)                  # a task that only reads it may go on
+        self.assertNotIn("other.md", out)
+        self.assertEqual(self.log(), [])                                  # no session was paid for
+        self.eaos("queue", "answer", "Q-001", "it only reads it")
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("/agentic-os finish src/new_feature.py", out)
+        self.eaos("queue", "drop", "Q-001")
+        self.eaos("queue", "add", "finish new_feature.py.")               # by its file name, when only one has it
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("src/new_feature.py", out)
+        self.eaos("queue", "drop", "Q-002")
+        self.write("lib/new_feature.py", "x = 1\n")                     # two share the name: only a path names one
+        self.eaos("queue", "add", "finish new_feature.py and polish other.md")
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertNotIn("new_feature.py", out)
+        self.assertIn("notes/other.md", out)
+        self.eaos("queue", "drop", "Q-003")
+        self.eaos("queue", "add", "add a settings page")                  # unrelated untracked files do not block
+        rc, out, err = self.run_queue("--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("new_feature", out)
+        self.assertIn("/agentic-os", out)
 
     def test_a_goal_stops_for_the_lock_then_runs_an_item_a_session(self):
         plan = os.path.join(os.path.realpath(self.tmp.name), "goal-plan.md")

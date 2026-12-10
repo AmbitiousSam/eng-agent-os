@@ -729,6 +729,23 @@ class TestSizeIsCoveredByEvidence(GateCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("NOT READY", out)
 
+    def test_a_finish_check_refusal_is_caught_with_its_kind(self):
+        self.bare()
+        self.start()
+        self.big()
+        rc, out, err = self.finish("--verdict", self.OK, "--check", "echo broken; exit 3")
+        self.assertEqual(rc, 1, out + err)
+        last = self.state()["caught"][-1]
+        self.assertEqual((last["by"], last["kinds"]), ("gate", ["check finish --check"]))
+        self.assertIn('--check "echo broken; exit 3"', last["what"])
+
+    def test_a_finish_check_refusal_with_no_gate_is_caught_with_its_kind(self):
+        rc, out, err = self.eaos("task", "new", "no gate", "--criterion", "AC-1: it works")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.finish("--check", "false", "--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(self.state()["caught"][-1]["kinds"], ["check finish --check"])
+
     def test_a_rules_file_edited_during_the_task_still_needs_the_checker(self):
         self.start()
         self.big()

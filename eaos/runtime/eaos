@@ -2212,10 +2212,11 @@ def cmd_episode_close(args):
     # The chat is read before any lock is taken: a long transcript must not hold the project.
     try:
         seen = load_state(args.id)
-        later = _followups(seen)
+        later, sent, answers = _person_followups(seen)
         ask_id = seen["ask"].get("id") if isinstance(seen.get("ask"), dict) else None
+        queued = seen.get("queue") if isinstance(seen.get("queue"), str) else None
     except SystemExit:
-        later, ask_id = None, None
+        later, sent, answers, ask_id, queued = None, 0, 0, None, None
     with project_lock():
         with task_lock(args.id):
             state = load_state(args.id)
@@ -2330,8 +2331,12 @@ def cmd_episode_close(args):
                 "verdict": verdict,
                 "tokens": "unavailable",  # the CLI cannot see host token counts; never infer
                 # for the retro: the ask and every prompt after it, as the chat stood at the close
-                # (None: not counted); which ask it was; and whether this close judged nothing
+                # (None: not counted); which ask it was; and whether this close judged nothing.
+                # Prompts `eaos run` sent (the queued ask's sessions) are not the person's: kept apart.
                 "prompts": None if later is None else len(later) + 1,
+                "prompts_run": None if later is None else sent,
+                "answers_run": None if later is None else answers,
+                "queue": queued,
                 "ask_id": ask_id,
                 "abandoned": bool(args.abandon),
                 "wall_seconds": wall_seconds,
@@ -4344,7 +4349,8 @@ def _retro_tasks(M, eps, problems):
                 tot = L.task_totals(rows, tid)
                 if tot["records"]:
                     t["cost"] = {"total": tot["total"], "lead_responses": tot["lead"]["responses"],
-                                 "exact": not tot["unmeasured"]}
+                                 "exact": not tot["unmeasured"],
+                                 "checker": sum((tot["by_role"].get("checker") or {}).get(k, 0) for k in L.FIELDS)}
             except Exception:
                 pass
         out.append(t)
@@ -4653,18 +4659,56 @@ def _followups(state):
     except Exception:
         return None
 
+def _run_sent(state):
+    """The prompts `eaos run` sent to the sessions of this task's queued ask: [(prompt, carried the
+    person's answer)]. [] for a task the runner did not start, or whose ask file cannot be read."""
+    qid = state.get("queue")
+    if not (isinstance(qid, str) and re.match(r"^Q-\d+$", qid)):
+        return []
+    try:
+        L, qdir = _q()
+        e = next((x for x in L.entries(qdir) if x["id"] == qid and not x.get("unreadable")), None)
+    except Exception:
+        return []
+    if e is None:
+        return []
+    out = [("/agentic-os " + str(e.get("ask") or ""), False)]
+    for s in e.get("sessions") or []:
+        if not isinstance(s, dict):
+            continue
+        kind = str(s.get("kind") or "")
+        if isinstance(s.get("prompt"), str):
+            p = s["prompt"]
+        else:       # kept by an older runner, which did not keep what it sent
+            p = ("Continue." if kind == "answer" else "/agentic-os accept" if kind == "accept" else
+                 "/agentic-os next" if kind.startswith("item:") else "/agentic-os " + str(e.get("ask") or ""))
+        out.append((p, kind == "answer" and p.startswith("Answer: ")))
+    return out
+
+def _person_followups(state):
+    """The prompts after the ask split by who sent them -> (the person's list or None when the chat
+    cannot be read, how many `eaos run` sent, how many of those carried the person's answer)."""
+    later = _followups(state)
+    if later is None:
+        return None, 0, 0
+    sent = _run_sent(state)
+    return _ask().split_sent(later, sent) if sent else (later, 0, 0)
+
 def closing_lines(task_id, state):
     """The three lines every report ends with: prompts the person had to type, what was caught
     before they saw the work, and what it cost. Built from state, the transcript and the
     ledger; where one of them cannot be read the line says so instead of guessing."""
     ask = state.get("ask") if isinstance(state.get("ask"), dict) else {}
-    later = _followups(state)
+    later, sent, answers = _person_followups(state)
     if later is None:
         said = "Prompts: not counted (the chat could not be read)."
     elif not later:
         said = "One prompt."
     else:
         said = f"{len(later) + 1} prompts: the ask and {len(later)} follow-up{'s' if len(later) != 1 else ''}."
+    if sent:        # the runner's own prompts are not ones the person typed
+        said = (said[:-1] + f"; eaos run sent {sent} more"
+                + (f", {answers} of them carrying your answer" if answers else "") + ".")
     caught = [c for c in state.get("caught") or [] if isinstance(c, dict)]
     names = {"gate": "the gate refused", "checker": "the checker failed", "verdict": "a verdict failed"}
     if not isinstance(state.get("caught"), list):   # a task opened before this was kept
@@ -6822,6 +6866,8 @@ def _unit_waived(state):
     return {w["rule"] for u in units_of(state).values() if u.get("status") != "cancelled"
             for w in (u.get("waived") or [])}
 
+FINISH_CHECK_KIND = "check finish --check"    # the retro's kind for a refusal by the lead's own --check commands
+
 def _finish_checks(task_id, cmds):
     """`finish --check "<cmd>"`: each command runs as a gate check of category test on the tree as
     it is, as `eaos check <task> --category test --cmd` runs it. A command that already passed
@@ -6871,6 +6917,10 @@ def gate_run(args):
                 print(line)
         bad = _finish_checks(args.id, getattr(args, "check", None))
         if bad:
+            with task_lock(args.id):
+                st = load_state(args.id)
+                note_caught(st, "gate", "; ".join(bad), kinds=[FINISH_CHECK_KIND])
+                save_state(args.id, st)
             print(f"NOT READY: {args.id}. {' '.join(bad)} Nothing was reported or closed.")
             sys.exit(1)
         _record_inline_verdicts(args.id, verdicts)
@@ -7019,14 +7069,15 @@ def gate_run(args):
         notes.append(_one_line("check " + ", ".join(
             n + (f" (exit code {codes[n]}, it was {was[n]} at the start call)" if codes.get(n) != was.get(n) else "")
             for n in same) + ": still failing as before the task, no new failure lines", 400))
-    failed += _finish_checks(args.id, getattr(args, "check", None))     # the lead's own: run before anything is decided
+    own = _finish_checks(args.id, getattr(args, "check", None))     # the lead's own: run before anything is decided
+    failed += own
     problems = failed + [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. "
                          f"Why: {v['rule'].get('why') or '-'}" for v in applied["violations"]]
     if problems:
         with task_lock(args.id):
             st = load_state(args.id)
             note_caught(st, "gate", "; ".join(problems),
-                        kinds=["check " + n for n in failed_names]
+                        kinds=["check " + n for n in failed_names] + ([FINISH_CHECK_KIND] if own else [])
                         + [f"rule {v['rule']['id']} ({v['rule']['form']})" for v in applied["violations"]])
             st["gate"]["rules_seen"] = _rules_seen(R, st["gate"], rules, files)
             save_state(args.id, st)
@@ -7572,7 +7623,13 @@ def cmd_ship(args):
         _ship_stop("REFUSED", "; ".join(problems) + f". Its files cannot be told from other work. Nothing was "
                    f"committed: commit by hand. The PR text was still written: {body_rel}")
     # Already committed by an earlier `ship`: the files are on its branch, not here, and are not read again.
-    todo = [] if "commits" in done else work
+    # A ship that stopped part way kept which tasks it committed; a rerun commits the rest on the same branch.
+    if "commits" not in done:
+        todo = work
+    elif done.get("stopped"):
+        todo = [w for w in work if w[0] not in set(done.get("tasks") or [])]
+    else:
+        todo = []
     moved = sorted({f for _t, _s, changed in todo for f, h in changed.items()
                     if h == X.UNHASHED or X.file_hash(f) != latest.get(f)})
     if moved:
@@ -7592,6 +7649,10 @@ def cmd_ship(args):
     want = args.branch or done.get("branch") or L.branch_name(args.id, state.get("title"))
     if args.branch and (want.startswith("-") or _git_w("check-ref-format", "--branch", want)[0] != 0):
         _ship_stop("REFUSED", f"`{want}` is not a branch name. Nothing was committed.")
+    if done.get("stopped") and done.get("branch") and want != done["branch"]:
+        _ship_stop("REFUSED", f"an earlier ship stopped part way and committed {', '.join(done.get('tasks') or [])} "
+                              f"on {done['branch']}; {want} would leave those out. Run {_me()} ship {args.id} "
+                              f"without --branch to commit the rest on {done['branch']}. Nothing was committed.")
     if want == start and want != done.get("branch"):
         _ship_stop("REFUSED", f"{want} is the branch you are on. Ship commits on a branch of its own: leave out "
                               f"--branch or name a new one. Nothing was committed.")
@@ -7604,6 +7665,7 @@ def cmd_ship(args):
                               f"or delete it. Nothing was committed.")
     base = done.get("base") or head
     commits = list(done.get("commits") or [])
+    shipped = list(done.get("tasks") or [])
     back = None
     if todo:
         rc, out = _git_w("checkout", want) if exists else _git_w("checkout", "-b", want)
@@ -7631,19 +7693,30 @@ def cmd_ship(args):
                 elif rc != 0:       # could not look is not "already committed"
                     failed = f"git could not say whether anything of {t} is staged: {out}"
                     break
+            shipped.append(t)
             if is_goal:
                 with task_lock(t):
                     s2 = load_state(t)
                     s2["ship"] = {"at": now_iso(), "branch": want, "commit": sha, "with": args.id}
                     save_state(t, s2)
-        rc, out = _git_w("checkout", start) if start else _git_w("checkout", "--detach", head)
-        back = (f"you are back on {start or head[:8]}; the change is on {want}" if rc == 0 else
-                f"could not go back to {start or head[:8]} ({out}): you are on {want}")
+        if args.stay and not failed:    # --stay: the tree keeps the verified change, on its branch
+            back = f"you are on {want}, which holds the change; {start or head[:8]} is where you started"
+        else:
+            rc, out = _git_w("checkout", start) if start else _git_w("checkout", "--detach", head)
+            back = (f"you are back on {start or head[:8]}; the change is on {want}" if rc == 0 else
+                    f"could not go back to {start or head[:8]} ({out}): you are on {want}")
         if failed:
-            _ship_stop("STOPPED", f"{failed}. {back}. What was committed before that stays on {want}.")
+            with task_lock(args.id):        # what a rerun needs to carry on on the same branch
+                s2 = load_state(args.id)
+                s2["ship"] = {"at": now_iso(), "branch": want, "from": done.get("from") or start or head,
+                              "base": base, "commits": commits, "tasks": shipped, "stopped": failed,
+                              "pushed": False, "pr": None}
+                save_state(args.id, s2)
+            _ship_stop("STOPPED", f"{failed}. {back}. What was committed before that stays on {want}. Fix that, "
+                                  f"then run {_me()} ship {args.id} again: it commits the rest on {want}.")
         with task_lock(args.id):
             s2 = load_state(args.id)
-            s2["ship"] = {"at": now_iso(), "branch": want, "from": start or head, "base": base,
+            s2["ship"] = {"at": now_iso(), "branch": want, "from": done.get("from") or start or head, "base": base,
                           "commits": commits, "pushed": False, "pr": None}
             save_state(args.id, s2)
             warroom_log(args.id, f"[{now_iso()}] SHIP branch={want} commits={len(commits)}")
@@ -7861,6 +7934,26 @@ def _run_loose():
             keep.append(p)
     return keep
 
+def _run_named_untracked(text):
+    """Untracked files the ask names, by path or by a file name no other untracked file shares
+    -> [paths]. Such a file already holds the person's work at task start: if the task changes it, ship
+    cannot tell the two apart and will not commit it. A task that only reads it ships fine, so the wait
+    this makes is one the person's answer clears."""
+    if not text or not _mod("eaos_reach").is_git():
+        return []
+    out = _git("ls-files", "--others", "--exclude-standard") or ""
+    paths = [p for p in out.splitlines()
+             if p and not any(p == x or p.startswith(x + "/") for x in RUN_LEFT_ALONE)]
+    names = {}
+    for p in paths:
+        names.setdefault(os.path.basename(p), []).append(p)
+
+    def said(word):
+        return re.search(r"(?<![\w./-])" + re.escape(word) + r"(?![\w/-]|\.\w)", text) is not None
+    return [p for p in paths
+            if said(p) or ("." in os.path.basename(p) and len(names[os.path.basename(p)]) == 1
+                           and said(os.path.basename(p)))]
+
 def _run_next(e, read_only=False):
     """What this ask needs now, read from disk -> ("session", kind, prompt, sid to resume or None)
     | ("wait", code, note) | ("closed", [tasks to ship], verdict words)."""
@@ -7881,6 +7974,12 @@ def _run_next(e, read_only=False):
         if loose:
             return ("wait", "loose", _one_line("the working tree holds changes that are nobody's task ("
                     + ", ".join(loose[:6]) + f"): commit or stash them, then `{_me()} run`", 400))
+        named = [] if e.get("answer") is not None else _run_named_untracked(str(e.get("ask") or ""))
+        if named:       # an answer says the task only reads them: it goes on
+            return ("wait", "untracked", _one_line(
+                "the ask names untracked files (" + ", ".join(named[:6]) + "). If the task will change them, ship "
+                f"cannot tell its change from yours: commit or stash them, then `{_me()} run`. If it only reads "
+                f"them, answer and it starts", 500))
         return ("session", "ask", "/agentic-os " + str(e.get("ask") or ""), None)
     tid = tasks[0]
     head = load_state(tid)
@@ -7937,6 +8036,7 @@ def _run_session(L, S, qdir, e, kind, prompt, resume, args, host, watch, cur):
     if item.startswith("item:"):
         env["EAOS_QUEUE_ITEM"] = item.split(":", 1)[1]     # `goal next` in this session says: start this one
     rec = {"sid": sid, "kind": kind, "at": now_iso(), "turn": os.path.relpath(out_path, qdir),
+           "prompt": prompt,        # what the runner sent: a retro does not count it as the person's
            "responses": None, "cost": None, "ms": None}
     # Written before the host starts: a session that is killed or times out can still be resumed.
     e.setdefault("sessions", []).append(rec)
@@ -8315,6 +8415,8 @@ def build_parser():
     p_ship = sub.add_parser("ship", help="a closed task or goal onto its own branch, with the PR text; pushes only where the remote's default branch allows")
     p_ship.add_argument("id")
     p_ship.add_argument("--branch", default=None)
+    p_ship.add_argument("--stay", action="store_true",
+                        help="stay on the new branch after committing (by default ship goes back to the branch you were on)")
     p_ship.set_defaults(func=cmd_ship)
     p_q = sub.add_parser("queue", help="asks waiting for `eaos run`: list | add | answer | done | drop")
     p_q.add_argument("queue_cmd", nargs="?", default="list", choices=["list", "add", "answer", "done", "drop"])

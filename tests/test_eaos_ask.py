@@ -111,5 +111,19 @@ class TestFollowups(AskCase):
         self.assertIsNone(A.followups(None, "p1"))
 
 
+class TestSentByTheRunner(AskCase):
+    def test_what_eaos_run_sent_is_told_from_what_the_person_typed(self):
+        self.assertEqual(A.read_back("/agentic-os next"), {"/agentic-os next", "next"})   # as typed, or as its words
+        self.assertEqual(A.read_back("Continue."), {"Continue."})
+        self.assertEqual(A.read_back("/agentic-os"), {"/agentic-os"})
+        self.assertEqual(A.read_back(""), set())
+        later = ["Continue.", "also fix the header", "Answer: blue", "Continue.", "next"]
+        sent = [("/agentic-os fix it", False), ("Continue.", False), ("Answer: blue", True), ("/agentic-os next", False)]
+        # each sent prompt accounts for one prompt only: the second "Continue." was typed
+        self.assertEqual(A.split_sent(later, sent), (["also fix the header", "Continue."], 3, 1))
+        self.assertEqual(A.split_sent(later, []), (later, 0, 0))
+        self.assertEqual(A.split_sent([], sent), ([], 0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
