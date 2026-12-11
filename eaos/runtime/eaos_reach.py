@@ -84,6 +84,17 @@ def git(*args, cwd=None, timeout=20):
     return out if code == 0 else None
 
 
+def text_at(rev, path, cwd=None, limit=MAX_NEW_BYTES):
+    """The text of `path` (from the directory it runs in) at commit `rev`, or None when it was not
+    there, is binary or larger than `limit`, or git could not say."""
+    if not rev or not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(rev)):
+        return None
+    out = git("show", f"{rev}:./{path}", cwd=cwd)
+    if out is None or len(out) > limit or "\0" in out[:8000]:
+        return None
+    return out
+
+
 # ---- files tied to others by convention
 # A framework can tie a file to another by where it sits and what it is called: no import names
 # it, and history may never have moved the two together. These are the conventions known here.

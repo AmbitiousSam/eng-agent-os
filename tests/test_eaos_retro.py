@@ -114,6 +114,22 @@ def ep(task, pos, closed="2026-12-01T10:00:00", **more):
 
 
 class TestRetroPure(unittest.TestCase):
+    def test_repeated_runs_on_unchanged_code_are_counted_since_the_mark(self):
+        repeats = [{"at": "2026-12-04T10:00:00", "cmd": "npm test", "n": 2},
+                   {"at": "2026-12-06T10:00:00", "cmd": "npm test", "n": 2},
+                   {"at": "2026-12-06T10:01:00", "cmd": "npm test", "n": 3},
+                   {"at": "2026-12-06T10:02:00", "cmd": "npm run lint", "n": 2}, "not a row", {"cmd": "x"}]
+        tasks = [{"id": "T-001", "ep": ep("T-001", 0), "caught": [], "gate": None, "cost": None},
+                 {"id": "T-002", "ep": ep("T-002", 1), "caught": [], "gate": None, "cost": None}]
+        s = M.summarize(tasks, [], {"count": 1, "at": "2026-12-05T00:00:00"}, 2, repeats=repeats)
+        self.assertEqual(s["repeats"], {"runs": 3, "cmds": {"npm test": 2, "npm run lint": 1}})
+        text = "\n".join(M.lines(s, "E"))
+        self.assertIn("repeated runs on unchanged code: 3 (npm test 2, npm run lint 1)", text)
+        s = M.summarize(tasks, [], None, 2, repeats=repeats)                       # no mark: all of them
+        self.assertEqual(s["repeats"]["runs"], 4)
+        quiet = "\n".join(M.lines(M.summarize(tasks, [], None, 2)))
+        self.assertNotIn("repeated runs", quiet)                                   # none recorded: nothing said
+
     def test_finish_check_refusals_are_grouped_under_their_kind(self):
         kind = runtime().FINISH_CHECK_KIND
         tasks = [{"id": "T-001", "ep": ep("T-001", 0), "caught": [
@@ -291,6 +307,51 @@ class TestRetroPure(unittest.TestCase):
         text = "\n".join(M.lines(M.summarize(tasks[3:], [], None, 3)))
         self.assertNotIn("checker share", text)                                    # nothing measured whole: no number
 
+    def test_dollars_priced_with_the_cache_beside_the_tokens(self):
+        def cost(total, usd=None, why=(), exact=True, roles=None, models=None, read=900, inp=1000):
+            return {"total": total, "lead_responses": 5, "exact": exact, "checker": 0,
+                    "usd": {"usd": usd, "why": list(why), "by_role": roles or {}, "by_model": models or {},
+                            "read": read, "input": inp}}
+        tasks = [
+            {"id": "T-001", "ep": ep("T-001", 0, queue="Q-001"), "cost": cost(1000000, 1.0, roles={"lead": 0.6, "checker": 0.3, "builder": 0.1},
+                                                          models={"claude-opus-5-5": 0.9, "claude-sonnet-5-5": 0.1})},
+            {"id": "T-002", "ep": ep("T-002", 1), "queue": "Q-001", "cost": cost(1000000, 3.0, roles={"lead": 3.0},
+                                                          models={"claude-opus-5-5": 3.0}, read=500, inp=1000)},
+            {"id": "T-003", "ep": ep("T-003", 2), "cost": cost(1000000, None, why=["claude-x-9 has no price in routing.yaml"],
+                                                       read=0, inp=1000)},
+            {"id": "T-004", "ep": ep("T-004", 3), "cost": cost(9000000, 9.0, exact=False)},   # part measured
+            {"id": "T-005", "ep": ep("T-005", 4), "cost": None}]
+        queue = [{"id": "Q-001", "status": "done", "sessions": [{"cost": 2.5}, {"cost": 1.25}]},
+                 {"id": "Q-002", "status": "done", "sessions": [{"cost": 1.0}]}]
+        s = M.summarize(tasks, [], None, 5, queue=queue)
+        d = s["dollars"]
+        self.assertEqual((d["priced"], d["not_priced"], d["median"], d["sum"]), (2, 3, 2.0, 4.0))
+        self.assertEqual(d["roles"], {"lead": 3.6, "checker": 0.3, "other": 0.1})
+        self.assertEqual(d["why"], {"claude-x-9 has no price in routing.yaml": 1,
+                                    "part of the run was not measured": 1, "no ledger lines": 1})
+        self.assertEqual((d["read"], d["input"]), (1400, 3000))      # hit rate over tasks measured whole
+        self.assertEqual(d["host"], {"items": 1, "host": 3.75, "ours": 4.0, "unpriced": 0})
+        text = "\n".join(M.lines(s))
+        self.assertIn("cost in dollars, priced with the cache: median $2.00 a task, $4.00 in all over 2 priced "
+                      "task(s); lead $3.60, checker $0.30, other units $0.10; by model: claude-opus-5-5 $3.90, "
+                      "claude-sonnet-5-5 $0.10; not priced for 3 task(s): claude-x-9 has no price in routing.yaml "
+                      "(1); no ledger lines (1); part of the run was not measured (1)", text)
+        self.assertIn("cache hit rate: 47% of input tokens were cache reads (3 task(s) measured whole)", text)
+        self.assertIn("host's own figure (total_cost_usd, its estimate) for 1 queue item(s): $3.75; "
+                      "priced here for the same tasks: $4.00", text)
+        at = [i for i, l in enumerate(M.lines(s)) if l.startswith(("cost in dollars", "cost: median"))]
+        self.assertEqual(len(at), 2)
+        self.assertLess(at[0], at[1])                                 # dollars come before the token line
+
+        for t in tasks[:2]:
+            t["cost"]["usd"]["usd"] = None
+            t["cost"]["usd"]["why"] = ["claude-x-9 has no price in routing.yaml"]
+        text = "\n".join(M.lines(M.summarize(tasks, [], None, 5, queue=queue)))
+        self.assertIn("cost in dollars: not priced for any of the 5 task(s): claude-x-9 has no price in "
+                      "routing.yaml (3)", text)
+        self.assertNotIn("$0.00", text)                                # not priced is never zero
+        self.assertIn("for 1 queue item(s): $3.75; not priced here for the same tasks", text)
+
     def test_prompts_eaos_run_sent_are_not_counted_as_typed(self):
         tasks = [   # one queued goal ask: its goal and items are one ask, whatever chat each was opened in
             {"id": "T-001", "ep": ep("T-001", 0, prompts=1, ask_id="g1", queue="Q-001", prompts_run=0, answers_run=0)},
@@ -384,6 +445,16 @@ class TestRetroVerb(RetroCase):
         self.assertIn("retro due: 10 task(s) closed since the last one", out)
         self.assertIn(" retro", out)
 
+    def test_a_weakening_refused_at_finish_is_grouped_under_its_kind(self):
+        a = self.new("suppressed", "src/lonely.ts")
+        self.write("src/lonely.ts", "export const alone = 1\n// eslint-disable-next-line\nconsole.log(alone)\n")
+        self.assertEqual(self.eaos("finish", a, "--verdict", self.OK)[0], 1)
+        rc, out, err = self.eaos("finish", a, "--verdict", self.OK, "--waive", "W-lint-suppressed=prints on purpose")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.eaos("retro")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("gate 1: weakened lint-suppressed 1", out)
+
     def test_the_checker_tokens_come_from_the_ledger_by_role(self):
         a = self.new("checked", "src/checked.ts")
         self.write("src/checked.ts", "export const checked = 2\n")
@@ -406,6 +477,37 @@ class TestRetroVerb(RetroCase):
         out = self.eaos("retro", "--all")[1]
         self.assertIn("checker share of tokens: 20% (200 of 1k over 1 measured task(s)); a checker chat ran on 1 of "
                       "them and failed work 1 time(s) in 1 of those", out)
+
+    def test_retro_prices_the_ledger_from_the_routing_table(self):
+        a = self.new("priced", "src/priced.ts")
+        self.write("src/priced.ts", "export const priced = 2\n")
+        self.assertEqual(self.eaos("finish", a, "--verdict", self.OK)[0], 0)
+        routing = os.path.join(self.tmp.name, "routing.yaml")
+        with open(ROUTING) as f, open(routing, "w") as g:
+            g.write(f.read() + "prices:\n  source: https://platform.claude.com/docs/en/about-claude/pricing\n"
+                    "  as_of: \"2026-12-11\"\n"
+                    "  claude-opus-5-5: {in: 4, out: 20, read: 0.20, write_5m: 5, write_1h: 8}\n")
+        self.env["EAOS_ROUTING"] = routing
+        rows = [{"task": a, "session": "s1", "chat": "c1", "agent": "lead", "role": "lead", "measured": True,
+                 "model": "claude-opus-5-5", "models": {"claude-opus-5-5": 4}, "in": 0, "out": 100000,
+                 "cache_read": 1000000, "cache_create": 100000, "cache_1h": 100000, "responses": 4},
+                {"task": a, "session": "s1", "chat": "c1", "agent": "k1", "role": "checker", "measured": True,
+                 "model": "claude-opus-5-5", "models": {"claude-opus-5-5": 2}, "in": 0, "out": 50000,
+                 "cache_read": 0, "cache_create": 0, "cache_1h": 0, "responses": 2}]
+        with open(os.path.join(self.cwd, ".eaos", "ledger.jsonl"), "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        rc, out, err = self.eaos("retro", "--all")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("cost in dollars, priced with the cache: median $4.00 a task, $4.00 in all over 1 priced "
+                      "task(s); lead $3.00, checker $1.00", out)
+        self.assertIn("cache hit rate: 91% of input tokens were cache reads", out)
+
+        rows[1]["model"], rows[1]["models"] = "claude-unknown-1", {"claude-unknown-1": 2}
+        with open(os.path.join(self.cwd, ".eaos", "ledger.jsonl"), "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+        out = self.eaos("retro", "--all")[1]
+        self.assertIn("cost in dollars: not priced for any of the 1 task(s): claude-unknown-1 has no price in "
+                      "routing.yaml (1)", out)
 
     def test_prompts_eaos_run_sent_are_kept_apart_from_the_persons(self):
         a = self.new("queued", "src/queued.ts")

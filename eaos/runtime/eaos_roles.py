@@ -3,8 +3,9 @@
 
 Pure: no state, no git, no third-party YAML. It reads four things from the file and nothing
 else: the `models:` block (`mode`, `order`: the model names, cheapest first, and under `roles:`
-one model per unit kind), the top-level `lead_edits:` number and the top-level `delegate:` word
-(tier, always, never). A file that is missing or cannot be read is `inherit` with no limit on
+one model per unit kind), the top-level `lead_edits:` number, the top-level `delegate:` word
+(tier, always, never) and the `prices:` table (dollars per million tokens, one model id a line;
+a row with a column missing or not a number is no price, never a guess). A file that is missing or cannot be read is `inherit` with no limit on
 the lead's edits: could not look is never "tiered".
 """
 import os
@@ -17,6 +18,29 @@ PIN_KIND = {"eaos-builder": "build", "eaos-reader": "read", "eaos-checker": "che
 INHERIT = "inherit"
 DEFAULT_ORDER = ("haiku", "sonnet", "opus", "fable", "mythos")    # cheapest first
 DELEGATE = ("tier", "always", "never")
+PRICE_COLUMNS = ("in", "out", "read", "write_5m", "write_1h")
+
+
+def _price_row(val):
+    """`{in: 4, out: 20, read: 0.2, write_5m: 5, write_1h: 8}` -> a dict of floats, or None when a
+    column is missing or is not a non-negative number. `up_to` (an int) rides along when given."""
+    if not (val.startswith("{") and val.endswith("}")):
+        return None
+    row = {}
+    for part in val[1:-1].split(","):
+        k, sep, v = part.partition(":")
+        if not sep:
+            return None
+        try:
+            row[k.strip()] = float(v.strip().strip("'\""))
+        except ValueError:
+            return None
+    if any(c not in row or row[c] < 0 or row[c] != row[c] for c in PRICE_COLUMNS):
+        return None
+    out = {c: row[c] for c in PRICE_COLUMNS}
+    if "up_to" in row and row["up_to"] > 0:
+        out["up_to"] = int(row["up_to"])
+    return out
 
 
 def find(here):
@@ -31,7 +55,8 @@ def find(here):
 
 
 def parse(text):
-    out = {"mode": INHERIT, "roles": {}, "lead_edits": None, "order": list(DEFAULT_ORDER), "delegate": "tier"}
+    out = {"mode": INHERIT, "roles": {}, "lead_edits": None, "order": list(DEFAULT_ORDER), "delegate": "tier",
+           "prices": {"models": {}, "source": None, "as_of": None}}
     top, sub = None, None
     for raw in (text or "").splitlines():
         line = raw.split("#", 1)[0].rstrip()
@@ -57,6 +82,13 @@ def parse(text):
                 out["order"] = [n for n in names if n] or list(DEFAULT_ORDER)
         elif top == "models" and sub == "roles" and indent == 4 and val:
             out["roles"][key] = val
+        elif top == "prices" and indent == 2 and val:
+            if key in ("source", "as_of"):
+                out["prices"][key] = val.strip("'\"")
+            else:
+                row = _price_row(val)
+                if row:
+                    out["prices"]["models"][key.strip("'\"")] = row
     if out["mode"] not in (INHERIT, "tiered"):
         out["mode"] = INHERIT
     return out

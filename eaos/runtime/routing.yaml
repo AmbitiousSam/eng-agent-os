@@ -34,6 +34,39 @@ delegate: tier
 # limit. Applies where delegate says a builder builds.
 lead_edits: 2
 
+# ---- Prices: what `eaos retro` prices the ledger's tokens at, cache counted ----
+# Dollars per million tokens, first-party API list prices at global routing. One model id a line;
+# an id with a date or [1m] after it takes its row. A model with no row is said as not priced,
+# never guessed. The ledger keeps 1h and 5m cache writes apart (Claude Code writes mostly 1h).
+# Not priced, said plainly: fast mode or US-only inference (dearer), a chat that ran on more than
+# one model, Haiku 5.5 past `up_to` tokens of prompt (dearer above it), batch (never used here).
+# Check these against the source when it changes; the as_of date says when they were copied.
+prices:
+  source: https://platform.claude.com/docs/en/about-claude/pricing
+  as_of: "2026-12-11"
+  # model id:       input, output, cache read (hit), cache write 5m, cache write 1h
+  claude-fable-5-2:   {in: 8, out: 40, read: 0.20, write_5m: 10, write_1h: 16}
+  claude-mythos-5-2:  {in: 8, out: 40, read: 0.20, write_5m: 10, write_1h: 16}
+  claude-fable-5-1:   {in: 10, out: 50, read: 0.25, write_5m: 12.50, write_1h: 20}
+  claude-mythos-5-1:  {in: 10, out: 50, read: 0.25, write_5m: 12.50, write_1h: 20}
+  claude-fable-5:     {in: 10, out: 50, read: 1, write_5m: 12.50, write_1h: 20}
+  claude-mythos-5:    {in: 10, out: 50, read: 1, write_5m: 12.50, write_1h: 20}
+  claude-opus-5-5:    {in: 4, out: 20, read: 0.20, write_5m: 5, write_1h: 8}
+  claude-opus-5:      {in: 5, out: 25, read: 0.50, write_5m: 6.25, write_1h: 10}
+  claude-opus-4-8:    {in: 5, out: 25, read: 0.50, write_5m: 6.25, write_1h: 10}
+  claude-opus-4-7:    {in: 5, out: 25, read: 0.50, write_5m: 6.25, write_1h: 10}
+  claude-opus-4-6:    {in: 5, out: 25, read: 0.50, write_5m: 6.25, write_1h: 10}
+  claude-opus-4-5:    {in: 5, out: 25, read: 0.50, write_5m: 6.25, write_1h: 10}
+  claude-opus-4-1:    {in: 15, out: 75, read: 1.50, write_5m: 18.75, write_1h: 30}
+  claude-opus-4:      {in: 15, out: 75, read: 1.50, write_5m: 18.75, write_1h: 30}
+  claude-sonnet-5-5:  {in: 2, out: 10, read: 0.10, write_5m: 2.50, write_1h: 4}
+  claude-sonnet-5:    {in: 2, out: 10, read: 0.20, write_5m: 2.50, write_1h: 4}
+  claude-sonnet-4-6:  {in: 3, out: 15, read: 0.30, write_5m: 3.75, write_1h: 6}
+  claude-sonnet-4-5:  {in: 3, out: 15, read: 0.30, write_5m: 3.75, write_1h: 6}
+  claude-sonnet-4:    {in: 3, out: 15, read: 0.30, write_5m: 3.75, write_1h: 6}
+  claude-haiku-5-5:   {in: 0.10, out: 0.50, read: 0.01, write_5m: 0.125, write_1h: 0.20, up_to: 100000}
+  claude-haiku-4-5:   {in: 1, out: 5, read: 0.10, write_5m: 1.25, write_1h: 2}
+
 # ---- Stakes: what breaks if this is wrong. Sets how much of the conscience fires. ----
 stakes:
   levels: [toy, internal, production]

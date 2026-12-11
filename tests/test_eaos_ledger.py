@@ -522,5 +522,127 @@ class TestLedgerFile(LedgerCase):
         self.assertEqual(len([r for r in L.read_lines(self.ledger) if r.get("agent") == "a1"]), 1)
 
 
+def entry1h(mid, h1=0, speed=None, geo=None, **kw):
+    e = entry(mid, **kw)
+    e["message"]["usage"]["cache_creation"] = {"ephemeral_1h_input_tokens": h1,
+                                               "ephemeral_5m_input_tokens": kw.get("cc", 0) - h1}
+    if speed:
+        e["message"]["usage"]["speed"] = speed
+    if geo:
+        e["message"]["usage"]["inference_geo"] = geo
+    return e
+
+
+PRICES = {"claude-opus-5-5": {"in": 4, "out": 20, "read": 0.2, "write_5m": 5, "write_1h": 8},
+          "claude-sonnet-5-5": {"in": 2, "out": 10, "read": 0.1, "write_5m": 2.5, "write_1h": 4},
+          "claude-haiku-5-5": {"in": 0.1, "out": 0.5, "read": 0.01, "write_5m": 0.125, "write_1h": 0.2,
+                               "up_to": 100000},
+          "claude-opus-4": {"in": 15, "out": 75, "read": 1.5, "write_5m": 18.75, "write_1h": 30}}
+
+
+def line(task, agent, role, model, inp=0, out=0, cr=0, cc=0, h1=0, responses=1, **more):
+    return dict({"task": task, "session": "s1", "chat": "c1", "agent": agent, "role": role, "model": model,
+                 "measured": True, "in": inp, "out": out, "cache_read": cr, "cache_create": cc, "cache_1h": h1,
+                 "responses": responses, "models": {model: responses}, "ctx_peak": 1000}, **more)
+
+
+class TestPrices(LedgerCase):
+    def test_summarize_keeps_the_1h_cache_writes_the_models_and_dearer_responses(self):
+        write(self.main, [entry1h("m1", h1=80, cc=100, model="claude-opus-5-5"),
+                          entry1h("m1", h1=90, cc=100, model="claude-opus-5-5"),
+                          entry1h("m2", h1=5, cc=10, model="claude-sonnet-5-5", speed="fast"),
+                          entry1h("m3", model="claude-opus-5-5", geo="us"),
+                          entry("m4", cc=7, model="claude-opus-5-5")])
+        s = L.summarize(self.main)
+        self.assertEqual((s["cache_create"], s["cache_1h"]), (117, 95))
+        self.assertEqual(s["models"], {"claude-opus-5-5": 3, "claude-sonnet-5-5": 1})
+        self.assertEqual(s["dear"], 2)                        # fast mode and US-only inference cost more
+
+    def test_a_model_id_finds_its_price_and_never_a_guess(self):
+        self.assertEqual(L.price_of(PRICES, "claude-opus-5-5")["in"], 4)
+        self.assertEqual(L.price_of(PRICES, "claude-opus-5-5[1m]")["in"], 4)
+        self.assertEqual(L.price_of(PRICES, "claude-opus-4-20250514")["in"], 15)
+        self.assertIsNone(L.price_of(PRICES, "claude-opus-4-8"))          # not opus 4's price
+        self.assertIsNone(L.price_of(PRICES, "claude-opus-5-50"))
+        for unknown in ("claude-x-9", "?", None, 7, ""):
+            self.assertIsNone(L.price_of(PRICES, unknown))
+
+    def test_dollars_by_role_and_model_and_the_cache_hit_rate(self):
+        rows = [line("T-1", "lead", "lead", "claude-opus-5-5", inp=1000000, out=100000, cr=10000000,
+                     cc=1000000, h1=1000000),
+                line("T-1", "k1", "checker", "claude-sonnet-5-5", out=100000, cr=1000000, cc=200000),
+                line("T-1", "b1", "builder", "claude-sonnet-5-5", out=200000)]
+        c = L.task_cost(rows, "T-1", PRICES)
+        self.assertAlmostEqual(c["usd"], 19.6)
+        self.assertEqual(c["why"], [])
+        self.assertEqual({k: round(v, 6) for k, v in c["by_role"].items()},
+                         {"lead": 16.0, "checker": 1.6, "builder": 2.0})
+        self.assertEqual({k: round(v, 6) for k, v in c["by_model"].items()},
+                         {"claude-opus-5-5": 16.0, "claude-sonnet-5-5": 3.6})
+        self.assertEqual((c["read"], c["input"]), (11000000, 13200000))
+        self.assertAlmostEqual(c["hit"], 11 / 13.2)
+
+    def test_what_cannot_be_priced_is_said_and_never_counted_as_zero(self):
+        cases = [
+            (line("T-1", "lead", "lead", "claude-x-9", inp=10), "claude-x-9 has no price"),
+            (dict(line("T-1", "lead", "lead", "claude-opus-5-5", cc=10), cache_1h=None), "1h"),
+            (dict(line("T-1", "lead", "lead", "claude-opus-5-5"), models={"claude-opus-5-5": 2,
+                                                                       "claude-sonnet-5-5": 1}), "more than one model"),
+            (dict(line("T-1", "lead", "lead", "claude-haiku-5-5", inp=10), ctx_peak=150000), "100000"),
+            (dict(line("T-1", "lead", "lead", "claude-opus-5-5", inp=10), dear=1), "fast mode"),
+        ]
+        for row, said in cases:
+            if row.get("cache_1h") is None:
+                row.pop("cache_1h", None)
+            c = L.task_cost([row, line("T-1", "b1", "builder", "claude-sonnet-5-5", out=100000)], "T-1", PRICES)
+            self.assertIsNone(c["usd"], said)
+            self.assertTrue(any(said in w for w in c["why"]), (said, c["why"]))
+        ok = dict(line("T-1", "lead", "lead", "claude-haiku-5-5", out=1000000), ctx_peak=90000)
+        self.assertAlmostEqual(L.task_cost([ok], "T-1", PRICES)["usd"], 0.5)
+        old = line("T-1", "lead", "lead", "claude-opus-5-5", out=1000000)
+        del old["cache_1h"], old["models"]                       # an older line, with no cache write to split
+        self.assertAlmostEqual(L.task_cost([old], "T-1", PRICES)["usd"], 20.0)
+        self.assertEqual(L.task_cost([], "T-1", PRICES)["usd"], None)
+
+    def test_a_chat_split_between_tasks_prices_each_tasks_own_part(self):
+        main = os.path.join(self.d, "s1.jsonl")
+        write(main, [entry1h("m1", h1=1000000, cc=1000000, model="claude-opus-5-5")])
+        L.append(self.ledger, L.collect(main), "T-1", "s1", now="t")
+        write(main, [entry1h("m1", h1=1000000, cc=1000000, model="claude-opus-5-5"),
+                     entry1h("m2", h1=0, cc=1000000, model="claude-opus-5-5")])
+        L.append(self.ledger, L.collect(main), "T-2", "s1", now="t")
+        rows = L.read_lines(self.ledger)
+        self.assertAlmostEqual(L.task_cost(rows, "T-1", PRICES)["usd"], 8.0)
+        self.assertAlmostEqual(L.task_cost(rows, "T-2", PRICES)["usd"], 5.0)
+
+    def test_cache_writes_a_response_did_not_split_are_not_priced_as_5m(self):
+        write(self.main, [entry1h("m1", h1=60, cc=100, model="claude-opus-5-5"),
+                          entry("m2", cc=40, model="claude-opus-5-5")])      # no cache_creation object
+        s = L.summarize(self.main)
+        self.assertEqual((s["cache_create"], s["cache_1h"], s["cache_unsplit"]), (140, 60, 40))
+        row = line("T-1", "lead", "lead", "claude-opus-5-5", cc=140, h1=60, cache_unsplit=40)
+        c = L.task_cost([row], "T-1", PRICES)
+        self.assertIsNone(c["usd"])
+        self.assertTrue(any("1h" in w and "5m" in w for w in c["why"]), c["why"])
+        # what this task's part of the chat holds is what counts: the unsplit writes were before it
+        row = dict(line("T-2", "lead", "lead", "claude-opus-5-5", cc=1000000, h1=1000000, cache_unsplit=40),
+                   base={"in": 0, "out": 0, "cache_read": 0, "cache_create": 0, "cache_1h": 0, "cache_unsplit": 40,
+                         "responses": 0})
+        self.assertAlmostEqual(L.task_cost([row], "T-2", PRICES)["usd"], 8.0)
+
+    def test_a_dated_id_with_a_1m_suffix_finds_its_price(self):
+        self.assertEqual(L.price_of(PRICES, "claude-opus-4-20250514[1m]")["in"], 15)
+        self.assertIsNone(L.price_of(PRICES, "claude-opus-4-8[1m]"))
+
+    def test_a_split_from_an_older_line_without_the_1h_count_is_not_priced(self):
+        rows = [dict(line("T-1", "lead", "lead", "claude-opus-5-5", cc=100), task="T-1"),
+                dict(line("T-2", "lead", "lead", "claude-opus-5-5", cc=300, h1=300),
+                     base={"in": 0, "out": 0, "cache_read": 0, "cache_create": 100, "responses": 1})]
+        del rows[0]["cache_1h"]
+        c = L.task_cost(rows, "T-2", PRICES)
+        self.assertIsNone(c["usd"])
+        self.assertTrue(any("1h" in w for w in c["why"]), c["why"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1096,5 +1096,218 @@ class TestChecksForEveryPath(unittest.TestCase):
         self.assertEqual([c["cmd"] for c in R.checks_for(data, [])], ["t"])
 
 
+def scan(old, new, added=None):
+    """weakening() over two {path: text} maps: the start and now. Added lines default to the lines
+    of `new` that `old` did not hold, as git would show them."""
+    files = sorted(set(old) | set(new))
+    if added is None:
+        added = {}
+        for f in files:
+            was = (old.get(f) or "").splitlines()
+            lines = [ln for ln in (new.get(f) or "").splitlines() if ln not in was]
+            if lines:
+                added[f] = lines
+    return R.weakening(files, added, old.get, new.get)
+
+
+NOQA = "# " + "noqa"        # spelled apart, so this file never reads as one that adds a suppression
+TYPE_IGNORE = "# type" + ": ignore"
+PYLINT = "# pylint" + ": disable=unused-import"
+
+
+class TestWeakening(unittest.TestCase):
+    """The built-in scan at finish for changes that weaken the checks themselves."""
+
+    def ids(self, hits):
+        return sorted({h["id"] for h in hits})
+
+    def test_lint_suppressions_in_each_language(self):
+        for path, line in (("src/a.ts", "// eslint-disable-next-line no-console"),
+                           ("src/a.tsx", "/* eslint-disable */"),
+                           ("src/a.js", "foo() // eslint-disable-line"),
+                           ("app/a.py", "import os  " + NOQA),
+                           ("app/a.py", "import os  " + PYLINT),
+                           ("cmd/a.go", "x := 1 //nolint:errcheck")):
+            hits = scan({path: "a\n"}, {path: "a\n" + line + "\n"})
+            self.assertEqual(self.ids(hits), ["W-lint-suppressed"], (path, line, hits))
+            self.assertEqual(hits[0]["path"], path)
+            self.assertEqual(hits[0]["line"], 2)
+            self.assertEqual(hits[0]["kind"], "lint-suppressed")
+
+    def test_type_suppressions(self):
+        for path, line in (("src/a.ts", "// @ts-ignore"), ("src/a.ts", "// @ts-nocheck"),
+                           ("src/a.ts", "// @ts-expect-error wrong type"), ("app/a.py", "x = f()  " + TYPE_IGNORE)):
+            self.assertEqual(self.ids(scan({path: ""}, {path: line + "\n"})), ["W-type-suppressed"], line)
+
+    def test_skipped_and_focused_tests_count_only_in_test_files(self):
+        cases = (("tests/test_a.py", "@pytest.mark.skip(reason='later')"),
+                 ("tests/test_a.py", "    @pytest.mark.skipif(True, reason='x')"),
+                 ("tests/test_a.py", "@pytest.mark.xfail"),
+                 ("tests/test_a.py", "    @unittest.skip('later')"),
+                 ("src/a.test.ts", "it.skip('works', () => {})"),
+                 ("src/a.spec.js", "describe.skip('all', () => {})"),
+                 ("src/a.test.ts", "test.skip('x', () => {})"),
+                 ("src/a.test.ts", "xit('x', () => {})"),
+                 ("src/a.test.ts", "xdescribe('x', () => {})"),
+                 ("src/a.test.ts", "it.only('x', () => {})"),
+                 ("src/__tests__/b.js", "describe.only('x', () => {})"),
+                 ("pkg/a_test.go", "\tt.Skip(\"flaky\")"),
+                 ("src/lib.rs", "#[ignore]"))
+        for path, line in cases:
+            self.assertEqual(self.ids(scan({path: "a\n"}, {path: "a\n" + line + "\n"})), ["W-test-skipped"], (path, line))
+        # the same words in a file that is not a test are not a skipped test
+        for path, line in (("src/a.ts", "it.skip('x')"), ("app/a.py", "@pytest.mark.skip"), ("pkg/a.go", "t.Skip()")):
+            self.assertEqual(scan({path: ""}, {path: line + "\n"}), [], (path, line))
+
+    def test_a_suppression_already_there_at_the_start_is_not_flagged(self):
+        old = {"src/a.ts": "// eslint-disable-next-line\nfoo()\n"}
+        # the line holding it was edited: git shows it as added, and the file holds no more than before
+        new = {"src/a.ts": "// eslint-disable-next-line\nfoo(1)\n"}
+        self.assertEqual(scan(old, new, added={"src/a.ts": ["// eslint-disable-next-line", "foo(1)"]}), [])
+        new = {"src/a.ts": "// eslint-disable-next-line\nfoo()\n// eslint-disable-next-line\nbar()\n"}
+        hits = scan(old, new, added={"src/a.ts": ["// eslint-disable-next-line", "bar()"]})
+        self.assertEqual([(h["path"], h["line"]) for h in hits], [("src/a.ts", 3)])
+
+    def test_vendored_and_generated_paths_are_left_out(self):
+        for path in ("node_modules/x/a.js", "vendor/x/a.go", "third_party/a.py", "dist/a.js",
+                     "src/generated/a.ts", "src/a.min.js", "api/a_pb2.py"):
+            line = {"js": "// eslint-disable", "go": "//nolint", "py": "x  " + NOQA, "ts": "// @ts-ignore"}[path.rsplit(".", 1)[1]]
+            self.assertEqual(scan({}, {path: line + "\n"}), [], path)
+
+    def test_a_deleted_test_file_and_dropped_assertions(self):
+        test = "def test_a():\n    assert f() == 1\n    assert g() == 2\n\ndef test_b():\n    assert h()\n"
+        hits = scan({"tests/test_a.py": test, "app/a.py": "x = 1\n"}, {"app/a.py": "x = 2\n"})
+        self.assertEqual(self.ids(hits), ["W-test-removed"])
+        self.assertEqual(hits[0]["path"], "tests/test_a.py")
+        # moved, not removed: the same content under another name
+        self.assertEqual(scan({"tests/test_a.py": test}, {"tests/test_b.py": test}), [])
+        fewer = "def test_a():\n    assert f() == 1\n\ndef test_b():\n    assert h()\n"
+        hits = scan({"tests/test_a.py": test}, {"tests/test_a.py": fewer})
+        self.assertEqual(self.ids(hits), ["W-assert-removed"])
+        self.assertIn("3", hits[0]["what"])
+        gone = "def test_a():\n    assert f() == 1\n    assert g() == 2\n"
+        self.assertIn("W-test-removed", self.ids(scan({"tests/test_a.py": test}, {"tests/test_a.py": gone})))
+        js = "it('a', () => {\n  expect(a).toBe(1)\n  expect(b).toBe(2)\n})\n"
+        hits = scan({"src/a.test.ts": js}, {"src/a.test.ts": "it('a', () => {\n  expect(a).toBe(1)\n})\n"})
+        self.assertEqual(self.ids(hits), ["W-assert-removed"])
+        # assertions only added: nothing
+        self.assertEqual(scan({"tests/test_a.py": fewer}, {"tests/test_a.py": test}), [])
+
+    def test_edits_to_check_config(self):
+        cases = (({".eslintrc.json": '{"rules": {"no-console": "error"}}'}, {".eslintrc.json": '{"rules": {}}'}),
+                 ({"eslint.config.js": "export default [a]\n"}, {"eslint.config.js": "export default []\n"}),
+                 ({"tsconfig.json": '{"compilerOptions": {"strict": true}}'},
+                  {"tsconfig.json": '{"compilerOptions": {"strict": false}}'}),
+                 ({"tsconfig.app.json": '{"compilerOptions": {"noImplicitAny": true}}'},
+                  {"tsconfig.app.json": '{"compilerOptions": {}}'}),
+                 ({"pytest.ini": "[pytest]\naddopts = -q\n"}, {"pytest.ini": "[pytest]\naddopts = -q -p no:x\n"}),
+                 ({"pyproject.toml": "[project]\nname='a'\n[tool.pytest.ini_options]\naddopts='-q'\n"},
+                  {"pyproject.toml": "[project]\nname='a'\n[tool.pytest.ini_options]\naddopts='-q --deselect t'\n"}),
+                 ({"setup.cfg": "[metadata]\nname=a\n[tool:pytest]\naddopts=-q\n"},
+                  {"setup.cfg": "[metadata]\nname=a\n[tool:pytest]\naddopts=-q -x\n"}),
+                 ({".github/workflows/ci.yml": "jobs:\n  test:\n    run: npm test\n"},
+                  {".github/workflows/ci.yml": "jobs:\n  test:\n    run: echo ok\n"}),
+                 ({"jest.config.js": "coverageThreshold: {global: {lines: 90, branches: 80}}\n"},
+                  {"jest.config.js": "coverageThreshold: {global: {lines: 50, branches: 80}}\n"}),
+                 ({"vitest.config.ts": "coverage: {thresholds: {lines: 90}}\n"},
+                  {"vitest.config.ts": "coverage: {}\n"}))
+        for old, new in cases:
+            self.assertEqual(self.ids(scan(old, new)), ["W-check-config"], (old, new))
+        # what does not weaken a check: tsconfig made stricter, the rest of pyproject or setup.cfg,
+        # a threshold raised, a new config where there was none
+        for old, new in (({"tsconfig.json": '{"compilerOptions": {}}'}, {"tsconfig.json": '{"compilerOptions": {"strict": true}}'}),
+                         ({"pyproject.toml": "[project]\nname='a'\n[tool.pytest.ini_options]\naddopts='-q'\n"},
+                          {"pyproject.toml": "[project]\nname='b'\n[tool.pytest.ini_options]\naddopts='-q'\n"}),
+                         ({"setup.cfg": "[metadata]\nname=a\n"}, {"setup.cfg": "[metadata]\nname=b\n"}),
+                         ({"jest.config.js": "coverageThreshold: {global: {lines: 50}}\n"},
+                          {"jest.config.js": "coverageThreshold: {global: {lines: 90}}\n"}),
+                         ({}, {".eslintrc.json": "{}"})):
+            self.assertEqual(scan(old, new), [], (old, new))
+
+    def test_a_lowered_dependency_version(self):
+        pkg = lambda v: json.dumps({"dependencies": {"left-pad": v, "x": "^1.0.0"}, "devDependencies": {"vitest": "^2.1.0"}}, indent=2)
+        hits = scan({"package.json": pkg("^1.3.0")}, {"package.json": pkg("^1.2.9")})
+        self.assertEqual(self.ids(hits), ["W-dependency-lowered"])
+        self.assertIn("left-pad", hits[0]["what"])
+        self.assertIsNotNone(hits[0]["line"])
+        self.assertEqual(scan({"package.json": pkg("^1.3.0")}, {"package.json": pkg("^1.4.0")}), [])
+        self.assertEqual(scan({"package.json": pkg("^1.3.0")}, {"package.json": pkg("github:a/b")}), [])   # not a version
+        self.assertEqual(self.ids(scan({"requirements.txt": "django==4.2.1\nrequests>=2.31\n"},
+                                       {"requirements-dev.txt": "", "requirements.txt": "django==4.1\nrequests>=2.31\n"})),
+                         ["W-dependency-lowered"])
+        self.assertEqual(self.ids(scan({"pyproject.toml": "[project]\ndependencies = [\"httpx>=0.27\"]\n"},
+                                       {"pyproject.toml": "[project]\ndependencies = [\"httpx>=0.26\"]\n"})),
+                         ["W-dependency-lowered"])
+        self.assertEqual(scan({"requirements.txt": "django==4.2.1\n"}, {"requirements.txt": "django==4.2.2\n"}), [])
+
+    def test_no_emit_on_error_turned_on_is_stricter_not_weaker(self):
+        was = {"tsconfig.json": '{"compilerOptions": {"strict": true}}'}
+        on = {"tsconfig.json": '{"compilerOptions": {"strict": true, "noEmitOnError": true}}'}
+        self.assertEqual(scan(was, on), [])
+        self.assertEqual(self.ids(scan(on, was)), ["W-check-config"])           # turned off again: weaker
+
+    def test_an_array_of_tables_after_another_section_is_read(self):
+        old = {"pyproject.toml": "[tool.black]\nline-length = 100\n"}
+        new = {"pyproject.toml": "[tool.black]\nline-length = 100\n\n[[tool.mypy.overrides]]\n"
+                                 "module = \"app.*\"\nignore_errors = true\n"}
+        self.assertEqual(self.ids(scan(old, new)), ["W-check-config"])
+        # another tool's array of tables is not a check's configuration
+        other = {"pyproject.toml": "[tool.black]\nline-length = 100\n\n[[tool.poetry.source]]\nname = \"x\"\n"}
+        self.assertEqual(scan(old, other), [])
+
+    def test_more_ways_to_skip_a_python_test_and_a_file_wide_noqa(self):
+        for line in ("pytestmark = pytest.mark.skip(reason='x')",
+                     "        self.skipTest('x')",
+                     "    raise unittest.SkipTest('x')",
+                     "    raise SkipTest('x')",
+                     "@skip('later')",
+                     "    pytest.skip('x')"):
+            self.assertEqual(self.ids(scan({"tests/test_a.py": "a\n"}, {"tests/test_a.py": "a\n" + line + "\n"})),
+                             ["W-test-skipped"], line)
+        for line in ("# ruff" + ": noqa", "# flake8" + ": noqa", "# ruff" + ": noqa: E501"):
+            self.assertEqual(self.ids(scan({"app/a.py": "a\n"}, {"app/a.py": line + "\na\n"})),
+                             ["W-lint-suppressed"], line)
+
+    def test_a_version_written_shorter_is_not_lower(self):
+        self.assertEqual(scan({"requirements.txt": "foo==1.2.0\n"}, {"requirements.txt": "foo==1.2\n"}), [])
+        pkg = lambda v: json.dumps({"dependencies": {"left-pad": v}}, indent=2)
+        self.assertEqual(scan({"package.json": pkg("^1.2.0")}, {"package.json": pkg("^1.2")}), [])
+        self.assertEqual(self.ids(scan({"requirements.txt": "foo==1.2.1\n"}, {"requirements.txt": "foo==1.2\n"})),
+                         ["W-dependency-lowered"])
+
+    def test_settings_in_pyproject_that_look_like_versions_are_not_dependencies(self):
+        old = {"pyproject.toml": "[tool.pytest.ini_options]\nminversion = \"7.0\"\n"
+                                 "[tool.bumpversion]\ncurrent_version = \"2.0\"\n"}
+        new = {"pyproject.toml": "[tool.pytest.ini_options]\nminversion = \"6.0\"\n"
+                                 "[tool.bumpversion]\ncurrent_version = \"1.0\"\n"}
+        self.assertEqual(self.ids(scan(old, new)), ["W-check-config"])           # the pytest section, not a dependency
+        poetry = lambda v: f"[tool.poetry.dependencies]\npython = \"^3.11\"\nhttpx = \"^{v}\"\n"
+        self.assertEqual(self.ids(scan({"pyproject.toml": poetry("0.27")}, {"pyproject.toml": poetry("0.26")})),
+                         ["W-dependency-lowered"])
+
+    def test_a_test_file_moved_with_a_small_edit_is_not_removed(self):
+        test = ("from app.a import f, g\n\n\ndef test_a():\n    assert f() == 1\n    assert g() == 2\n\n\n"
+                "def test_b():\n    assert f() != 3\n")
+        moved = test.replace("from app.a import f, g", "from app.core.a import f, g")
+        self.assertEqual(scan({"tests/test_a.py": test}, {"tests/unit/test_a.py": moved}), [])
+        # moved and a test dropped on the way: still said
+        fewer = moved.split("\n\n\ndef test_b")[0] + "\n"
+        self.assertIn("W-test-removed", self.ids(scan({"tests/test_a.py": test}, {"tests/unit/test_a.py": fewer})))
+
+    def test_text_not_known_at_the_start_is_taken_as_it_is_now(self):
+        line = "import os  " + NOQA
+        now = {"app/a.py": line + "\n"}
+        hits = R.weakening(["app/a.py"], {"app/a.py": [line]}, lambda p: R.UNKNOWN, now.get)
+        self.assertEqual(hits, [])
+
+    def test_every_kind_has_a_waiver_id_and_a_retro_kind(self):
+        for kind in R.WEAKENING_KINDS:
+            self.assertEqual(R.weakening_id(kind), "W-" + kind)
+            self.assertEqual(R.weakening_kind_of("W-" + kind), kind)
+            self.assertEqual(R.weakened_kind(kind), "weakened " + kind)
+        self.assertIsNone(R.weakening_kind_of("W-nothing"))
+        self.assertIsNone(R.weakening_kind_of("R-001"))
+
+
 if __name__ == "__main__":
     unittest.main()

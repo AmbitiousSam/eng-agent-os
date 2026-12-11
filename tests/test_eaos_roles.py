@@ -125,5 +125,42 @@ class Roles(unittest.TestCase):
                                                .replace("build: sonnet", "build: inherit"))), [])
 
 
+PRICES = """
+models:
+  mode: tiered
+prices:
+  source: https://platform.claude.com/docs/en/about-claude/pricing
+  as_of: "2026-12-11"
+  claude-opus-5-5: {in: 4, out: 20, read: 0.20, write_5m: 5, write_1h: 8}
+  claude-haiku-5-5: {in: 0.10, out: 0.50, read: 0.01, write_5m: 0.125, write_1h: 0.20, up_to: 100000}
+  claude-broken: {in: 4, out: twenty, read: 0.2, write_5m: 5, write_1h: 8}
+  claude-short: {in: 4, out: 20}
+lead_edits: 2
+"""
+
+
+class Prices(unittest.TestCase):
+    def test_the_price_table_is_read_with_its_source_and_date(self):
+        p = M.parse(PRICES)["prices"]
+        self.assertEqual(p["source"], "https://platform.claude.com/docs/en/about-claude/pricing")
+        self.assertEqual(p["as_of"], "2026-12-11")
+        self.assertEqual(p["models"]["claude-opus-5-5"],
+                         {"in": 4.0, "out": 20.0, "read": 0.2, "write_5m": 5.0, "write_1h": 8.0})
+        self.assertEqual(p["models"]["claude-haiku-5-5"]["up_to"], 100000)
+        self.assertNotIn("claude-broken", p["models"])      # a price that is not a number is no price
+        self.assertNotIn("claude-short", p["models"])       # nor is one with a column missing
+        self.assertEqual(M.parse(PRICES)["lead_edits"], 2)  # the block does not swallow what follows
+        self.assertEqual(M.parse("")["prices"], {"models": {}, "source": None, "as_of": None})
+
+    def test_the_shipped_table_prices_every_model_the_floor_ledgers_name(self):
+        here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "eaos", "runtime")
+        p = M.read(os.path.join(here, "routing.yaml"))["prices"]
+        self.assertTrue(p["source"].startswith("https://platform.claude.com/docs/en/about-claude/pricing"))
+        self.assertTrue(p["as_of"])
+        for model in ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
+                      "claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-8"):
+            self.assertIn(model, p["models"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,7 +29,7 @@ def fake_browser(folder):
     return path
 
 
-from test_eaos_gate import EAOS, GateCase  # noqa: E402
+from test_eaos_gate import EAOS, GateCase, runtime  # noqa: E402
 
 ROUTING = os.path.join(ROOT, "tests", "fixtures", "routing.yaml")
 PAGE = "<!doctype html><title>t</title><h1>Sign in</h1><input id=email><button id=go>Go</button>\n"
@@ -241,7 +241,7 @@ class TestSeeVerb(SeeCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("--timeout 0 is outside 1 to 30, used 1", out)
         self.assertEqual(len([ln for ln in out.splitlines() if "is outside" in ln]), 1, out)
-        rc, out, err = self.see("--file", "site/index.html")
+        rc, out, err = self.see("--file", "site/index.html", "--again")
         self.assertNotIn("is outside", out)                                # in range: nothing said
 
         rc, out, err = self.see("--file", "site/index.html", "--step", "wait Welcome back", "--timeout", "1",
@@ -254,7 +254,8 @@ class TestSeeVerb(SeeCase):
         self.assertIn("HTTP 500", out)
         self.assertIn("already running", out)                              # no --serve: it may not be this code
         self.assertEqual(self.last()["see"]["served_by"], "running")
-        rc, out, err = self.see("--file", "site/index.html", mode="exception")
+        # the same look on the same code, with the fake browser told to fail: --again looks again
+        rc, out, err = self.see("--file", "site/index.html", "--again", mode="exception")
         self.assertEqual(rc, 1, out + err)
         self.assertIn("uncaught", out)
 
@@ -268,7 +269,7 @@ class TestSeeVerb(SeeCase):
         rc, out, err = self.see("--file", "site/index.html", "--widths", "375,1280", mode="ok")
         self.assertEqual(rc, 0)
         self.env["EAOS_SEE_TOTAL"] = "0"
-        rc, out, err = self.see("--file", "site/index.html")
+        rc, out, err = self.see("--file", "site/index.html", "--again")
         self.assertEqual(rc, 3, out + err)
         self.assertIn("in all", out)
         self.env.pop("EAOS_SEE_TOTAL")
@@ -435,6 +436,75 @@ class TestCitingALook(SeeCase):
         rc, out, err = self.finish("--verdict", f"AC-1=verified@{look}: the page shows the sign-in form")
         self.assertEqual(rc, 0, out + err)
         self.assertRegex(out, rf"covered by check \d{{4}}-test and look {look}")
+
+
+class TestALookAgainOnTheSameCode(SeeCase):
+    """The same look on the same code says what it saw last time; a typed value, a server already
+    running, or --again looks again."""
+
+    def test_same_file_look_is_not_made_again(self):
+        self.start(paths="site/index.html")
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Sign in")
+        self.assertEqual(rc, 0, out + err)
+        first = self.ref(out)
+        self.env["EAOS_BROWSER"] = ""                       # no browser: only the record can answer
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Sign in")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("no change since", out)
+        self.assertIn(f"recorded {first}", out)
+        self.assertIn("see.log", out)
+        self.assertEqual(self.last()["reused"], int(first[:4]))
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Sign in", "--again")
+        self.assertEqual(rc, 3, out + err)                  # --again looks, and there is no browser
+        self.assertNotIn("no change since", out)
+
+    def test_a_failed_look_repeats_its_exit_status(self):
+        self.start(paths="site/index.html")
+        rc, out, err = self.see("--file", "site/index.html", mode="exception")
+        self.assertEqual(rc, 1, out + err)
+        self.env["EAOS_BROWSER"] = ""
+        rc, out, err = self.see("--file", "site/index.html")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("no change since", out)
+
+    def test_a_typed_value_or_other_code_looks_again(self):
+        self.start(paths="site/index.html")
+        typed = ("--file", "site/index.html", "--step", "type #email := a@b.c", "--step", "wait Sign in")
+        self.assertEqual(self.see(*typed)[0], 0)
+        rc, out, err = self.see(*typed)
+        self.assertNotIn("no change since", out)            # what was typed is not kept, so not compared
+        self.assertEqual(self.see("--file", "site/index.html", "--step", "wait Sign in")[0], 0)
+        self.write("site/index.html", PAGE + "<p>more</p>\n")
+        rc, out, err = self.see("--file", "site/index.html", "--step", "wait Sign in")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("no change since", out)
+
+    def test_a_page_git_ignores_is_looked_at_again(self):
+        self.write(".gitignore", "dist/\n")
+        self.commit("ignore the build")
+        self.write("dist/index.html", PAGE)
+        self.start(paths="site/index.html")
+        self.assertEqual(self.see("--file", "dist/index.html", "--step", "wait Sign in")[0], 0)
+        self.write("dist/index.html", PAGE + "<p>rebuilt</p>\n")         # a build wrote it again: no snapshot sees it
+        rc, out, err = self.see("--file", "dist/index.html", "--step", "wait Sign in")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("no change since", out)
+
+    def test_which_looks_may_stand_for_another(self):
+        import argparse
+        m = runtime()
+
+        def ns(**kw):
+            base = dict(id="T-001", url=None, file=None, serve=None, wait=45, widths="1280", timeout=15,
+                        unit=None, step=[])
+            base.update(kw)
+            return argparse.Namespace(**base)
+        self.assertTrue(m._see_reusable(ns(file="a.html")))
+        self.assertTrue(m._see_reusable(ns(url="http://localhost:3000/", serve="npm start")))
+        self.assertFalse(m._see_reusable(ns(url="http://localhost:3000/")))                 # a server already running
+        self.assertFalse(m._see_reusable(ns(file="a.html", step=["type #e := x"])))        # typed values are not kept
+        self.assertFalse(m._see_reusable(ns(url="http://localhost:3000/", serve="TOKEN=s npm start")))   # a secret set
+        self.assertFalse(m._see_reusable(ns(url="http://u:pw@localhost:3000/", serve="npm start")))
 
 
 if __name__ == "__main__":

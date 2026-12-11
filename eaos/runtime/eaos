@@ -2897,6 +2897,50 @@ def compute_snapshot(cfg=None):
 def snapshot_short(s):
     return (s or "")[:12]
 
+IGNORED_STAMP_MAX = 5000       # entries stat'ed in all for ignored_stamp
+CHECK_OWN_WRITES = ("__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
+
+def ignored_stamp():
+    """A cheap identity of what the snapshot leaves out and a check may still read: each path git
+    ignores (node_modules/, dist/, .env), by size and time, with the entries directly inside an
+    ignored directory. `npm install` or a rebuild of dist/ changes it where compute_snapshot does
+    not. Caches the checks write themselves are left out. Outside git, the directories the snapshot
+    leaves out by name (node_modules, .venv, ...) at the top. Not covered: files deeper inside an
+    ignored directory changed in place, the environment, anything outside the project."""
+    listed = _git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
+    if listed is None:
+        globs = [g for g in DEFAULT_CONFIG["snapshot_ignore_globs"] if g not in CHECK_OWN_WRITES]
+        try:
+            names = sorted(n for n in os.listdir(".") if any(fnmatch.fnmatch(n, g) for g in globs))
+        except OSError:
+            return None
+    else:
+        names = sorted(p.rstrip("/") for p in listed.splitlines() if p.strip())
+    h, n = hashlib.sha256(), 0
+    for p in names:
+        if any(p == d or p.startswith(d + "/") for d in SNAPSHOT_EXCLUDE_DIRS) or \
+                any(fnmatch.fnmatch(part, g) for part in p.split("/") for g in CHECK_OWN_WRITES):
+            continue
+        todo = [p]
+        try:
+            if os.path.isdir(p) and not os.path.islink(p):
+                with os.scandir(p) as it:
+                    todo += sorted(os.path.join(p, e.name) for e in it
+                                   if not any(fnmatch.fnmatch(e.name, g) for g in CHECK_OWN_WRITES))
+        except OSError:
+            pass
+        for q in todo:
+            n += 1
+            if n > IGNORED_STAMP_MAX:
+                h.update(b"\n+more")
+                return h.hexdigest()
+            try:
+                st = os.lstat(q)
+                h.update(f"\n{q}\t{st.st_size}\t{st.st_mtime_ns}".encode("utf-8", "surrogatepass"))
+            except OSError:
+                h.update(f"\n{q}\t-".encode("utf-8", "surrogatepass"))
+    return h.hexdigest()
+
 def _scope_overlaps(a, b):
     """Deterministic scope match (P-5): empty scope is global and overlaps everything; two
     glob lists overlap when any pattern of one matches any pattern of the other."""
@@ -2955,6 +2999,18 @@ def cmd_check(args):
             passed = True
         else:
             before = compute_snapshot(cfg)
+            argv = _check_argv(args.id, args.category, args.cmd, args.unit, args.timeout)
+            old = None if args.again else _recorded_same(state, argv, where, before, ignored_stamp())
+            if old is not None:
+                rec = _reuse_record(state, old, seq, ts)
+                save_state(args.id, state)
+                warroom_log(args.id, f"[{ts}] CHECK category={args.category} exit={rec['exit']} "
+                                      f"snapshot={snapshot_short(before)} reused={old['seq']:04d} "
+                                      f"unit={args.unit or '-'}")
+                print(f"{'OK' if rec['exit'] == 0 else 'CHECK FAILED'}: {args.category} exit={rec['exit']} "
+                      f"no change since {snapshot_short(before)}; recorded {old['seq']:04d}-{args.category} "
+                      f"log={old.get('output_ref')} (not run again; --again runs it)")
+                sys.exit(0 if rec["exit"] == 0 else 1)
             try:
                 r = _run(args.cmd, cwd=where, shell=True, timeout=args.timeout)
                 out = (r.stdout or "") + (("\n[stderr]\n" + r.stderr) if r.stderr else "")
@@ -2962,6 +3018,7 @@ def cmd_check(args):
             except subprocess.TimeoutExpired:
                 out, code = f"[timeout after {args.timeout}s]", 124
             after = compute_snapshot(cfg)
+            ignored_after = ignored_stamp()
             cdir = os.path.join(task_dir(args.id), "checks")
             os.makedirs(cdir, exist_ok=True)
             ref = os.path.join(cdir, f"{seq:04d}-{args.category}.log")
@@ -2972,7 +3029,7 @@ def cmd_check(args):
                         "snapshot_after": after, "stable": before == after,
                         "output_ref": os.path.relpath(ref), "unavailable": False,
                         "reason": None, "argv": _check_argv(args.id, args.category, args.cmd, args.unit,
-                                                            args.timeout)})
+                                                            args.timeout), "ignored_after": ignored_after})
             passed = code == 0
         state.setdefault("checks", []).append(rec)
         save_state(args.id, state)
@@ -3019,6 +3076,55 @@ def _check_argv(task_id, category, cmd, unit=None, timeout=1800):
     if timeout and timeout != 1800:
         argv += ["--timeout", str(timeout)]
     return argv
+
+def _recorded_same(state, argv, cwd, snapshot, ignored=None):
+    """The record this same call (the same arguments, run from the same directory) made on this
+    same code, when it can stand for running it again; else None. Never when the code's identity is
+    unknown, when any such record on this code was unstable or could not run, when two of them said
+    different things (a flaky check), or when it timed out; nor when what git ignores changed since
+    the latest of them (ignored: ignored_stamp() now; npm install leaves the snapshot as it was).
+    A lead ran unchanged checks again and each run replayed the whole context."""
+    if not snapshot or not ignored:
+        return None
+    same = [r for r in state.get("checks", []) if r.get("argv") == argv and r.get("cwd") == cwd
+            and snapshot in (r.get("snapshot_before"), r.get("snapshot_after")) and r.get("ignored_after") == ignored]
+    if not same or any(r.get("unavailable") or not r.get("stable") for r in same):
+        return None
+    if len({r.get("exit") for r in same}) != 1:
+        return None
+    last = same[-1]
+    if not isinstance(last.get("exit"), int) or last["exit"] == 124 or not isinstance(last.get("seq"), int):
+        return None
+    first = next((r for r in same if r.get("seq") == last.get("reused")), last) if last.get("reused") else last
+    return first
+
+def _reuse_record(state, old, seq, ts):
+    """A new record that repeats `old` on the same code, appended to the state: the latest record
+    of its category is what it would be had the command run again."""
+    rec = dict(old, seq=seq, at=ts, reused=old["seq"])
+    state.setdefault("checks", []).append(rec)
+    return rec
+
+def _see_reusable(args):
+    """Whether a look with these arguments may stand for another made with the same ones on the same
+    code: a page from a file in this project, or one served by --serve from this code. Not a page
+    from a server that was already running (its state is not this code's), not one with a typed
+    value (it is not kept, so two looks cannot be compared), not one with a secret set (likewise)."""
+    if any(str(t).strip().split(" ", 1)[0] == "type" for t in args.step or []):
+        return False
+    if args.file:
+        # Only a file the snapshot holds: not one git ignores (dist/, a build output) or one outside
+        # the project, which can change while the code's identity does not.
+        here = os.path.realpath(CALLER["dir"] or os.getcwd())
+        full = os.path.realpath(os.path.join(here, args.file))
+        top = (_git("rev-parse", "--show-toplevel") or "").strip()
+        top = os.path.realpath(top) if top else here
+        if not full.startswith(top.rstrip(os.sep) + os.sep):
+            return False
+        return _git("check-ignore", "-q", "--", full) is None
+    if not args.serve:
+        return False
+    return _scrub_secrets(args.serve) == args.serve and _scrub_secrets(args.url) == args.url
 
 def _see_argv(args):
     """The arguments that make this same look again, after `eaos`. A typed value is not kept, nor a
@@ -3105,6 +3211,168 @@ def _ran_here_lines(state, to_run, current):
         lines.append(line)
     return lines
 
+def _see_reused(args, cfg):
+    """When this same look was made on this same code, say what it saw and exit with what it exited
+    with; else return and the look is made."""
+    snap = compute_snapshot(cfg)
+    with task_lock(args.id):
+        state = load_state(args.id)
+        old = _recorded_same(state, _see_argv(args), CALLER["dir"] or os.getcwd(), snap, ignored_stamp())
+        if old is None or old.get("category") != SEE_CATEGORY:
+            return
+        ts = now_iso()
+        rec = _reuse_record(state, old, next_seq(state), ts)
+        save_state(args.id, state)
+        warroom_log(args.id, f"[{ts}] SEE {(old.get('see') or {}).get('url')} exit={rec['exit']} "
+                              f"snapshot={snapshot_short(snap)} reused={old['seq']:04d} unit={args.unit or '-'}")
+    ref = f"{old['seq']:04d}-{SEE_CATEGORY}"
+    asserted = (old.get("see") or {}).get("asserted")
+    print(f"SEE {ref}: no change since {snapshot_short(snap)}; recorded {ref}, log {old.get('output_ref')}, "
+          f"pictures and text in {(old.get('see') or {}).get('dir')}/ (not looked at again; --again looks again)")
+    if old["exit"] != 0:
+        print(f"SEE FAILED {ref}: as recorded; read the log. It cannot be cited as passing.")
+        sys.exit(1)
+    if not asserted:
+        print(f"LOOKED {ref}: the page loaded and nothing was asserted, so it cannot be cited as proof.")
+        sys.exit(0)
+    print(f"OK: looked; the load and {asserted} `wait` step(s) held. Cite it with --check {ref}")
+    sys.exit(0)
+
+REPEATS_FILE = "repeats.jsonl"        # in .eaos/: one line for each run again on unchanged code
+REPEAT_COUNTS = "repeat-runs.json"     # in .eaos/: how often each check command ran on the current code
+REPEAT_TELL_AT = 3                     # the run that is told: the second time again
+REPEAT_LOCK_STALE = 60                 # seconds: a repeats.lock older than this was left by a killed call
+
+_CD = re.compile(r"(?:^|[;&|(]|\n)\s*cd(?:\s+(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|)]+)))?\s*(?=$|[;&|)\n])")
+
+def _bash_runs_of(command, cmds, cwd=None):
+    """The configured check commands this Bash command runs, as they are configured: each where a
+    command starts (the start, or after ; & | ( or a new line, with VAR=x before it), never inside
+    quotes or an echo, and with nothing after it but redirections (2>&1, > out.txt) before the end
+    or the next ; & | ). Other arguments are another run (pytest tests/a.py is not pytest).
+    -> [(command, directory)]: the directory is where it runs, after any `cd` before it in the same
+    Bash command, from `cwd` (None: the command alone)."""
+    flat = re.sub(r"[ \t]+", " ", command or "")
+    out = []
+    for c in cmds:
+        want = re.sub(r"\s+", " ", c.strip())
+        if not want:
+            continue
+        for m in re.finditer(r"(?:^|[;&|(]|\n)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*" + re.escape(want)
+                             + r"(?=(?:\s*\d*[<>]{1,2}&?\s*[^\s;&|)<>]+)*\s*(?:$|[;&|)\n]))", flat):
+            where = None
+            if cwd:
+                where = cwd
+                for cd in _CD.finditer(flat[:m.start() + 1]):
+                    to = next((g for g in cd.groups() if g is not None), None)
+                    where = os.path.normpath(os.path.join(where, os.path.expanduser(to))) if to else \
+                        os.path.expanduser("~")
+            if (want, where) not in out:
+                out.append((want, where))
+    return out
+
+def _recorded_on(cmd, snap, where=None, most=30):
+    """(task, record) of the latest stable check of this command on this code, run from `where`
+    (None: from anywhere), from the newest tasks here; or None."""
+    tids = sorted((d for d in os.listdir(eaos_dir()) if re.fullmatch(r"T-\d+", d)),
+                  key=lambda t: int(t[2:]), reverse=True)[:most]
+    for tid in tids:
+        try:
+            with open(os.path.join(eaos_dir(), tid, "state.json"), encoding="utf-8") as f:
+                checks = (json.load(f) or {}).get("checks") or []
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+        for r in reversed(checks):
+            if (isinstance(r, dict) and r.get("cmd") == cmd and r.get("stable") and not r.get("unavailable")
+                    and r.get("snapshot_after") == snap and isinstance(r.get("seq"), int)
+                    and (where is None or not isinstance(r.get("cwd"), str)
+                         or os.path.realpath(r["cwd"]) == os.path.realpath(where))):
+                return tid, r
+    return None
+
+def cmd_bash_ran(args):
+    """The PostToolUse hook's count of the repository's own check commands run again through Bash on
+    unchanged code. Reads the hook payload on stdin. Never blocks and never fails: whatever cannot be
+    read or written means nothing is counted. On the run REPEAT_TELL_AT it prints the host's
+    additionalContext JSON with one line pointing at what the first run said."""
+    try:
+        d = json.loads(sys.stdin.read() or "null")
+        command = str(((d or {}).get("tool_input") or {}).get("command") or "")
+        if not command or not os.path.isdir(eaos_dir()) or not os.path.isfile(rules_path()):
+            sys.exit(0)
+        with open(rules_path(), encoding="utf-8") as f:
+            checks = (json.load(f) or {}).get("checks")
+        cmds = [c.get("cmd") for c in checks if isinstance(c, dict) and isinstance(c.get("cmd"), str)] \
+            if isinstance(checks, list) else []
+        here = str((d or {}).get("cwd") or "") or os.getcwd()
+        hit = _bash_runs_of(command, cmds, here)
+        if not hit:
+            sys.exit(0)
+        cfg = load_config() if os.path.isfile(config_path()) else DEFAULT_CONFIG
+        snap = compute_snapshot(cfg)
+        lock = os.path.join(eaos_dir(), "repeats.lock")
+        for _ in range(2):
+            try:
+                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                break
+            except OSError:
+                # A lock older than any count takes was left by a call that was killed holding it.
+                try:
+                    stale = time.time() - os.stat(lock).st_mtime > REPEAT_LOCK_STALE
+                except OSError:
+                    stale = False
+                if not stale:
+                    sys.exit(0)     # another call is counting: this one is not counted
+                with contextlib.suppress(OSError):
+                    os.remove(lock)
+        else:
+            sys.exit(0)
+        told = []
+        try:
+            path = os.path.join(eaos_dir(), REPEAT_COUNTS)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    seen = json.load(f)
+            except (OSError, ValueError):
+                seen = None
+            if not isinstance(seen, dict) or seen.get("snapshot") != snap or not isinstance(seen.get("counts"), dict):
+                seen = {"snapshot": snap, "counts": {}}
+            rows = []
+            for c, where in hit:
+                key = c if not where or os.path.realpath(where) == os.path.realpath(os.getcwd()) else f"{c}\t{where}"
+                n = int(seen["counts"].get(key) or 0) + 1
+                seen["counts"][key] = n
+                if n >= 2:
+                    rows.append({"at": now_iso(), "cmd": c, "n": n, "snapshot": snapshot_short(snap),
+                                 "session": str((d or {}).get("session_id") or "")[:128]}
+                                | ({"dir": where} if key != c else {}))
+                if n == REPEAT_TELL_AT:
+                    told.append((c, n, where))
+            _write_json(path, seen)
+            if rows:
+                with open(os.path.join(eaos_dir(), REPEATS_FILE), "a", encoding="utf-8") as f:
+                    f.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(lock)
+        if told:
+            said = []
+            for c, n, where in told:
+                found = _recorded_on(c, snap, where)
+                where = (f"read the recorded result instead: {found[0]} {found[1]['seq']:04d}-{found[1].get('category')} "
+                         f"exit {found[1].get('exit')}, log {found[1].get('output_ref')}" if found else
+                         "read what the first run printed instead of running it again")
+                said.append(f"eaos: `{c}` ran {n} times on unchanged code (snapshot {snapshot_short(snap)}); "
+                            f"its result will not change until the code does: {where}.")
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                     "additionalContext": " ".join(said)}}))
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    sys.exit(0)
+
 class _SeeStopped(Exception):
     """A signal asked this look to end."""
 
@@ -3167,6 +3435,8 @@ def cmd_see(args):
     # what was typed is never kept: a password typed into a sign-in form is not a record
     shown = [f"type {a} := <{len(v)} characters>" if verb == "type" else f"{verb} {a}" for verb, a, v in steps]
     served_by = "file" if args.file else ("serve" if args.serve else "running")
+    if not args.again and _see_reusable(args):
+        _see_reused(args, cfg)          # exits when this same look on this same code is on record
 
     try:
         total = int(os.environ.get("EAOS_SEE_TOTAL") or SEE_TOTAL_SECONDS)
@@ -3237,6 +3507,7 @@ def cmd_see(args):
         could_not = ("the page loaded but its HTTP status could not be read, so this cannot say it was not an "
                      "error page")
     after = None if could_not else compute_snapshot(cfg)
+    ignored_after = None if could_not else ignored_stamp()
     wrong = []
     for v in ([] if could_not else views):
         if v["failed"]:
@@ -3272,7 +3543,7 @@ def cmd_see(args):
             with open(os.path.join(final, "see.log"), "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
             rec.update({"unavailable": False, "reason": None, "exit": 1 if wrong else 0,
-                        "snapshot_after": after, "stable": before == after,
+                        "snapshot_after": after, "stable": before == after, "ignored_after": ignored_after,
                         "output_ref": os.path.join(rel, "see.log"),
                         "see": {"url": _scrub_secrets(url), "browser": result["browser"], "dir": rel, "seconds": took,
                                 "steps": shown, "serve": _scrub_secrets(args.serve), "served_by": served_by,
@@ -3863,7 +4134,7 @@ def _handoff_gate(args):
             ran.append(f"{c['name']} fails as it did before the task")
             continue
         cat = c["category"] if c["category"] in CHECK_CATEGORIES else "other"
-        r = subprocess.run(me + ["check", args.id, "--category", cat, "--unit", args.uid, "--timeout",
+        r = subprocess.run(me + ["check", args.id, "--again", "--category", cat, "--unit", args.uid, "--timeout",
                                  str(GATE_CHECK_TIMEOUT), "--cmd", c["cmd"]], capture_output=True, text=True)
         if r.returncode == 0:
             ran.append(f"{c['name']} passed")
@@ -4570,6 +4841,14 @@ def _retro_tasks(M, eps, problems):
         except Exception as e:
             L = None
             problems.append(f"the token ledger could not be read ({type(e).__name__}): cost is not said")
+    prices = None       # routing.yaml's price table; none read: dollars are not said, never $0
+    if L is not None:
+        try:
+            prices = _roles()[1].get("prices", {}).get("models") or None
+        except Exception:
+            prices = None
+        if not prices:
+            problems.append("routing.yaml has no price table that could be read: cost in dollars is not said")
     out = []
     for tid in sorted(set(stateful_task_ids()) | set(last)):
         t = {"id": tid, "ep": last.get(tid), "caught": None, "gate": None, "cost": None, "no_look": 0}
@@ -4586,6 +4865,7 @@ def _retro_tasks(M, eps, problems):
             t["caught"] = st.get("caught") if isinstance(st.get("caught"), list) else None
             t["gate"] = st.get("gate") if isinstance(st.get("gate"), dict) else None
             t["lead_edits_refused"] = st.get("lead_edits_refused")
+            t["queue"] = st.get("queue") if isinstance(st.get("queue"), str) else None   # older closes kept it here only
             t["no_look"] = sum(1 for c in (st.get("criteria") or {}).values() if isinstance(c, dict) and c.get("no_look"))
         if L is not None and t["ep"]:
             try:
@@ -4594,6 +4874,8 @@ def _retro_tasks(M, eps, problems):
                     t["cost"] = {"total": tot["total"], "lead_responses": tot["lead"]["responses"],
                                  "exact": not tot["unmeasured"],
                                  "checker": sum((tot["by_role"].get("checker") or {}).get(k, 0) for k in L.FIELDS)}
+                    if prices:
+                        t["cost"]["usd"] = L.task_cost(rows, tid, prices)
             except Exception:
                 pass
         out.append(t)
@@ -4611,6 +4893,18 @@ def _retro_due_line(only_at_the_mark=False):
                   f"the person can run `{os.path.abspath(__file__)} retro`.")
     except (SystemExit, Exception):
         pass
+
+def _repeat_rows():
+    """The rows of .eaos/repeats.jsonl that read as objects; none when there is no file."""
+    rows = []
+    try:
+        with open(os.path.join(eaos_dir(), REPEATS_FILE), encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                with contextlib.suppress(ValueError, RecursionError):
+                    rows.append(json.loads(ln))
+    except OSError:
+        pass
+    return rows
 
 def cmd_retro(args):
     """`eaos retro`: what the records here say about how the work went. Reads only; the one
@@ -4636,7 +4930,7 @@ def cmd_retro(args):
     except (SystemExit, Exception):
         problems.append("the queue could not be read")
     s = M.summarize(_retro_tasks(M, eps, problems), rules, _retro_mark(), len(eps), skipped,
-                    everything=args.all, queue=queue, problems=problems)
+                    everything=args.all, queue=queue, problems=problems, repeats=_repeat_rows())
     if args.json:
         print(json.dumps(s, sort_keys=True))
         sys.exit(0)
@@ -4854,7 +5148,8 @@ def note_caught(state, by, what, kinds=None):
     a row is one catch. kinds: what refused it, for the retro ("check lint", "rule R-002
     (forbid)", "criterion")."""
     # said for a person: no snapshot id, no log path (they also differ from one try to the next)
-    what = re.sub(r"\s*\b(?:snapshot|log)=\S+|\s*\(all it printed: [^)]*\)|CHECK FAILED: ", "", str(what))
+    what = re.sub(r"\s*\b(?:snapshot|log)=\S+|\s*\(all it printed: [^)]*\)|CHECK FAILED: "
+                  r"|\s*no change since \S+; recorded \S+|\s*\(not run again; --again runs it\)", "", str(what))
     what = _one_line(" ".join(what.split()), 220)
     caught = state.setdefault("caught", [])
     if not (caught and caught[-1].get("by") == by and caught[-1].get("what") == what):
@@ -6853,12 +7148,15 @@ def gate_begin(task_id, planned, learn=None, created=False):
         base = state["gate"].get("baseline") or {}
         late = LATE.get(state["gate"].get("late"))
         save_state(task_id, state)
+    if turned_on:
+        _keep_start_text(task_id, X, base)
     # The checks as they stand before the task, taken once, by the call that turns the gate on.
     if turned_on and _start_checks(task_id, R, X, repo, user, planned, base):
         with task_lock(task_id):
             state = load_state(task_id)
             base = state["gate"]["baseline"] = X.baseline()
             save_state(task_id, state)
+        _keep_start_text(task_id, X, base)
     is_git = base.get("git", base.get("head") is not None)
     if not is_git:
         lines.append("tree: not a git repository, so the gate cannot see what changes and the "
@@ -7111,6 +7409,105 @@ def _unit_waived(state):
     return {w["rule"] for u in units_of(state).values() if u.get("status") != "cancelled"
             for w in (u.get("waived") or [])}
 
+START_TEXT_DIR = "start-text"     # in .eaos/<task>/: the text of each file already modified when the task began
+START_TEXT_MAX = 300               # files kept; one past it, or larger than eaos_reach.MAX_NEW_BYTES, is not known
+
+def _start_text_path(task_id, path):
+    return os.path.join(task_dir(task_id), START_TEXT_DIR, hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:40])
+
+def _keep_start_text(task_id, X, base):
+    """Keep the text of the files that were already modified or untracked when the task began
+    (base["dirty"]): the commit does not hold it, and the weakening scan must know what was in
+    them then. Text files up to X.MAX_NEW_BYTES, at most START_TEXT_MAX; best effort."""
+    kept = 0
+    for p, h in sorted(((base or {}).get("dirty") or {}).items()):
+        if kept >= START_TEXT_MAX:
+            break
+        if not isinstance(h, str) or h.startswith("link:") or h == X.UNHASHED:
+            continue
+        try:
+            with open(p, "rb") as f:
+                data = f.read(X.MAX_NEW_BYTES + 1)
+            if len(data) > X.MAX_NEW_BYTES or b"\0" in data[:8000] or hashlib.sha256(data).hexdigest() != h:
+                continue
+            out = _start_text_path(task_id, p)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "wb") as f:
+                f.write(data)
+            kept += 1
+        except OSError:
+            continue
+
+def _start_text(task_id, path, h):
+    """The text of `path` when the task began, as _keep_start_text kept it, or None when it was not
+    kept or what is kept is not what the baseline hashed."""
+    try:
+        with open(_start_text_path(task_id, path), "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != h:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+def _weakening_key(hit):
+    return f"{hit.get('path')}\t{hit.get('what')}"
+
+def _weakening(R, X, task_id, base, files, added, waivers):
+    """Hits of the built-in weakening scan (eaos_rules.weakening) on this task's change, less those
+    waived for this task. A waiver lifts the hits of its kind there were when it was given, and only
+    those: one given for one suppression does not let later ones through. Waivers given now are
+    recorded in the task's state, so a later finish of the same task keeps them. The text at the
+    start is read from the commit the task began on, or for a file already modified then, from the
+    copy kept when it began; what cannot be read is R.UNKNOWN (taken as it is now)."""
+    head, was = (base or {}).get("head"), {}
+    dirty = (base or {}).get("dirty") or {}
+
+    def old(p):
+        if p not in was:
+            if p in dirty:
+                h = dirty[p]
+                text = None if h is None else _start_text(task_id, p, h)
+                was[p] = text if text is not None or h is None else R.UNKNOWN
+            else:
+                text = X.text_at(head, p) if head else None
+                if text is None and head and X.git("cat-file", "-e", f"{head}:./{p}") is not None:
+                    text = R.UNKNOWN        # there, but binary, too large or unreadable
+                was[p] = text
+            now_text = new_cached(p)
+            if was[p] is not None and now_text is not None and len(now_text) > X.MAX_NEW_BYTES:
+                was[p] = R.UNKNOWN          # only the start of it is read now
+        return was[p]
+
+    def new(p):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                return f.read(X.MAX_NEW_BYTES + 1)
+        except (OSError, ValueError):
+            return None
+    now = {}
+
+    def new_cached(p):
+        if p not in now:
+            now[p] = new(p)
+        return now[p]
+    hits = R.weakening(files, added, old, new_cached)
+    with task_lock(task_id):
+        st = load_state(task_id)
+        had = st["gate"].setdefault("weakening_waived", [])
+        if waivers:
+            for w in waivers:
+                w["hits"] = sorted({_weakening_key(h) for h in hits if h["id"] == w["id"]})
+            had += waivers
+            save_state(task_id, st)
+        given = [w for w in had if isinstance(w, dict)]
+
+    def lifted(h):
+        # a waiver recorded before the hits were kept with it lifts its whole kind, as it did then
+        return any(w.get("id") == h["id"] and (not isinstance(w.get("hits"), list) or _weakening_key(h) in w["hits"])
+                   for w in given)
+    return [h for h in hits if not lifted(h)]
+
 FINISH_CHECK_KIND = "check finish --check"    # the retro's kind for a refusal by the lead's own --check commands
 
 def _finish_checks(task_id, cmds):
@@ -7127,7 +7524,7 @@ def _finish_checks(task_id, cmds):
         if any(rec.get("cmd") == cmd and rec.get("category") == "test" and rec.get("stable") and rec.get("exit") == 0
                and rec.get("snapshot_after") == current for rec in load_state(task_id).get("checks", [])):
             continue
-        r = subprocess.run(me + ["check", task_id, "--category", "test", "--timeout", str(GATE_CHECK_TIMEOUT),
+        r = subprocess.run(me + ["check", task_id, "--again", "--category", "test", "--timeout", str(GATE_CHECK_TIMEOUT),
                                  "--cmd", cmd], capture_output=True, text=True)
         if r.returncode != 0:
             problems.append(_one_line(f"--check \"{cmd}\" did not pass: "
@@ -7308,7 +7705,16 @@ def gate_run(args):
                                + ", ".join(unjudged[:3])
                                + (f" (+{len(unjudged) - 3} more)" if len(unjudged) > 3 else ""), 400))
     waived, touched = set(), set()
+    weak_waived = []        # W-<kind>: a weakening this task needs, waived for this task only
     for rid, reason in waivers:
+        if rid.startswith("W-") and not any(isinstance(r, dict) and r.get("id") == rid
+                                            for data in (repo, user) for r in data.get("rules") or []):
+            if R.weakening_kind_of(rid):
+                weak_waived.append({"id": rid, "reason": _one_line(reason, 300), "at": now_iso()})
+            else:
+                notes.append(_one_line(f"WAIVE IGNORED: no rule or weakening kind {rid} (kinds: "
+                                       + ", ".join(R.weakening_id(k) for k in R.WEAKENING_KINDS) + ")", 300))
+            continue
         refused = R.unwaivable(repo, user, rid)
         level = None if refused else next((lv for lv, data in (("repo", repo), ("user", user))
                                            if R.waive(data, None, rid, reason, args.id, now_iso()) is not None), None)
@@ -7330,6 +7736,7 @@ def gate_run(args):
     waived |= _unit_waived(state)       # recorded when the lead answered; not recorded again
     rules = R.active_rules(repo, user)
     applied = R.apply(rules, files, ch["added"], waived)
+    weak = _weakening(R, X, args.id, base, files, ch["added"], weak_waived)
     mine = _user_rules_now(R, None, user)
     if mine != seen:    # this call wrote user-level rules itself: what it wrote is not an outside edit
         with task_lock(args.id):
@@ -7372,7 +7779,7 @@ def gate_run(args):
             codes[c["name"]] = next(rec.get("exit") for rec in here if rec.get("as_before"))
             continue
         cat = c["category"] if c["category"] in CHECK_CATEGORIES else "other"
-        r = subprocess.run(me + ["check", args.id, "--category", cat, "--timeout", str(GATE_CHECK_TIMEOUT),
+        r = subprocess.run(me + ["check", args.id, "--again", "--category", cat, "--timeout", str(GATE_CHECK_TIMEOUT),
                                  "--cmd", c["cmd"]], capture_output=True, text=True)
         if r.returncode != 0:
             said = _failed_check(args.id, R, c, start.get(c["cmd"]),
@@ -7393,12 +7800,15 @@ def gate_run(args):
     failed += own
     problems = failed + [f"rule {v['rule']['id']} ({v['rule']['form']}): {v['detail']}. "
                          f"Why: {v['rule'].get('why') or '-'}" for v in applied["violations"]]
+    problems += [_one_line(f"weakened {h['id']}: {h['path']}" + (f":{h['line']}" if h.get("line") else "")
+                           + f": {h['what']}", 300) for h in weak]
     if problems:
         with task_lock(args.id):
             st = load_state(args.id)
             note_caught(st, "gate", "; ".join(problems),
                         kinds=["check " + n for n in failed_names] + ([FINISH_CHECK_KIND] if own else [])
-                        + [f"rule {v['rule']['id']} ({v['rule']['form']})" for v in applied["violations"]])
+                        + [f"rule {v['rule']['id']} ({v['rule']['form']})" for v in applied["violations"]]
+                        + list(dict.fromkeys(R.weakened_kind(h["kind"]) for h in weak)))
             st["gate"]["rules_seen"] = _rules_seen(R, st["gate"], rules, files)
             save_state(args.id, st)
         print(f"NOT READY: {args.id}. Nothing was reported or closed.")
@@ -7406,6 +7816,10 @@ def gate_run(args):
             print(line)
         print('Fix each and run finish again. A learned rule that truly does not apply here: '
               '--waive R-nnn="why".')
+        if weak:
+            ids = list(dict.fromkeys(h["id"] for h in weak))
+            print(_one_line(f"next: undo the weakening, or if this task truly needs it: eaos finish {args.id} "
+                            + " ".join(f'--waive {i}="why"' for i in ids), 400))
         sys.exit(1)
     if files and not to_run:
         notes.append(f"no check in eaos.rules.json applies to these paths; run one yourself "
@@ -8802,6 +9216,8 @@ def build_parser():
     p_le.add_argument("--file", required=True)
     p_le.add_argument("--idempotency-key", dest="idempotency_key", default=None)
     p_le.set_defaults(func=cmd_lead_edit)
+    p_br = sub.add_parser("bash-ran", help="the PostToolUse hook's count of check commands run again on unchanged code")
+    p_br.set_defaults(func=cmd_bash_ran)
 
     p_loop = sub.add_parser("loopback")
     p_loop.add_argument("id")
@@ -8889,6 +9305,8 @@ def build_parser():
     p_check.add_argument("--reason", default=None)
     p_check.add_argument("--unit", default=None)
     p_check.add_argument("--timeout", type=int, default=1800)
+    p_check.add_argument("--again", action="store_true",
+                         help="run it even when this same check is on record for this same code")
     p_check.set_defaults(func=cmd_check)
 
     p_see = sub.add_parser("see", help="look at a page with a browser already on this machine; recorded as a check")
@@ -8901,6 +9319,8 @@ def build_parser():
     p_see.add_argument("--step", action="append", default=[])
     p_see.add_argument("--timeout", type=int, default=15)
     p_see.add_argument("--unit", default=None)
+    p_see.add_argument("--again", action="store_true",
+                       help="look even when this same look is on record for this same code")
     p_see.set_defaults(func=cmd_see)
 
     p_ship = sub.add_parser("ship", help="a closed task or goal onto its own branch, with the PR text; pushes only where the remote's default branch allows")
@@ -9103,7 +9523,8 @@ def build_parser():
     p_fin = sub.add_parser("finish", help="verify --require, report, episode close; stops at the first refusal")
     p_fin.add_argument("id")
     p_fin.add_argument("--waive", action="append", default=None,
-                       help='R-nnn="why this learned rule does not apply here" (repeatable)')
+                       help='R-nnn="why this learned rule does not apply here", or W-<kind>="why this task '
+                            'needs that weakening of a check" (repeatable)')
     p_fin.add_argument("--verdict", action="append", default=None,
                        help='AC-n=verified|failed|...: "what ran and what happened" (repeatable)')
     p_fin.add_argument("--check", action="append", default=None, metavar="CMD",

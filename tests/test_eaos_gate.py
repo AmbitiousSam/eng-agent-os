@@ -3031,6 +3031,298 @@ class TestLookSetupInTheCheckerBrief(GateCase):
             os.chdir(cwd)
 
 
+class TestWeakeningAtFinish(GateCase):
+    """finish refuses a change that weakens the checks themselves (a suppression, a skipped or
+    removed test, check config, a lowered dependency) unless the task waives it with a reason."""
+    LINE = "// eslint-disable-next-line no-console"
+
+    def test_an_added_suppression_is_not_ready_and_names_the_place(self):
+        self.start(paths="src/lonely.ts")
+        self.write("src/lonely.ts", "export const alone = 1\n" + self.LINE + "\nconsole.log(alone)\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("NOT READY: T-001", out)
+        self.assertIn("weakened W-lint-suppressed: src/lonely.ts:2: " + self.LINE, out)
+        nxt = [ln for ln in out.splitlines() if ln.startswith("next: ")]
+        self.assertEqual(len(nxt), 1, out)
+        self.assertIn('eaos finish T-001 --waive W-lint-suppressed="why"', nxt[0])
+        kinds = [k for c in self.state()["caught"] for k in c.get("kinds", [])]
+        self.assertIn("weakened lint-suppressed", kinds)
+        self.assertNotIn("closed", self.state().get("status", ""))
+
+    def test_a_suppression_already_there_at_the_start_is_not_this_tasks(self):
+        self.write("src/lonely.ts", self.LINE + "\nexport const alone = 1\n")
+        self.commit("already suppressed")
+        self.start(paths="src/lonely.ts")
+        self.write("src/lonely.ts", self.LINE + "\nexport const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("weakened", out)
+
+    def test_a_waiver_with_a_reason_closes_it_and_holds_for_the_task(self):
+        self.start(paths="src/lonely.ts")
+        self.write("src/lonely.ts", "export const alone = 1\n" + self.LINE + "\nconsole.log(alone)\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        rc, out, err = self.finish("--verdict", self.OK, "--waive", "W-lint-suppressed=the CLI prints on purpose")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("WAIVE", out)
+        waived = self.state()["gate"]["weakening_waived"]
+        self.assertEqual([(w["id"], w["reason"]) for w in waived], [("W-lint-suppressed", "the CLI prints on purpose")])
+
+    def test_a_waiver_of_one_kind_does_not_lift_another_and_an_unknown_kind_is_said(self):
+        self.write("tests/test_a.py", "def test_a():\n    assert 1\n")
+        self.commit("a test")
+        self.start(paths="src/lonely.ts,tests/test_a.py")
+        self.write("src/lonely.ts", "export const alone = 1\n" + self.LINE + "\n")
+        os.remove(os.path.join(self.cwd, "tests", "test_a.py"))
+        rc, out, err = self.finish("--verdict", self.OK, "--waive", "W-lint-suppressed=on purpose",
+                                   "--waive", "W-nothing=x")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("weakened W-test-removed: tests/test_a.py: test file deleted", out)
+        self.assertNotIn("weakened W-lint-suppressed", out)
+        self.assertIn("WAIVE IGNORED: no rule or weakening kind W-nothing", out)
+
+    def test_a_suppression_already_there_uncommitted_at_the_start_is_not_this_tasks(self):
+        self.write("src/lonely.ts", self.LINE + "\nexport const alone = 1\n")      # not committed
+        self.start(paths="src/lonely.ts")
+        self.write("src/lonely.ts", self.LINE + "\nexport const alone = 2\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("weakened", out)
+
+    def test_one_added_to_a_file_already_modified_at_the_start_is_this_tasks(self):
+        self.write("src/lonely.ts", self.LINE + "\nexport const alone = 1\n")      # not committed
+        self.start(paths="src/lonely.ts")
+        self.write("src/lonely.ts", self.LINE + "\nexport const alone = 2\n" + self.LINE + "\nconsole.log(1)\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("weakened W-lint-suppressed: src/lonely.ts:3", out)
+
+    def test_a_later_suppression_of_a_waived_kind_is_still_said(self):
+        self.write("tests/test_a.py", "def test_a():\n    assert 1\n")
+        self.commit("a test")
+        self.start(paths="src/lonely.ts,src/other.ts,tests/test_a.py")
+        self.write("src/lonely.ts", "export const alone = 1\n" + self.LINE + "\nconsole.log(alone)\n")
+        os.remove(os.path.join(self.cwd, "tests", "test_a.py"))
+        rc, out, err = self.finish("--verdict", self.OK, "--waive", "W-lint-suppressed=one needed")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("weakened W-test-removed", out)
+        self.assertNotIn("weakened W-lint-suppressed", out)
+        self.write("tests/test_a.py", "def test_a():\n    assert 1\n")
+        self.write("src/other.ts", "export const other = 1\n// eslint-disable-next-line no-undef\nfoo()\n")
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("weakened W-lint-suppressed: src/other.ts:2", out)
+        self.assertNotIn("src/lonely.ts:2", out)                            # the one it was given for stays lifted
+
+    def test_a_lowered_dependency_is_caught(self):
+        self.write("package.json", json.dumps({"scripts": {"lint": "true", "test": "true"},
+                                               "dependencies": {"left-pad": "^1.3.0"}}, indent=2))
+        self.commit("a dependency")
+        self.start(paths="package.json")
+        self.write("package.json", json.dumps({"scripts": {"lint": "true", "test": "true"},
+                                               "dependencies": {"left-pad": "^1.1.0"}}, indent=2))
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("weakened W-dependency-lowered: package.json:", out)
+        self.assertIn("left-pad 1.3.0 -> 1.1.0", out)
+
+
+class TestRepeatedWork(GateCase):
+    """A check run again on the same code says what it said last time instead of running; a configured
+    test or lint command run again through Bash on the same code is counted, and the third run is told."""
+
+    def setUp(self):
+        super().setUp()
+        self.ran = os.path.join(os.path.realpath(self.tmp.name), "ran")
+        self.flag = os.path.join(os.path.realpath(self.tmp.name), "flag")
+
+    def counted(self, exit_with="true"):
+        """A command that leaves a line outside the repository each time it really runs."""
+        import shlex
+        return f"echo x >> {shlex.quote(self.ran)}; {exit_with}"
+
+    def runs(self):
+        if not os.path.isfile(self.ran):
+            return 0
+        with open(self.ran) as f:
+            return len(f.read().splitlines())
+
+    def check(self, cmd, *extra):
+        return self.eaos("check", "T-001", "--category", "lint", "--cmd", cmd, *extra)
+
+    def test_same_check_on_the_same_code_is_not_run_again(self):
+        self.start()
+        cmd = self.counted()
+        rc, out, err = self.check(cmd)
+        self.assertEqual((rc, self.runs()), (0, 1), out + err)
+        first = self.state()["checks"][-1]
+        rc, out, err = self.check(cmd)
+        self.assertEqual((rc, self.runs()), (0, 1), out + err)               # not run again
+        self.assertIn("no change since", out)
+        self.assertIn(f"recorded {first['seq']:04d}-lint", out)
+        self.assertIn(first["output_ref"], out)
+        last = self.state()["checks"][-1]
+        self.assertEqual((last["reused"], last["exit"], last["stable"]), (first["seq"], 0, True))
+        rc, out, err = self.check(cmd, "--again")
+        self.assertEqual((rc, self.runs()), (0, 2), out + err)               # --again runs it
+        self.assertNotIn("no change since", out)
+
+    def test_a_failed_check_repeats_its_exit_status(self):
+        self.start()
+        cmd = self.counted("false")
+        self.assertEqual(self.check(cmd)[0], 1)
+        rc, out, err = self.check(cmd)
+        self.assertEqual((rc, self.runs()), (1, 1), out + err)
+        self.assertIn("CHECK FAILED", out)
+        self.assertIn("no change since", out)
+
+    def test_other_code_or_other_arguments_run_it(self):
+        self.start()
+        cmd = self.counted()
+        self.check(cmd)
+        self.check(cmd, "--unit", "U-001")                                  # another unit: runs
+        self.assertEqual(self.runs(), 2)
+        self.write("src/lonely.ts", "export const alone = 2\n")             # another snapshot: runs
+        rc, out, err = self.check(cmd)
+        self.assertEqual((rc, self.runs()), (0, 3), out + err)
+        self.assertNotIn("no change since", out)
+
+    def test_a_check_that_said_two_things_on_one_snapshot_always_runs(self):
+        import shlex
+        self.start()
+        cmd = self.counted(f"test ! -e {shlex.quote(self.flag)}")
+        self.assertEqual(self.check(cmd)[0], 0)
+        open(self.flag, "w").close()
+        self.assertEqual(self.check(cmd, "--again")[0], 1)                  # flaky: same code, other result
+        rc, out, err = self.check(cmd)
+        self.assertEqual((rc, self.runs()), (1, 3), out + err)               # ran, not short-circuited
+        self.assertNotIn("no change since", out)
+
+    def test_an_unstable_check_always_runs(self):
+        import shlex
+        self.start()
+        # changes a product file while it runs, then leaves it as it was found
+        cmd = self.counted(f"echo y >> src/other.ts")
+        self.assertEqual(self.check(cmd)[0], 1)
+        self.git("checkout", "--", "src/other.ts")
+        self.check(cmd)
+        self.assertEqual(self.runs(), 2)
+
+    def test_a_change_to_what_git_ignores_runs_it_again(self):
+        self.write(".gitignore", "deps/\n")
+        self.commit("ignore deps")
+        self.write("deps/a", "a\n")
+        self.start()
+        cmd = self.counted("test -e deps/b")
+        self.assertEqual(self.check(cmd)[0], 1)
+        self.write("deps/b", "b\n")                                        # npm install: nothing tracked changed
+        rc, out, err = self.check(cmd)
+        self.assertEqual((rc, self.runs()), (0, 2), out + err)
+        self.assertNotIn("no change since", out)
+        rc, out, err = self.check(cmd)                                      # and with nothing changed since: as recorded
+        self.assertEqual((rc, self.runs()), (0, 2), out + err)
+        self.assertIn("no change since", out)
+
+    def test_finish_runs_a_failed_check_again(self):
+        import shlex
+        cmd = self.counted(f"test -e {shlex.quote(self.flag)}")
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": cmd}])
+        self.commit("rules")
+        self.start()
+        self.write("src/lonely.ts", "export const alone = 2\n")
+        self.assertEqual(self.eaos("check", "T-001", "--category", "test", "--cmd", cmd)[0], 1)
+        open(self.flag, "w").close()                                        # what made it fail is outside the code
+        ran = self.runs()
+        rc, out, err = self.finish("--verdict", self.OK)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.runs(), ran + 1)
+
+    # ---- raw Bash runs of the repository's own check commands, through the PostToolUse hook's verb
+
+    def bash_ran(self, command, session="s1"):
+        payload = json.dumps({"tool_name": "Bash", "session_id": session, "cwd": self.cwd,
+                              "tool_input": {"command": command},
+                              "tool_response": {"stdout": "", "exit_code": 0}})
+        r = subprocess.run([sys.executable, EAOS, "bash-ran"], cwd=self.cwd, env=self.env, input=payload,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout, r.stderr
+
+    def repeats(self):
+        p = os.path.join(self.cwd, ".eaos", "repeats.jsonl")
+        if not os.path.isfile(p):
+            return []
+        with open(p) as f:
+            return [json.loads(ln) for ln in f if ln.strip()]
+
+    def test_repeat_runs_of_a_configured_command_are_counted_and_the_third_is_told(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "npm test"}])
+        self.commit("rules")
+        outs = [self.bash_ran("cd sub && npm test 2>&1 | tail -20") for _ in range(4)]
+        self.assertTrue(all(rc == 0 for rc, _, _ in outs), outs)
+        self.assertEqual(outs[0][1] + outs[1][1], "")                       # first and second: nothing said
+        told = json.loads(outs[2][1])["hookSpecificOutput"]
+        self.assertEqual(told["hookEventName"], "PostToolUse")
+        self.assertIn("`npm test` ran 3 times on unchanged code", told["additionalContext"])
+        self.assertEqual(outs[3][1], "")                                    # said once
+        self.assertEqual([r["n"] for r in self.repeats()], [2, 3, 4])
+        self.write("src/lonely.ts", "export const alone = 2\n")             # the code changed: counting starts over
+        self.assertEqual(self.bash_ran("npm test")[1], "")
+        self.assertEqual(len(self.repeats()), 3)
+
+    def test_the_hint_points_at_a_recorded_result_on_this_code(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "true"}])
+        self.commit("rules")
+        self.start()
+        self.eaos("check", "T-001", "--category", "test", "--cmd", "true")
+        rc, out, err = [self.bash_ran("true") for _ in range(3)][-1]
+        self.assertIn("T-001 ", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+        self.assertIn(".eaos/T-001/checks/", out)
+
+    def test_other_arguments_or_another_directory_are_another_run(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "pytest"}])
+        self.commit("rules")
+        for c in ("pytest tests/a.py", "pytest tests/b.py -k x", "pytest tests/c.py"):
+            self.assertEqual(self.bash_ran(c)[:2], (0, ""), c)
+        self.assertEqual(self.repeats(), [])
+        for c in ("pytest", "cd sub && pytest", "cd other && pytest -q 2>&1 | tail -5"):
+            self.assertEqual(self.bash_ran(c)[:2], (0, ""), c)
+        self.assertEqual(self.repeats(), [])                                # three directories, once each
+        self.bash_ran("pytest > out.txt 2>&1")                              # redirected: the same run
+        self.assertEqual([r["n"] for r in self.repeats()], [2])
+
+    def test_a_lock_left_by_a_killed_hook_does_not_stop_counting(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "npm test"}])
+        self.commit("rules")
+        import time
+        lock = os.path.join(self.cwd, ".eaos", "repeats.lock")
+        open(lock, "w").close()
+        old = time.time() - 600
+        os.utime(lock, (old, old))
+        outs = [self.bash_ran("npm test") for _ in range(3)]
+        self.assertIn("ran 3 times", outs[2][1])
+        self.assertFalse(os.path.exists(lock))
+
+    def test_other_commands_and_quoted_mentions_are_not_counted(self):
+        self.set_rules(checks=[{"name": "test", "category": "test", "cmd": "npm test"}])
+        self.commit("rules")
+        for c in ("ls", "echo 'npm test'", "npm testing", "git log"):
+            for _ in range(3):
+                rc, out, err = self.bash_ran(c)
+                self.assertEqual((rc, out), (0, ""), c)
+        self.assertEqual(self.repeats(), [])
+
+    def test_no_rules_or_a_bad_payload_says_nothing(self):
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, "eaos.rules.json")))
+        for _ in range(3):
+            self.assertEqual(self.bash_ran("npm test")[:2], (0, ""))
+        self.assertEqual(self.repeats(), [])
+        r = subprocess.run([sys.executable, EAOS, "bash-ran"], cwd=self.cwd, env=self.env, input="{not json",
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+
 class TestSyncedFolder(unittest.TestCase):
     """iCloud's Desktop & Documents marks only the synced root (~/Documents) with a file-provider
     attribute macOS will not let a test write, so `xattr` is stood in for: the runtime must find

@@ -1338,3 +1338,332 @@ def draft(tracked, read, has_pytest=None):
             entry["level"] = "production"       # a draft errs toward checking
         data["critical"].append(entry)
     return data
+
+
+# ---- weakening: changes that weaken the checks themselves -----------------------------------
+# A built-in scan at finish, the same every run and at no token cost. The 2026-12 floor runs:
+# suppressions that made a failure disappear got past every LLM checker; only a forbid rule
+# written after a human correction removed them. Each hit blocks like a forbid-rule hit, unless
+# waived for the task with --waive W-<kind>="why". Only what changed since the task began counts:
+# a suppression already in the file at the start is not this task's.
+
+WEAKENING_KINDS = {
+    "lint-suppressed": "a lint warning switched off",
+    "type-suppressed": "a type error switched off",
+    "test-skipped": "a test skipped, or focused so the others do not run",
+    "test-removed": "a test removed",
+    "assert-removed": "fewer assertions in the tests",
+    "check-config": "the configuration of a check changed",
+    "dependency-lowered": "a dependency moved to a lower version",
+}
+_JS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+_PY = (".py", ".pyi")
+# (kind, extensions, test files only, pattern over one added line)
+_SUPPRESSIONS = (
+    ("lint-suppressed", _JS, False, re.compile(r"(?://|/\*|<!--|\{/\*)\s*eslint-disable")),
+    ("lint-suppressed", _PY, False, re.compile(r"#\s*(?:(?:ruff|flake8)\s*:\s*)?noqa\b|#\s*pylint:\s*disable", re.I)),
+    ("lint-suppressed", (".go",), False, re.compile(r"//\s*nolint\b")),
+    ("type-suppressed", _JS, False, re.compile(r"(?://|/\*)\s*@ts-(?:ignore|nocheck|expect-error)\b")),
+    ("type-suppressed", _PY, False, re.compile(r"#\s*type:\s*ignore\b")),
+    ("test-skipped", _PY, True, re.compile(r"^\s*(?:pytestmark\s*=.*|@)?pytest\.(?:mark\.(?:skip|skipif|xfail)\b|skip\(|xfail\()"
+                                           r"|^\s*@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b"
+                                           r"|\bself\.skipTest\(|^\s*raise\s+(?:unittest\.)?SkipTest\b")),
+    ("test-skipped", _JS, True, re.compile(r"^\s*(?:(?:it|describe|test|context|suite)\.(?:skip|only|todo)\b"
+                                           r"|(?:xit|xdescribe|xtest|xcontext|fit|fdescribe)\s*\()")),
+    ("test-skipped", (".go",), True, re.compile(r"\bt\.Skip(?:f|Now)?\(")),
+    ("test-skipped", (".rs",), False, re.compile(r"^\s*#\[ignore\b")),
+)
+_ASSERTS = (    # (extensions, assertion line, test function)
+    (_PY, re.compile(r"^\s*assert\b|\bself\.assert\w*\(|\bself\.fail\(|\bpytest\.raises\("),
+     re.compile(r"^\s*(?:async\s+)?def\s+test", re.M)),
+    (_JS, re.compile(r"\bexpect\s*\(|\bassert(?:\.\w+)?\s*\("),
+     re.compile(r"^\s*(?:it|test)\s*\(", re.M)),
+    ((".go",), re.compile(r"\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(|\b(?:assert|require)\.\w+\("),
+     re.compile(r"^func\s+Test\w*\(", re.M)),
+    ((".rs",), re.compile(r"\b(?:assert|assert_eq|assert_ne|debug_assert)!\s*\("),
+     re.compile(r"^\s*#\[(?:tokio::)?test\]", re.M)),
+)
+WEAKENING_SKIP_DIRS = {"node_modules", "vendor", "vendored", "third_party", "third-party", "dist", "build",
+                       "out", "generated", "__generated__", "gen", ".venv", "venv", "site-packages",
+                       "bower_components", "target", "coverage", ".next"}
+_GENERATED_FILE = re.compile(r"\.min\.(?:js|css)$|\.generated\.|_pb2(?:_grpc)?\.pyi?$|\.pb\.go$|\.d\.ts$"
+                             r"|(?:^|/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|go\.sum)$")
+_STRICT_ON = ("strict", "noImplicitAny", "strictNullChecks", "strictFunctionTypes", "strictBindCallApply",
+              "strictPropertyInitialization", "noImplicitThis", "alwaysStrict", "noImplicitReturns",
+              "noUnusedLocals", "noUnusedParameters", "noFallthroughCasesInSwitch", "noUncheckedIndexedAccess",
+              "exactOptionalPropertyTypes", "noImplicitOverride", "useUnknownInCatchVariables", "checkJs",
+              "noEmitOnError")
+_STRICT_OFF = ("skipLibCheck", "allowJs", "suppressImplicitAnyIndexErrors")
+_THRESHOLD = re.compile(r"\b(lines|branches|functions|statements)\s*[\"']?\s*:\s*(\d+(?:\.\d+)?)")
+_PY_REQ = re.compile(r"""^\s*["']?([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(?:==|>=|~=|===)\s*v?(\d+(?:\.\d+)*)""")
+_POETRY = re.compile(r"""^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*=\s*(?:\{[^}]*version\s*=\s*)?["'][\^~>=]*\s*(\d+(?:\.\d+)*)""")
+_JS_VERSION = re.compile(r"^\s*[\^~]?\s*(?:>=\s*)?v?(\d+(?:\.\d+)*)(?:[-+][0-9A-Za-z.-]*)?\s*$")
+
+
+UNKNOWN = object()      # old(path) when the file was there at the start but its text then is not known
+
+
+def weakening_id(kind):
+    return "W-" + kind
+
+
+def weakening_kind_of(wid):
+    """The kind a waiver id names, or None when it names none."""
+    kind = wid[2:] if isinstance(wid, str) and wid.startswith("W-") else None
+    return kind if kind in WEAKENING_KINDS else None
+
+
+def weakened_kind(kind):
+    """The refusal kind the retro groups these hits under."""
+    return "weakened " + kind
+
+
+def _weakening_skipped(path):
+    parts = path.split("/")
+    return any(p in WEAKENING_SKIP_DIRS for p in parts[:-1]) or bool(_GENERATED_FILE.search(path))
+
+
+def is_test_file(path):
+    """A file that holds tests, by the names the common runners look for."""
+    parts, base = path.split("/"), os.path.basename(path)
+    if any(p in ("test", "tests", "__tests__", "spec", "specs", "testing", "e2e") for p in parts[:-1]):
+        return True
+    return bool(re.match(r"^(?:test_.*\.py|.*_test\.(?:py|go)|conftest\.py|.*\.(?:test|spec)\.\w+)$", base))
+
+
+def _count(rx, text):
+    return sum(1 for ln in (text or "").splitlines() if rx.search(ln))
+
+
+def _hit(kind, path, line, what):
+    return {"id": weakening_id(kind), "kind": kind, "path": path, "line": line, "what": _short(what, 200)}
+
+
+def _line_of(text, needle):
+    for n, ln in enumerate((text or "").splitlines(), 1):
+        if needle in ln:
+            return n
+    return None
+
+
+def _suppressions(path, lines, old, new):
+    out = []
+    ext = os.path.splitext(path)[1].lower()
+    test = is_test_file(path)
+    for kind, exts, test_only, rx in _SUPPRESSIONS:
+        if ext not in exts or (test_only and not test):
+            continue
+        mine = [ln for ln in lines if rx.search(ln)]
+        if not mine:
+            continue
+        before, now = old(path), new(path)
+        more = _count(rx, now) - _count(rx, before)
+        if now is not None and more <= 0:
+            continue            # no more of it than at the start: a line holding one was edited or moved
+        at, taken = [], set()
+        for n, ln in enumerate((now or "").splitlines(), 1):
+            if ln in mine and rx.search(ln) and n not in taken:
+                at.append((n, ln))
+        # a line already there at the start is not this task's: name the last ones, as many as were added
+        for n, ln in (at[-more:] if now is not None and more < len(at) else at) or [(None, mine[0])]:
+            out.append(_hit(kind, path, n, f"{ln.strip()[:100]} ({WEAKENING_KINDS[kind]})"))
+    return out
+
+
+MOVED_ALIKE = 0.6      # a new test file this much like a deleted one is that file, moved
+
+
+def _alike(a, b):
+    import difflib
+    m = difflib.SequenceMatcher(None, (a or "").splitlines(), (b or "").splitlines(), autojunk=False)
+    return m.real_quick_ratio() >= MOVED_ALIKE and m.quick_ratio() >= MOVED_ALIKE and m.ratio() >= MOVED_ALIKE
+
+
+def _tests(files, old_at, new):
+    out = []
+    gone = {f: old_at(f) for f in files if is_test_file(f) and new(f) is None and old_at(f) is not None}
+    fresh = {f: new(f) for f in files if is_test_file(f) and old_at(f) is None and new(f) is not None}
+    moved = {}          # new path -> the deleted path it was moved from, edited or not
+    for f, text in sorted(gone.items()):
+        free = [n for n in sorted(fresh) if n not in moved]
+        to = next((n for n in free if fresh[n] == text), None) or next(
+            (n for n in free if os.path.basename(n) == os.path.basename(f) and _alike(text, fresh[n])), None) or next(
+            (n for n in free if _alike(text, fresh[n])), None)
+        if to is None:
+            out.append(_hit("test-removed", f, None, "test file deleted"))
+        else:
+            moved[to] = f       # moved under another name is not removed: its tests are counted below
+
+    def old(f):
+        return old_at(moved[f]) if f in moved else old_at(f)
+    for exts, assert_rx, test_rx in _ASSERTS:
+        mine = [f for f in files if is_test_file(f) and os.path.splitext(f)[1].lower() in exts
+                and f not in gone]     # a deleted one is said above, or counted under where it went
+        if not mine:
+            continue
+        a_was = sum(_count(assert_rx, old(f)) for f in mine)
+        a_now = sum(_count(assert_rx, new(f)) for f in mine)
+        t_was = sum(len(test_rx.findall(old(f) or "")) for f in mine)
+        t_now = sum(len(test_rx.findall(new(f) or "")) for f in mine)
+        if t_now < t_was:
+            f = next(f for f in mine if len(test_rx.findall(new(f) or "")) < len(test_rx.findall(old(f) or "")))
+            out.append(_hit("test-removed", f, None, f"{t_was - t_now} test function(s) fewer across the changed "
+                                                     f"test files (was {t_was}, now {t_now})"))
+        if a_now < a_was:
+            f = next((f for f in mine if _count(assert_rx, new(f)) < _count(assert_rx, old(f))), mine[0])
+            out.append(_hit("assert-removed", f, None, f"{a_was - a_now} assertion line(s) fewer across the changed "
+                                                       f"test files (was {a_was}, now {a_now})"))
+    return out
+
+
+def _section(text, head):
+    """The lines of the ini/toml sections whose header starts with `head`."""
+    keep, out = False, []
+    for ln in (text or "").splitlines():
+        s = ln.strip()
+        if re.match(r"^\[\[?\s*[A-Za-z0-9_.:\"'-]", s) and s.rstrip().endswith("]"):   # [table] or [[array of tables]]
+            keep = s.lstrip("[").strip().lower().startswith(head[1:])
+        if keep:
+            out.append(ln.rstrip())
+    return [ln for ln in out if ln.strip() and not ln.strip().startswith(("#", ";"))]
+
+
+def _flags(text):
+    return {m.group(1): m.group(2) == "true"
+            for m in re.finditer(r"[\"'](\w+)[\"']\s*:\s*(true|false)\b", text or "")}
+
+
+def _thresholds(text):
+    return {m.group(1): float(m.group(2)) for m in _THRESHOLD.finditer(text or "")}
+
+
+def _config(f, old, new):
+    base, was, now = os.path.basename(f), old(f), new(f)
+    if was is None or was == now:
+        return []           # a new configuration where there was none only adds checks
+    gone = now is None
+    lower = base.lower()
+    if re.match(r"^(?:\.eslintrc(?:\.\w+)?|eslint\.config\.\w+|\.eslintignore)$", lower) or \
+            re.match(r"^\.github/workflows/[^/]+\.ya?ml$", f) or \
+            lower in ("pytest.ini", ".flake8", "mypy.ini", ".mypy.ini", "ruff.toml", ".ruff.toml", ".pylintrc",
+                      "pylintrc", ".golangci.yml", ".golangci.yaml", ".golangci.toml"):
+        return [_hit("check-config", f, None, "deleted" if gone else "edited")]
+    if re.match(r"^tsconfig.*\.json$", lower):
+        a, b = _flags(was), _flags(now)
+        off = [k for k in _STRICT_ON if a.get(k) and not b.get(k)] + \
+              [k for k in _STRICT_OFF if b.get(k) and not a.get(k)] if not gone else ["the file"]
+        if off:
+            return [_hit("check-config", f, _line_of(now, f'"{off[0]}"') if not gone else None,
+                         "strictness lowered: " + ", ".join(off))]
+        return []
+    if lower in ("pyproject.toml", "setup.cfg", "tox.ini"):
+        head = {"pyproject.toml": "[tool.pytest", "setup.cfg": "[tool:pytest", "tox.ini": "[pytest"}[lower]
+        heads = [head] + (["[tool.ruff", "[tool.mypy", "[tool.pylint", "[tool.coverage"] if lower == "pyproject.toml"
+                          else ["[flake8", "[mypy", "[coverage"])
+        moved = [h for h in heads if _section(was, h) != _section(now, h)]
+        if moved:
+            return [_hit("check-config", f, None, f"{moved[0].lstrip('[')} section " + ("deleted" if gone else "edited"))]
+        return []
+    if re.match(r"^(?:jest|vitest|vite)\.config\.\w+$", lower) or (lower == "package.json" and '"jest"' in was):
+        a, b = _thresholds(was), _thresholds(now)
+        low = [k for k in a if k not in b or b[k] < a[k]]
+        if low:
+            return [_hit("check-config", f, None, "coverage threshold lowered or removed: "
+                         + ", ".join(f"{k} {a[k]:g}" + (f" -> {b[k]:g}" if k in b else " -> none") for k in low))]
+    return []
+
+
+def _ver(v):
+    try:
+        return tuple(int(x) for x in v.split("."))
+    except ValueError:
+        return None
+
+
+def _lower(a, b):
+    """Whether version b is below version a; 1.2 and 1.2.0 are the same version."""
+    a, b = _ver(a), _ver(b)
+    n = max(len(a), len(b))
+    return b + (0,) * (n - len(b)) < a + (0,) * (n - len(a))
+
+
+def _js_deps(text):
+    try:
+        doc = json.loads(text or "")
+    except (ValueError, RecursionError):
+        return {}
+    out = {}
+    if isinstance(doc, dict):
+        for sect in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            for name, spec in (doc.get(sect) or {}).items() if isinstance(doc.get(sect), dict) else ():
+                m = _JS_VERSION.match(spec) if isinstance(spec, str) else None
+                if m and _ver(m.group(1)):
+                    out[(sect, name)] = m.group(1)
+    return out
+
+
+_DEP_SECTION = re.compile(r"^(?:project|build-system|dependency-groups|.*dependencies)$")
+
+
+def _py_deps(text, toml=False):
+    """{name: version} of the requirements in a requirements file, or in the dependency sections of
+    a pyproject.toml (toml): a setting elsewhere written like a version (minversion = "7.0") is none."""
+    out = {}
+    pieces, section = [], ""
+    for ln in (text or "").splitlines():
+        s = ln.strip()
+        if toml and re.match(r"^\[\[?[^\]\"']+\]\]?\s*(?:#.*)?$", s):
+            section = s.strip("[] ").split("]")[0].strip().lower()
+            continue
+        if toml and not _DEP_SECTION.match(section):
+            continue
+        pieces += [(ln, True)] + [(q, False) for q in re.findall(r"[\"']([^\"']+)[\"']", ln)]   # a line, and each quoted requirement on it
+    for ln, whole in pieces:
+        m = _PY_REQ.match(ln) or (_POETRY.match(ln) if whole and (not toml or section != "project") else None)
+        if m and _ver(m.group(2)) and m.group(1).lower() not in ("python", "version", "requires-python"):
+            out[re.sub(r"[-_.]+", "-", m.group(1).lower())] = m.group(2)
+    return out
+
+
+def _deps(f, old, new):
+    base, was, now = os.path.basename(f), old(f), new(f)
+    if was is None or now is None:
+        return []
+    if base == "package.json":
+        a, b = _js_deps(was), _js_deps(now)
+    elif base == "pyproject.toml" or re.match(r"^requirements.*\.(?:txt|in)$", base):
+        a, b = _py_deps(was, base == "pyproject.toml"), _py_deps(now, base == "pyproject.toml")
+    else:
+        return []
+    out = []
+    for key in sorted(set(a) & set(b), key=str):
+        if _lower(a[key], b[key]):
+            name = key[1] if isinstance(key, tuple) else key
+            out.append(_hit("dependency-lowered", f, _line_of(now, name), f"{name} {a[key]} -> {b[key]}"))
+    return out
+
+
+def weakening(files, added, old, new):
+    """Changes since the task began that weaken the checks themselves.
+
+    files: changed paths. added: {path: [added line, ...]}. old(path) -> its text when the task
+    began, or None (not there, or not known). new(path) -> its text now, or None (deleted).
+    -> [{"id": "W-<kind>", "kind", "path", "line": number or None, "what"}], in the order found.
+    old may give UNKNOWN: the file was there at the start, and its text then is not known (it was
+    already modified, or too large to read). It is taken as it is now, so nothing in it counts as
+    this task's: a suppression already there is never flagged, at the price of missing one added to it.
+    Vendored and generated paths are left out; test-skip and assertion counts read test files only."""
+    files = [f for f in files if not _weakening_skipped(f)]
+    told = old
+
+    def old(p):
+        t = told(p)
+        return new(p) if t is UNKNOWN else t
+    out = []
+    for f in files:
+        if (added or {}).get(f):
+            out += _suppressions(f, added[f], old, new)
+    out += _tests(files, old, new)
+    for f in files:
+        out += _config(f, old, new) + _deps(f, old, new)
+    return out

@@ -818,6 +818,32 @@ assert_eq "(goal) a step is held at most twice in all" "0" "$HOOK_RC"
 unset EAOS_USER_HOME
 rm -rf "$PROJ"
 
+echo "=== (repeat) posttool counts a configured check command run again on unchanged code ==="
+new_project 5
+export EAOS_USER_HOME="$PROJ/userhome"
+printf '{"checks":[{"name":"test","category":"test","cmd":"npm test"}]}' > "$PROJ/eaos.rules.json"
+rj() {  # rj <cwd> <command>
+  printf '{"tool_name":"Bash","session_id":"rp","cwd":"%s","tool_use_id":"tu-%s","tool_input":{"command":"%s"},"tool_response":{"stdout":"","exit_code":0}}' \
+    "$1" "$RANDOM" "$2"
+}
+run_hook posttool "$(rj "$PROJ" "npm test")"
+assert_eq "(repeat) first run exit 0" "0" "$HOOK_RC"
+assert_empty "(repeat) first run says nothing" "$HOOK_OUT"
+run_hook posttool "$(rj "$PROJ" "npm test 2>&1 | tail -5")"
+assert_empty "(repeat) second run says nothing" "$HOOK_OUT"
+run_hook posttool "$(rj "$PROJ" "npm test")"
+assert_eq "(repeat) third run never blocks" "0" "$HOOK_RC"
+assert_contains "(repeat) third run is told, as context for the model" "$HOOK_OUT" '"additionalContext"'
+assert_contains "(repeat) and names the command" "$HOOK_OUT" 'ran 3 times on unchanged code'
+run_hook posttool "$(rj "$PROJ" "ls")"
+assert_empty "(repeat) another command says nothing" "$HOOK_OUT"
+assert_eq "(repeat) two repeats recorded" "2" "$(wc -l < "$PROJ/.eaos/repeats.jsonl" | tr -d ' ')"
+rm -f "$PROJ/eaos.rules.json"
+run_hook posttool "$(rj "$PROJ" "npm test")"
+assert_empty "(repeat) no rules file: nothing counted" "$HOOK_OUT"
+unset EAOS_USER_HOME
+rm -rf "$PROJ"
+
 echo ""
 echo "========================================"
 echo "$pass_count passed, $fail_count failed"

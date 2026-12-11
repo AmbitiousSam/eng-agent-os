@@ -80,7 +80,65 @@ def _tokens(n):
     return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else f"{n:.0f}"
 
 
-def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queue=(), problems=()):
+def _usd(n):
+    return f"${n:,.2f}"
+
+
+def dollars(group, queue=()):
+    """The tasks' cost in dollars, priced with the cache (cost["usd"], from the ledger and
+    routing.yaml's prices). A task is priced only when it was measured whole and every line of it had
+    a price; the rest are counted apart with the reason, never as $0. The cache hit rate is over the
+    tasks measured whole, priced or not. host: where `eaos run` kept the host's own figure for a
+    queue item, that figure beside ours for the same tasks."""
+    priced, why, roles, models = {}, {}, {"lead": 0.0, "checker": 0.0, "other": 0.0}, {}
+    read = inp = whole = 0
+    for t in group:
+        c = t.get("cost") if isinstance(t.get("cost"), dict) else None
+        u = c.get("usd") if c and isinstance(c.get("usd"), dict) else None
+        if c is None:
+            reason = "no ledger lines"
+        elif c.get("exact") is False:
+            reason = "part of the run was not measured"
+        elif u is None:
+            reason = "no price table was read"
+        else:
+            read += int(u.get("read") or 0)
+            inp += int(u.get("input") or 0)
+            whole += 1
+            reason = None if isinstance(u.get("usd"), (int, float)) else "; ".join(u.get("why") or []) or "not priced"
+        if reason:
+            why[reason] = why.get(reason, 0) + 1
+            continue
+        priced[t["id"]] = float(u["usd"])
+        for role, n in (u.get("by_role") or {}).items():
+            k = role if role in ("lead", "checker") else "other"
+            roles[k] = round(roles[k] + n, 6)
+        for m, n in (u.get("by_model") or {}).items():
+            models[m] = round(models.get(m, 0.0) + n, 6)
+    host = None
+    items = {}
+    for t in group:
+        q = (t.get("ep") or {}).get("queue") or t.get("queue")
+        if isinstance(q, str) and q:
+            items.setdefault(q, []).append(t["id"])
+    figures = {}
+    for e in queue:
+        if isinstance(e, dict) and e.get("id") in items:
+            costs = [x.get("cost") for x in e.get("sessions") or [] if isinstance(x, dict)]
+            if costs and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in costs):
+                figures[e["id"]] = sum(costs)
+    if figures:
+        ours = [all(tid in priced for tid in items[q]) for q in figures]
+        host = {"items": len(figures), "host": round(sum(figures.values()), 6),
+                "ours": round(sum(priced[tid] for q in figures for tid in items[q] if tid in priced), 6)
+                if all(ours) else None, "unpriced": sum(1 for ok in ours if not ok)}
+    return {"priced": len(priced), "not_priced": len(group) - len(priced),
+            "median": _median(list(priced.values())), "sum": round(sum(priced.values()), 6),
+            "roles": roles, "models": models, "why": why, "read": read, "input": inp, "whole": whole,
+            "host": host}
+
+
+def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queue=(), problems=(), repeats=()):
     """tasks: one row a task that closed or is open: {"id", "ep": its latest episode with
     "first" or None, "caught": list or None, "gate": dict or None, "cost": {"total",
     "lead_responses", "exact", "checker": tokens of its checker chats} or None, "no_look": int, "lead_edits_refused": int or None,
@@ -199,6 +257,7 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
                 "responses": _median([c.get("lead_responses") or 0 for c in m])}
 
     s["cost"], s["cost_before"] = cost(inwin), cost(before)
+    s["dollars"] = dollars(inwin, queue)
 
     # the checker's share of the tokens, over the tasks measured whole that kept a checker count,
     # beside how often it failed work in them (only where the refusals were recorded)
@@ -222,6 +281,15 @@ def summarize(tasks, rules, mark, total_lines, skipped=0, everything=False, queu
             k = str(e.get("wait") or e.get("status"))
             waits[k] = waits.get(k, 0) + 1
     s["queue"] = waits
+
+    # repeats: the repository's own check commands run again through Bash on code that had not
+    # changed (one row a run again, written by the PostToolUse hook), since the last retro
+    cmds = {}
+    for r in repeats or ():
+        if (isinstance(r, dict) and isinstance(r.get("cmd"), str) and isinstance(r.get("at"), str)
+                and _ISO.match(r["at"]) and (s["since"] is None or r["at"] >= str(s["since"]))):
+            cmds[r["cmd"]] = cmds.get(r["cmd"], 0) + 1
+    s["repeats"] = {"runs": sum(cmds.values()), "cmds": cmds}
     return s
 
 
@@ -302,6 +370,29 @@ def lines(s, me="eaos"):
             out.append(f"writing left by fewer than {LEFT_AFTER} task(s) each, where no checker looked: {rest}")
         if s["docs_blind"]:
             out.append(f"  whether writing was left could not be looked at for {s['docs_blind']} task(s)")
+        d = s.get("dollars") or {}
+        why = "; ".join(f"{k} ({n})" for k, n in sorted((d.get("why") or {}).items(), key=lambda kv: (-kv[1], kv[0])))
+        if d.get("priced"):
+            r = d["roles"]
+            parts = [f"lead {_usd(r['lead'])}", f"checker {_usd(r['checker'])}"] + \
+                ([f"other units {_usd(r['other'])}"] if r["other"] else [])
+            out.append(f"cost in dollars, priced with the cache: median {_usd(d['median'])} a task, {_usd(d['sum'])} in "
+                       f"all over {d['priced']} priced task(s); " + ", ".join(parts)
+                       + ("; by model: " + ", ".join(f"{m} {_usd(n)}" for m, n in
+                                                      sorted(d["models"].items(), key=lambda kv: (-kv[1], kv[0])))
+                          if d["models"] else "")
+                       + (f"; not priced for {d['not_priced']} task(s): {why}" if d["not_priced"] else ""))
+        elif d.get("why"):
+            out.append(f"cost in dollars: not priced for any of the {s['tasks']} task(s): {why}")
+        if d.get("input"):
+            out.append(f"cache hit rate: {100 * d['read'] / d['input']:.0f}% of input tokens were cache reads "
+                       f"({d['whole']} task(s) measured whole)")
+        h = d.get("host")
+        if h:
+            out.append(f"host's own figure (total_cost_usd, its estimate) for {h['items']} queue item(s): "
+                       f"{_usd(h['host'])}; " + (f"priced here for the same tasks: {_usd(h['ours'])}"
+                                                 if h["ours"] is not None else
+                                                 f"not priced here for the same tasks ({h['unpriced']} item(s))"))
         now, was = s["cost"], s["cost_before"]
         if now["measured"]:
             line = (f"cost: median {_tokens(now['tokens'])} tokens and {now['responses']:g} lead response(s) a task "
@@ -331,6 +422,11 @@ def lines(s, me="eaos"):
             else:
                 line = f"checker share of tokens: no checker chat was measured in the {k['measured']} measured task(s)"
             out.append(line + (f"; not measured for {k['unmeasured']} task(s)" if k["unmeasured"] else ""))
+    rp = s.get("repeats") or {}
+    if rp.get("runs"):
+        out.append(f"repeated runs on unchanged code: {rp['runs']} ("
+                   + _some(f"{c} {n}" for c, n in sorted(rp["cmds"].items(), key=lambda kv: (-kv[1], kv[0])))
+                   + f"); `{me} check` says a recorded result again without running it")
     if s["queue"]:
         out.append("queue: " + ", ".join(f"{n} {k}" for k, n in sorted(s["queue"].items())) + f" ({me} queue)")
     if s["open"]:

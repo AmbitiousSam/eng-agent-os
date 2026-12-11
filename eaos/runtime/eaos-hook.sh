@@ -263,6 +263,30 @@ for m in re.finditer(r"(?:^|[;&|(]|\n)\s*cd\s+(\"[^\"]+\"|\x27[^\x27]+\x27|[^\s;
 # Idempotency key material: the tool_use_id when present (stable across a hook retry
 # for the SAME tool call), else a hash of the raw input (best-effort — still collapses
 # byte-identical retries of an otherwise unidentified call).
+# Repeat runs (gap 3): does this Bash command name one of the check commands of the repository?
+# Only a cheap look here (a few stat calls and one small JSON file); the runtime decides whether it
+# really ran one, and counts it, only when this says it may have.
+repeat_hit = ""
+if tool_name.lower() == "bash" and command and cwd:
+    try:
+        d_ = os.path.realpath(cwd)
+        for _ in range(40):
+            rp = os.path.join(d_, "eaos.rules.json")
+            if os.path.isfile(rp):
+                with open(rp, encoding="utf-8") as f:
+                    cs = (json.load(f) or {}).get("checks")
+                flat = " ".join(command.split())
+                if isinstance(cs, list) and any(isinstance(c, dict) and isinstance(c.get("cmd"), str)
+                                                and c["cmd"].split() and " ".join(c["cmd"].split()) in flat
+                                                for c in cs):
+                    repeat_hit = "1"
+                break
+            if os.path.exists(os.path.join(d_, ".git")) or os.path.dirname(d_) == d_:
+                break
+            d_ = os.path.dirname(d_)
+    except Exception:
+        repeat_hit = ""
+
 key_src = tool_use_id if tool_use_id else raw
 idem_key = "hook:" + hashlib.sha256(key_src.encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -280,6 +304,7 @@ fields = {
     "RESUME_TASK_ID": resume_task_id,
     "CMD_DIRS": ":".join(cmd_dirs[:8]),
     "TRANSCRIPT_PATH": transcript_path,
+    "REPEAT_HIT": repeat_hit,
 }
 for k, v in fields.items():
     print(f"{k}={shlex.quote(v)}")
@@ -371,6 +396,12 @@ posttool)
   # Bind this session to the task `eaos task new` just created. PostToolUse can never
   # block, and a failed bind only means the fallback rules apply later.
   [ "$lname" = "bash" ] || exit 0
+  # A check command of this repository run again on unchanged code: counted, and the third run is
+  # told where the first result is (JSON additionalContext on stdout). Never blocks; only when the
+  # payload parse saw one of the repository's check commands in the command.
+  if [ "${REPEAT_HIT:-}" = "1" ] && [ -d "$cwd/.eaos" ]; then
+    printf '%s' "$stdin_json" | (cd "$cwd" 2>/dev/null && python3 "$EAOS_BIN" bash-ran 2>/dev/null) || true
+  fi
   [ -n "${SESSION_ID:-}" ] || exit 0
   # A task this session was bound to was closed since the last Stop: the runtime left a marker
   # (.eaos/sessions-closed/<session>, written from its own state, never from command text).
