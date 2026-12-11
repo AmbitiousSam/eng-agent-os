@@ -722,6 +722,80 @@ class TestUsers(RepoCase):
         self.assertEqual(X.users_of(["cmd/main.go", "scripts/deploy.sh"], self.d, writing=True),
                          ({"cmd/main.go": ["docs/run.md"], "scripts/deploy.sh": ["docs/run.md"]}, False))
 
+    def test_writing_that_names_a_namesake_in_another_directory_does_not_name_the_change(self):
+        # Seen on a real run: a plan named platform/src/app/api/resume/refine/route.test.ts and was
+        # put on the checker's list for a change to .../webhooks/razorpay/route.test.ts.
+        ours = "platform/src/app/api/webhooks/razorpay/route.test.ts"
+        self.commit("code", (ours, "x\n"), ("platform/src/app/api/resume/refine/route.test.ts", "x\n"),
+                    ("docs/plan.md", "Run `platform/src/app/api/resume/refine/route.test.ts` first.\n"),
+                    ("docs/short.md", "Covered by `src/app/api/webhooks/razorpay/route.test.ts`.\n"),
+                    ("docs/dot.md", "Tests: `./platform/src/app/api/webhooks/razorpay/route.test.ts`.\n"),
+                    ("docs/bare.md", "See `route.test.ts`.\n"),
+                    ("docs/both.md", "`resume/refine/route.test.ts`, then `razorpay/route.test.ts`.\n"))
+        want = {ours: ["docs/bare.md", "docs/both.md", "docs/dot.md", "docs/short.md"]}
+        self.assertEqual(X.users_of([ours], self.d), (want, False))
+        self.assertEqual(X.users_of([ours], self.d, writing=True), (want, False))
+        # called from below the repository's top, the changed path lacks the prefix the writing has
+        here = os.path.relpath(ours, "platform")
+        self.assertEqual(X.users_of([here], os.path.join(self.d, "platform"), writing=True),
+                         ({here: ["../docs/bare.md", "../docs/both.md", "../docs/dot.md", "../docs/short.md"]}, False))
+
+    def test_writing_that_names_an_index_file_by_its_folder_names_it(self):
+        # index.d.ts and index.ts are looked for by their folder's name: writing that names the
+        # folder (types/s3) names them; another folder of that name does not.
+        self.commit("code", ("types/s3/index.d.ts", "export {}\n"), ("src/lib/s3/index.ts", "export {}\n"),
+                    ("docs/a.md", "See `types/s3` and `src/lib/s3`.\n"),
+                    ("docs/b.md", "See `types/s3`.\n"),
+                    ("docs/c.md", "See `other/s3`.\n"))
+        self.assertEqual(X.users_of(["types/s3/index.d.ts", "src/lib/s3/index.ts"], self.d, writing=True),
+                         ({"types/s3/index.d.ts": ["docs/a.md", "docs/b.md"], "src/lib/s3/index.ts": ["docs/a.md"]},
+                          False))
+
+    def test_writing_beside_the_change_names_it_when_called_from_below_the_top(self):
+        ours = "platform/src/app/webhooks/route.ts"
+        self.commit("code", (ours, "x\n"), ("platform/src/app/resume/route.ts", "x\n"),
+                    ("platform/docs/a.md", "See `src/app/webhooks/route.ts` and `../src/app/webhooks/route.ts`.\n"),
+                    ("platform/docs/b.md", "See `src/app/resume/route.ts`.\n"))
+        here = os.path.relpath(ours, "platform")
+        self.assertEqual(X.users_of([here], os.path.join(self.d, "platform"), writing=True),
+                         ({here: ["docs/a.md"]}, False))
+
+    def test_writing_that_names_a_top_level_file_by_an_absolute_path_names_it(self):
+        self.commit("code", ("package.json", "{}\n"),
+                    ("README.md", "Edit `/home/me/repo/package.json` or `~/repo/package.json`.\n"),
+                    ("docs/other.md", "Edit `platform/package.json`.\n"))
+        self.assertEqual(X.users_of(["package.json"], self.d, writing=True), ({"package.json": ["README.md"]}, False))
+
+    def test_a_query_or_hash_in_prose_before_the_path_does_not_hide_its_directories(self):
+        ours = "platform/src/app/api/webhooks/razorpay/route.ts"
+        self.commit("code", (ours, "x\n"),
+                    ("docs/q.md", "`Why? see resume/refine/route.ts`\n"),
+                    ("docs/hash.md", "`# step: resume/refine/route.ts`\n"),
+                    ("docs/ours.md", "`see razorpay/route.ts?x=1#top`\n"))
+        self.assertEqual(X.users_of([ours], self.d, writing=True), ({ours: ["docs/ours.md"]}, False))
+
+    def test_writing_names_a_module_after_from_or_import_only_as_code_and_by_its_own_package(self):
+        # English ("comes from route to") is not an import; a dotted path names the file only
+        # when its packages are the file's.
+        self.commit("code", ("src/lib/s3.py", "x = 1\n"), ("app/route.ts", "x\n"),
+                    ("docs/prose.md", "Data comes from route to handler.\n"),
+                    ("docs/pydot.md", "    from app.other import s3\n"),
+                    ("docs/pyok.md", "    from lib import s3\n"),
+                    ("docs/pyok2.md", "    from src.lib.s3 import x\n"),
+                    ("docs/pyok3.md", "    import s3\n"))
+        self.assertEqual(X.users_of(["src/lib/s3.py", "app/route.ts"], self.d, writing=True),
+                         ({"src/lib/s3.py": ["docs/pyok.md", "docs/pyok2.md", "docs/pyok3.md"]}, False))
+
+    def test_code_still_finds_its_users_through_aliases_and_relative_imports(self):
+        # An import's directories need not be the file's: @/ and ~/ and $lib name a root, and a
+        # bundler alias can rename a directory. Code is matched by its last segment as before.
+        self.commit("code", ("src/lib/s3.ts", "export {}\n"),
+                    ("src/app/a.ts", "import s from '@/lib/s3'\n"),
+                    ("src/app/deep/b.ts", "import s from '../../lib/s3'\n"),
+                    ("src/app/c.ts", "import s from 'Storage/s3'\n"))
+        self.assertEqual(X.users_of(["src/lib/s3.ts"], self.d),
+                         ({"src/lib/s3.ts": ["src/app/a.ts", "src/app/c.ts", "src/app/deep/b.ts"]}, False))
+
     def test_a_name_used_everywhere_makes_the_reach_unknown(self):
         self.commit("code", ("src/util.ts", "export {}\n"), ("src/rare.ts", "export {}\n"),
                     ("src/r.ts", "import x from './rare'\n"),

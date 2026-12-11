@@ -7832,8 +7832,12 @@ def gate_run(args):
     pairs = [p for p in X.coupled(files, commits) if p[1] not in files]
     # not asked of a file the framework finds by name: its "users" would be other routes' namesakes
     users, blind = _users_known(X, [f for f in files if not X.framework_entry(f)]) if is_git else ({}, [])
-    docs, _records = _living_writing(sorted({u for us in users.values() for u in us
-                                             if _is_writing(u) and u not in files and u not in unjudged}), commits)
+    docs, records = _living_writing(sorted({u for us in users.values() for u in us
+                                            if _is_writing(u) and u not in files and u not in unjudged}), commits)
+    # A record (a dated plan, a session note: changed in fewer than WRITING_LIVES recent commits)
+    # says what was, not what is: it is not asked of the checker. Without history (docs is None)
+    # which is which cannot be told, so every one is asked.
+    records = set() if docs is None else set(records)
     reach = sorted({u for us in users.values() for u in us} - set(files))
     coupled_files = sorted({p[1] for p in pairs})
     cand, unknown = [], []      # cand: (weight, path, why) for the checker's list
@@ -7863,7 +7867,7 @@ def gate_run(args):
     cand += sorted(((W_USES, u, (f"names {os.path.basename(f)}; not changed, may be out of date"
                                  if _is_writing(u) else f"uses {os.path.basename(f)}"))
                     for f, us in users.items() for u in us
-                    if u not in changed), key=lambda c: (_is_writing(c[1]), c[1], c[2]))
+                    if u not in changed and u not in records), key=lambda c: (_is_writing(c[1]), c[1], c[2]))
     outside_shown = {}
     if outside:
         unknown.append(f"{len(outside)} path(s) changed outside this directory")
@@ -7930,6 +7934,11 @@ def gate_run(args):
         required, level = True, level if level != "toy" else "internal"
     # With a checker each such file is a place on its list. Without one nobody is told, so it is
     # said here: once, as a fact for the report, never as a thing to do before the close.
+    if records and required:
+        rec = sorted(records)
+        notes.append(_one_line(f"not asked of the checker: {len(rec)} older note(s) name a changed file (changed in "
+                               f"fewer than {WRITING_LIVES} recent commits: records, not kept current): "
+                               + ", ".join(rec[:3]) + (f" (+{len(rec) - 3} more)" if len(rec) > 3 else ""), 320))
     if docs and not required and docs[:GATE_PLACES_MAX] != gate.get("docs_left"):
         notes.append(_one_line("for your report: writing that names a changed file was not changed: "
                                + ", ".join(docs[:3]) + (f" (+{len(docs) - 3} more)" if len(docs) > 3 else "")

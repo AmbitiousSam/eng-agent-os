@@ -827,6 +827,8 @@ _PATTERNS = {
     "pyline": "^" + _SP + "*%s(" + _SP + "+as" + _SP + "+" + _W + "+)?" + _SP + "*,?" + _SP + "*(#.*)?\r?$",
 }
 _PY_ONLY = ("pylist", "pyline")     # these count only when the file that matches is Python
+_QUOTED = ("quoted", "quoted1", "path")
+WRITING_EXT = (".md", ".markdown", ".txt", ".rst", ".adoc")    # as the runtime's WRITING
 _BATCH = 40                         # changed files per `git grep`
 
 
@@ -842,10 +844,10 @@ def _search_plan(f, cwd):
     file, a script with no extension, or a path that cannot be read to tell."""
     norm = os.path.normpath(f)
     base = os.path.basename(norm)
-    root, ext = os.path.splitext(base)
+    ext = os.path.splitext(base)[1]
     ext = ext.lower()
     if ext in CODE_EXT:
-        name = root[:-2] if ext in JS_EXT and root.endswith(".d") else root
+        name = _stem(base)
         if base in ("__init__.py", "mod.rs") or name == "index":
             name = os.path.basename(os.path.dirname(norm))
         kinds = ["quoted" if len(name) > 1 else "quoted1", "direct"]
@@ -862,6 +864,65 @@ def _search_plan(f, cwd):
     if not name or name in (".", "..") or re.search("['\"`\\\\\x00-\x1f\x7f]", name):
         return None, [], False
     return name, kinds, known
+
+
+def _stem(base):
+    """A code file's name without its extension, and without the .d of a JS/TS declaration file."""
+    root, ext = os.path.splitext(base)
+    return root[:-2] if ext.lower() in JS_EXT and root.endswith(".d") else root
+
+
+def _dirs_named(quoted):
+    """The directories a quoted path names before its last segment, and whether it is given from
+    the file system's root or a home (/..., ~/...), without the quotes, a query or fragment, a
+    leading ./ or ../, or a root alias (@/, ~/, $lib/): '`./platform/src/a.ts`' -> ([platform, src], False).
+    The path is the last word between the quotes: prose before it ("Why? see a/b.ts") is not part of it."""
+    words = quoted[1:-1].split()
+    word = re.split("[?#]", words[-1], maxsplit=1)[0] if words else ""
+    absolute = word.startswith("/") or word == "~" or word.startswith("~/")
+    segs = [x for x in word.split("/") if x]
+    while segs and (segs[0] in (".", "..") or segs[0][:1] in "@~$#"):
+        segs = segs[1:]
+    return segs[:-1], absolute
+
+
+def _agrees(named, absolute, dirs):
+    """True when the directories writing names before a file's name are that file's: one ends the
+    other. A bare name agrees with any file; a path given from elsewhere (/home/me/app/src) agrees
+    with src/ when it ends with it. A file at the top has no directories to end a relative path,
+    so `platform/package.json` does not name ./package.json, but /home/me/repo/package.json does."""
+    if len(named) <= len(dirs):
+        return dirs[len(dirs) - len(named):] == named
+    return (bool(dirs) or absolute) and named[len(named) - len(dirs):] == dirs
+
+
+def _direct_agrees(line, m, dirs):
+    """For a `direct` match in writing: True when it reads as an import, not as English, and its
+    packages agree with the file's directories. `from a.b.name import x` names a/b/name; `from a.b
+    import name` names a/b/name; `import a.name` names a/name. "comes from route to" names nothing."""
+    named = [x for x in (m.group(3) or "").split(".") if x]
+    if m.group(2) == "from":
+        if not re.match("[ \t]+import([ \t(]|$)", line[m.end() - len(m.group(4)):]):
+            return False
+    else:
+        before = re.search("(^|[^A-Za-z0-9_])from[ \t]+([A-Za-z0-9_.]+)[ \t]+$", line[:m.start(2)])
+        if before:
+            named = [x for x in before.group(2).split(".") if x] + named
+    return _agrees(named, False, dirs)
+
+
+def _names_it(k, rx, line, dirs, prose, py):
+    """True when one pattern kind finds the changed file named in this line. In writing whose
+    file's directories are known, the directories named with it must agree with the file's."""
+    if k in _PY_ONLY and not py:
+        return False
+    if not prose or dirs is None:
+        return rx.search(line) is not None
+    if k in _QUOTED:
+        return any(_agrees(*_dirs_named(m.group(0)), dirs) for m in rx.finditer(line))
+    if k == "direct":
+        return any(_direct_agrees(line, m, dirs) for m in rx.finditer(line))
+    return rx.search(line) is not None
 
 
 def users_of(files, cwd=None, timeout=10, writing=False):
@@ -886,6 +947,13 @@ def users_of(files, cwd=None, timeout=10, writing=False):
     does not make the answer unknown, since a README names deploy.sh or build.go by its path as
     it names a .ts file. Such a file is then looked for by its whole name, as a quoted path:
     writing that names main.ts or `main` does not name main.go. Every other reason still does.
+
+    Writing (WRITING_EXT) that names a file by a path with directories names this file only if
+    those directories end its own path, or its path ends them: `resume/refine/route.test.ts`
+    does not name webhooks/razorpay/route.test.ts. In writing, from / import names a file only
+    as an import does (`from a.b import name`), with packages that agree the same way: "comes
+    from route to" names nothing. Code is not held to that: an import's directories can be an
+    alias's (@/, $lib, a bundler's renamed directory), not the file's.
     """
     cwd = cwd or os.getcwd()
     users, unknown, plans = {}, False, []
@@ -903,6 +971,15 @@ def users_of(files, cwd=None, timeout=10, writing=False):
     if where is None:
         return users, True
     top, prefix = where
+    # each changed file's directories from the top, up to the segment its name is looked for as
+    dirs = {}
+    for f, norm, name, _ in plans:
+        segs = os.path.normpath(os.path.join(prefix, norm)).replace(os.sep, "/").split("/")
+        # as _search_plan names it: index.ts, index.d.ts, __init__.py and mod.rs by their directory
+        by_dir = (segs[-1] in ("__init__.py", "mod.rs")
+                  or (os.path.splitext(segs[-1])[1].lower() in CODE_EXT and _stem(segs[-1]) == "index")) \
+            and len(segs) > 1 and name == segs[-2]
+        dirs[f] = None if ".." in segs else segs[:-2] if by_dir else segs[:-1]
     deadline = time.monotonic() + timeout
     for start in range(0, len(plans), _BATCH):
         batch = plans[start:start + _BATCH]
@@ -928,10 +1005,11 @@ def users_of(files, cwd=None, timeout=10, writing=False):
                 continue
             path = _rel(path, prefix)
             py = path.endswith(PY_EXT)
+            prose = path.lower().endswith(WRITING_EXT)
             for f, norm, name, regs in batch:
                 if name in line and path != norm and path not in hits[f] and (
                         len(line) > MAX_LINE
-                        or any((py or k not in _PY_ONLY) and rx.search(line) for k, rx in regs)):
+                        or any(_names_it(k, rx, line, dirs[f], prose, py) for k, rx in regs)):
                     hits[f].add(path)
         for f, found in hits.items():
             found = sorted(p for p in found if not _skip(p))

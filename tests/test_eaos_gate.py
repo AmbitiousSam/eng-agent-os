@@ -1028,6 +1028,9 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
             self.write(f"docs/plan{i:02d}.md", "Then edit it:\n\n    import { plan } from '../src/plan'\n")
         self.write("src/zz-page.ts", "import { plan } from './plan'\n")
         self.commit("docs and a page")
+        for i in range(16):     # kept current: a plan changed in one commit is a record, not a place
+            self.write(f"docs/plan{i:02d}.md", "Then edit it:\n\n    import { plan } from '../src/plan'\n\nDone.\n")
+        self.commit("the plans are kept current")
         self.start(paths="src/plan.ts")
         self.write("src/plan.ts", "export const plan = 99\n" + "".join(f"export const p{i} = {i}\n" for i in range(160)))
         rc, out, err = self.finish()
@@ -1042,6 +1045,52 @@ class TestCouldNotLookIsNeverNothingFound(GateCase):
         beside = ["src/lonely.ts", "src/other.ts"]                          # beside plan.ts; lightest, so cut
         self.assertEqual(len(checker["places"]) + checker["places_cut"], len(code) + 16 + len(beside))
         self.assertEqual([c["path"] for c in checker["cut"]][-2:], beside)
+
+    def test_a_record_that_names_a_changed_file_is_not_a_place_and_living_writing_is(self):
+        # Seen on a real run: two dated plans, each changed in one commit, named a changed file
+        # and each cost the checker a place. A record says what was; living writing is kept current.
+        says = "Then edit `src/plan.ts`.\n"
+        self.write("README.md", "# App\n" + says)
+        self.write("docs/plans/2026-06-13-old.md", "Old plan. " + says)
+        self.write("docs/business/readiness.md", "Status. " + says)
+        self.commit("docs")
+        self.write("README.md", "# App\n\nMore.\n" + says)
+        self.commit("the readme is kept current")
+        self.start(paths="src/plan.ts")
+        self.write("src/plan.ts", "export const plan = 99\n" + "".join(f"export const p{i} = {i}\n" for i in range(160)))
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 1, out + err)
+        every = [p["path"] for p in self.state()["gate"]["checker"]["places"]] + \
+                [c["path"] for c in self.state()["gate"]["checker"].get("cut") or []]
+        self.assertIn("README.md", every, out)
+        self.assertIn("src/user.ts", every, out)
+        self.assertNotIn("docs/plans/2026-06-13-old.md", every, out)
+        self.assertNotIn("docs/business/readiness.md", every, out)
+        said = [ln for ln in out.splitlines() if "older note" in ln]
+        self.assertEqual(len(said), 1, out)
+        self.assertIn("2 older note(s)", said[0])
+        # named, so a record that is in fact current can be seen and asked about by the lead
+        self.assertIn("docs/business/readiness.md", said[0])
+        self.assertIn("docs/plans/2026-06-13-old.md", said[0])
+
+    def test_with_no_history_writing_that_names_a_changed_file_is_still_asked(self):
+        # Which writing is kept current cannot be told without history: it is asked, as before.
+        fresh = os.path.join(os.path.realpath(self.tmp.name), "fresh")
+        os.makedirs(os.path.join(fresh, "src"))
+        os.makedirs(os.path.join(fresh, "docs"))
+        subprocess.run(["git", "init", "-q"], cwd=fresh, env=self.env, check=True, capture_output=True)
+        with open(os.path.join(fresh, "src", "a.ts"), "w") as f:
+            f.write("export const a = 1\n")
+        with open(os.path.join(fresh, "docs", "plan.md"), "w") as f:
+            f.write("Edit `src/a.ts`.\n")
+        self.eaos_in(fresh, "init")
+        rc, out, err = self.eaos_in(fresh, "task", "new", "t", "--brief", "--paths", "src/a.ts", "--criterion", "AC-1: ok")
+        self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(fresh, "src", "a.ts"), "w") as f:
+            f.write("export const a = 2\n")
+        rc, out, err = self.eaos_in(fresh, "finish", "T-001", "--verdict", self.OK)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(len([p for p in self.places(out) if " docs/plan.md (names a.ts" in p]), 1, out)
 
     def test_when_the_cap_cuts_the_list_the_places_that_matter_most_stay_on_it(self):
         self.write("src/payments/charge.ts", "import { plan } from '../plan'\n")
