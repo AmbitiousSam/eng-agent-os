@@ -65,7 +65,7 @@ command fails, show the user its last ten lines and stop. To verify later:
 In your projects EAOS writes one folder, `.eaos/`, holding task state. Add it to `.gitignore` or
 commit it, your choice.
 
-Options: `EAOS_NO_HOOKS=1` skips the hooks, `EAOS_REF=v4.5.8` pins a release, `EAOS_SRC=<dir>` moves
+Options: `EAOS_NO_HOOKS=1` skips the hooks, `EAOS_REF=v4.6.0` pins a release, `EAOS_SRC=<dir>` moves
 the checkout. Working from a clone instead: `./setup.sh`, then optionally
 `./eaos/runtime/install-eaos-hooks.sh`.
 
@@ -182,18 +182,20 @@ You never run the runtime script. The agent does, the way it runs `git`.
 
 ## Status, honestly
 
-v4.5.8. Seventeen real runs on a private production codebase were reviewed and every defect they
-exposed was fixed (`lab/evals/results/2026-09-18-v4-first-runs.md`). In those runs the checker caught
-real bugs three times, no session compacted, and tasks used 1 to 4 subagents.
+v4.6.0. New since v4.5.8: the gate (`task new --brief` and `finish`) with learned rules, a checker
+given the places a change reaches, a scan that refuses changes weakening the checks themselves, a
+browser look (`eaos see`), the goal level, the factory line (`ship`, `queue`, `run`, `retro`) and a
+ledger priced in dollars with the cache.
 
-The goal level has completed one real product-sized goal (13 requirements, 6 items, parallel readers, a builder
-and a checker subagent per item). Its acceptance check caught two integration defects that every item-level
-check had passed; the lead added a fix item and the goal closed conditional, with two lines left for a human
-with a browser.
+Three real tasks on a private production codebase (December 2026), each one prompt: a content-type
+fix ($0.49, no checker needed), a payment webhook fix ($1.17, checker 30%) and an access-control hole
+($1.00, checker 40%). An independent review after each found no critical defect left.
 
-Not yet shown: that EAOS beats the same model with no EAOS. The controlled experiment is
-pre-registered and its grader is built, but it has not been run. The Cursor and Codex path is built
-from their documented skill loading and has not been exercised on a real task. Developed and tested
+Not yet shown: that EAOS beats the same model with no EAOS. On the two floor tasks (F1, F2) every
+arm, bare included, reached the full score, so those tasks cannot tell the arms apart on quality
+(`lab/evals/results/2026-11-floor-baseline.md`); priced with the cache, v4.5.8 cost 0.65x and 0.81x
+of the corrected bare runs. The Cursor and Codex path is built from their documented skill loading
+and has not been exercised on a real task. Developed and tested
 on macOS. Read `lab/EVAL-PROTOCOL.md` before believing any claim here, including this one.
 
 ## The factory line
